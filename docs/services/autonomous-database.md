@@ -173,7 +173,9 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
   endpoint on 443 that forwards to floci-oci, and the provider's `custom_cert_location` setting
   (`TF_VAR_custom_cert_location`) pointed at that endpoint's certificate. floci-oci's own
   endpoint (`FLOCI_OCI_TLS_ENABLED=true`, which also binds 443) can serve it with a certificate
-  for that host in `FLOCI_OCI_TLS_CERT_PATH`; the generated one does not name it. The compat
+  for that host in `FLOCI_OCI_TLS_CERT_PATH` and its matching private key in
+  `FLOCI_OCI_TLS_KEY_PATH` (floci-oci uses a supplied certificate only when both are set); the
+  generated one does not name it. The compat
   suites answer the host inside their own container; see `compatibility-tests/README.md`.
 
 ## Not supported yet
