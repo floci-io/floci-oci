@@ -1,0 +1,337 @@
+package io.floci.oci.services.loadbalancer;
+
+import io.floci.oci.testing.TestCompartments;
+import io.floci.oci.testing.TestNetworks;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+@QuarkusTest
+class LoadBalancerRestIntegrationTest {
+
+    private static final String API = "/20170115";
+
+    private static String compartment;
+    private static TestNetworks.Network network;
+
+    @BeforeEach
+    void createTestCompartment() {
+        if (compartment == null) {
+            compartment = TestCompartments.create("itlb");
+            network = TestNetworks.create(compartment);
+        }
+    }
+
+    private static Map<String, Object> createDetails(String displayName) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("displayName", displayName);
+        details.put("shapeName", "flexible");
+        details.put("shapeDetails", Map.of("minimumBandwidthInMbps", 10, "maximumBandwidthInMbps", 10));
+        details.put("subnetIds", List.of(network.subnetId()));
+        return details;
+    }
+
+    /** Creates a load balancer and returns its id, read from the work request the way Terraform does. */
+    private static String create(String displayName) {
+        String workRequestId = given().contentType("application/json").body(createDetails(displayName))
+            .when().post(API + "/loadBalancers")
+            .then().statusCode(204).extract().header("opc-work-request-id");
+        return given().when().get(API + "/loadBalancerWorkRequests/" + workRequestId)
+            .then().statusCode(200).extract().path("loadBalancerId");
+    }
+
+    private static void mutate(String method, String path, Object body) {
+        given().contentType("application/json").body(body == null ? Map.of() : body)
+            .when().request(method, API + path)
+            .then()
+                .statusCode(204)
+                .header("opc-work-request-id", notNullValue());
+    }
+
+    private static void createBackendSet(String id, String name) {
+        mutate("POST", "/loadBalancers/" + id + "/backendSets", Map.of("name", name, "policy", "ROUND_ROBIN",
+                "healthChecker", Map.of("protocol", "HTTP", "urlPath", "/health", "port", 8080)));
+    }
+
+    @Test
+    void createReturnsNoBodyOnlyTheWorkRequest() {
+        Response response = given().contentType("application/json").body(createDetails("it-create"))
+            .when().post(API + "/loadBalancers")
+            .then()
+                .statusCode(204)
+                .header("opc-request-id", notNullValue())
+                .header("opc-work-request-id", notNullValue())
+                .extract().response();
+        assertEquals("", response.asString());
+
+        String workRequestId = response.header("opc-work-request-id");
+        given().when().get(API + "/loadBalancerWorkRequests/" + workRequestId)
+            .then()
+                .statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("id", equalTo(workRequestId))
+                .body("loadBalancerId", startsWith("ocid1.loadbalancer.oc1.iad."))
+                .body("type", equalTo("CreateLoadBalancer"))
+                .body("lifecycleState", equalTo("SUCCEEDED"))
+                .body("compartmentId", equalTo(compartment))
+                .body("message", notNullValue())
+                .body("timeAccepted", notNullValue())
+                .body("errorDetails", empty());
+    }
+
+    @Test
+    void getServesTheLoadBalancerWithEmbeddedMaps() {
+        String id = create("it-get");
+
+        given().when().get(API + "/loadBalancers/" + id)
+            .then()
+                .statusCode(200)
+                .header("etag", notNullValue())
+                .body("id", equalTo(id))
+                .body("compartmentId", equalTo(compartment))
+                .body("displayName", equalTo("it-get"))
+                .body("lifecycleState", equalTo("ACTIVE"))
+                .body("timeCreated", notNullValue())
+                .body("shapeName", equalTo("flexible"))
+                .body("shapeDetails.minimumBandwidthInMbps", equalTo(10))
+                .body("ipAddresses[0].ipAddress", equalTo("127.0.0.1"))
+                .body("ipAddresses[0].isPublic", equalTo(true))
+                .body("isPrivate", equalTo(false))
+                .body("subnetIds", contains(network.subnetId()))
+                .body("listeners", anEmptyMap())
+                .body("backendSets", anEmptyMap())
+                .body("certificates", anEmptyMap())
+                .body("ruleSets", anEmptyMap());
+    }
+
+    @Test
+    void listsAreBareArrays() {
+        String id = create("it-list");
+        createBackendSet(id, "bs");
+        mutate("POST", "/loadBalancers/" + id + "/backendSets/bs/backends", Map.of("ipAddress", "10.0.0.3",
+                "port", 8080));
+
+        given().queryParam("compartmentId", compartment).queryParam("displayName", "it-list")
+            .when().get(API + "/loadBalancers")
+            .then().statusCode(200).body("$", hasSize(1)).body("[0].id", equalTo(id));
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets")
+            .then().statusCode(200).header("etag", notNullValue()).body("[0].name", equalTo("bs"));
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets/bs/backends")
+            .then().statusCode(200).body("[0].name", equalTo("10.0.0.3:8080"));
+        given().when().get(API + "/loadBalancers/" + id + "/workRequests")
+            .then().statusCode(200).body("$", hasSize(3)).body("loadBalancerId", everyItem(equalTo(id)));
+        given().queryParam("compartmentId", compartment)
+            .when().get(API + "/loadBalancerHealths")
+            .then().statusCode(200).body("loadBalancerId", hasItem(id));
+        given().queryParam("compartmentId", compartment)
+            .when().get(API + "/loadBalancerShapes")
+            .then().statusCode(200).body("name", hasItems("flexible", "100Mbps"));
+        given().queryParam("compartmentId", compartment)
+            .when().get(API + "/loadBalancerPolicies")
+            .then().statusCode(200).body("name", contains("ROUND_ROBIN", "LEAST_CONNECTIONS", "IP_HASH"));
+        given().queryParam("compartmentId", compartment)
+            .when().get(API + "/loadBalancerProtocols")
+            .then().statusCode(200).body("name", hasItems("HTTP", "TCP"));
+    }
+
+    @Test
+    void listWithoutCompartmentIsAMissingParameter() {
+        given().when().get(API + "/loadBalancers")
+            .then()
+                .statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"))
+                .body("message", equalTo("Missing required parameter: compartmentId"));
+    }
+
+    @Test
+    void backendNameWithAColonRoundTrips() {
+        String id = create("it-backend");
+        createBackendSet(id, "bs");
+        mutate("POST", "/loadBalancers/" + id + "/backendSets/bs/backends", Map.of("ipAddress", "10.0.0.3",
+                "port", 8080, "weight", 3));
+
+        given().urlEncodingEnabled(false)
+            .when().get(API + "/loadBalancers/" + id + "/backendSets/bs/backends/10.0.0.3%3A8080")
+            .then()
+                .statusCode(200)
+                .header("etag", notNullValue())
+                .body("name", equalTo("10.0.0.3:8080"))
+                .body("ipAddress", equalTo("10.0.0.3"))
+                .body("port", equalTo(8080))
+                .body("weight", equalTo(3))
+                .body("drain", equalTo(false))
+                .body("backup", equalTo(false))
+                .body("offline", equalTo(false));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("weight", 5, "backup", false, "drain", true, "offline", false))
+            .when().put(API + "/loadBalancers/" + id + "/backendSets/bs/backends/10.0.0.3%3A8080")
+            .then().statusCode(204);
+        given().urlEncodingEnabled(false)
+            .when().get(API + "/loadBalancers/" + id + "/backendSets/bs/backends/10.0.0.3%3A8080/health")
+            .then().statusCode(200).body("status", equalTo("UNKNOWN")).body("healthCheckResults", empty());
+        given().urlEncodingEnabled(false)
+            .when().delete(API + "/loadBalancers/" + id + "/backendSets/bs/backends/10.0.0.3%3A8080")
+            .then().statusCode(204);
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets/bs/backends")
+            .then().statusCode(200).body("$", empty());
+    }
+
+    @Test
+    void healthCheckerGetAndPut() {
+        String id = create("it-health");
+        createBackendSet(id, "bs");
+
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets/bs/healthChecker")
+            .then()
+                .statusCode(200)
+                .body("protocol", equalTo("HTTP"))
+                .body("urlPath", equalTo("/health"))
+                .body("port", equalTo(8080))
+                .body("returnCode", equalTo(200))
+                .body("responseBodyRegex", equalTo(".*"));
+
+        mutate("PUT", "/loadBalancers/" + id + "/backendSets/bs/healthChecker", Map.of("protocol", "TCP",
+                "port", 9090, "returnCode", 200, "retries", 2, "timeoutInMillis", 1000, "intervalInMillis", 5000,
+                "responseBodyRegex", ".*"));
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets/bs")
+            .then()
+                .statusCode(200)
+                .body("healthChecker.protocol", equalTo("TCP"))
+                .body("healthChecker.retries", equalTo(2))
+                .body("backends", empty());
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets/bs/health")
+            .then().statusCode(200).body("status", equalTo("UNKNOWN")).body("totalBackendCount", equalTo(0));
+    }
+
+    @Test
+    void listenersAreReadFromTheLoadBalancer() {
+        String id = create("it-listener");
+        createBackendSet(id, "bs");
+        mutate("POST", "/loadBalancers/" + id + "/listeners", Map.of("name", "http", "defaultBackendSetName", "bs",
+                "port", 80, "protocol", "HTTP"));
+
+        given().when().get(API + "/loadBalancers/" + id)
+            .then()
+                .statusCode(200)
+                .body("listeners.http.name", equalTo("http"))
+                .body("listeners.http.port", equalTo(80))
+                .body("listeners.http.defaultBackendSetName", equalTo("bs"));
+        given().when().get(API + "/loadBalancers/" + id + "/listeners/http/rules")
+            .then().statusCode(200).body("$", empty());
+
+        mutate("PUT", "/loadBalancers/" + id + "/listeners/http", Map.of("defaultBackendSetName", "bs",
+                "port", 8080, "protocol", "TCP"));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200).body("listeners.http.port", equalTo(8080)).body("listeners.http.protocol", equalTo("TCP"));
+
+        given().when().delete(API + "/loadBalancers/" + id + "/backendSets/bs")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().when().delete(API + "/loadBalancers/" + id + "/listeners/http").then().statusCode(204);
+        given().when().get(API + "/loadBalancers/" + id).then().statusCode(200).body("listeners", anEmptyMap());
+    }
+
+    @Test
+    void unknownSubnetIsRejected() {
+        Map<String, Object> details = createDetails("it-bad-subnet");
+        details.put("subnetIds", List.of("ocid1.subnet.oc1.iad.doesnotexist"));
+
+        given().contentType("application/json").body(details)
+            .when().post(API + "/loadBalancers")
+            .then()
+                .statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("RelatedResourceNotAuthorizedOrNotFound"));
+    }
+
+    @Test
+    void unknownLoadBalancerIsNotFound() {
+        given().when().get(API + "/loadBalancers/ocid1.loadbalancer.oc1.iad.missing")
+            .then()
+                .statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthorizedOrNotFound"))
+                .body("message", equalTo("Authorization failed or requested resource not found: load balancer "
+                        + "ocid1.loadbalancer.oc1.iad.missing"));
+    }
+
+    @Test
+    void unemulatedSubResourcesAnswerNotImplemented() {
+        String id = create("it-501");
+
+        given().when().get(API + "/loadBalancers/" + id + "/certificates")
+            .then()
+                .statusCode(501)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MethodNotImplemented"));
+        given().contentType("application/json").body(Map.of("name", "rs", "items", List.of()))
+            .when().post(API + "/loadBalancers/" + id + "/ruleSets")
+            .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
+        given().when().delete(API + "/loadBalancers/" + id + "/hostnames/example")
+            .then().statusCode(501);
+    }
+
+    @Test
+    void updateShapeNsgsCompartmentAndDelete() {
+        String id = create("it-update");
+        String etag = given().when().get(API + "/loadBalancers/" + id).then().extract().header("etag");
+
+        given().contentType("application/json").header("if-match", "stale").body(Map.of("displayName", "x"))
+            .when().put(API + "/loadBalancers/" + id)
+            .then().statusCode(412).body("code", equalTo("NoEtagMatch"));
+        given().contentType("application/json").header("if-match", etag)
+                .body(Map.of("displayName", "it-renamed", "freeformTags", Map.of("env", "test")))
+            .when().put(API + "/loadBalancers/" + id)
+            .then().statusCode(204);
+        mutate("PUT", "/loadBalancers/" + id + "/updateShape", Map.of("shapeName", "flexible",
+                "shapeDetails", Map.of("minimumBandwidthInMbps", 10, "maximumBandwidthInMbps", 500)));
+        mutate("PUT", "/loadBalancers/" + id + "/networkSecurityGroups", Map.of("networkSecurityGroupIds",
+                List.of(network.nsgId())));
+        String other = TestCompartments.create("itlbmove");
+        mutate("POST", "/loadBalancers/" + id + "/changeCompartment", Map.of("compartmentId", other));
+
+        given().when().get(API + "/loadBalancers/" + id)
+            .then()
+                .statusCode(200)
+                .body("displayName", equalTo("it-renamed"))
+                .body("freeformTags.env", equalTo("test"))
+                .body("shapeDetails.maximumBandwidthInMbps", equalTo(500))
+                .body("networkSecurityGroupIds", contains(network.nsgId()))
+                .body("compartmentId", equalTo(other));
+
+        given().when().delete(API + "/loadBalancers/" + id).then().statusCode(204);
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200).body("lifecycleState", equalTo("DELETED"));
+        given().when().get(API + "/loadBalancers/" + id + "/backendSets")
+            .then().statusCode(404);
+    }
+
+    @Test
+    void subnetInUseByALoadBalancerCannotBeDeleted() {
+        String subnet = TestNetworks.subnet(compartment, network.vcnId(), "10.0.7.0/24");
+        Map<String, Object> details = createDetails("it-subnet-use");
+        details.put("subnetIds", List.of(subnet));
+        String workRequestId = given().contentType("application/json").body(details)
+            .when().post(API + "/loadBalancers")
+            .then().statusCode(204).extract().header("opc-work-request-id");
+        String id = given().when().get(API + "/loadBalancerWorkRequests/" + workRequestId)
+            .then().extract().path("loadBalancerId");
+
+        given().when().delete("/20160918/subnets/" + subnet).then().statusCode(409);
+
+        given().when().delete(API + "/loadBalancers/" + id).then().statusCode(204);
+        given().when().delete("/20160918/subnets/" + subnet).then().statusCode(204);
+    }
+}

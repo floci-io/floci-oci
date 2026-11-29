@@ -585,6 +585,55 @@ output "api_subnet_domain_name" {
   value = oci_core_subnet.tf_api_subnet.subnet_domain_name
 }
 
+# ── Load Balancer ───────────────────────────────────────────────────────────
+
+resource "oci_load_balancer_load_balancer" "tf_lb" {
+  compartment_id = var.tenancy_ocid
+  display_name   = "tf-compat-lb"
+  shape          = "flexible"
+  subnet_ids     = [oci_core_subnet.tf_lb_subnet.id]
+
+  shape_details {
+    minimum_bandwidth_in_mbps = 10
+    maximum_bandwidth_in_mbps = 100
+  }
+}
+
+resource "oci_load_balancer_backend_set" "tf_backend_set" {
+  load_balancer_id = oci_load_balancer_load_balancer.tf_lb.id
+  name             = "tf-compat-web"
+  policy           = "ROUND_ROBIN"
+
+  health_checker {
+    protocol = "HTTP"
+    url_path = "/health"
+    port     = 8080
+  }
+}
+
+resource "oci_load_balancer_backend" "tf_backend" {
+  load_balancer_id = oci_load_balancer_load_balancer.tf_lb.id
+  backendset_name  = oci_load_balancer_backend_set.tf_backend_set.name
+  ip_address       = "10.0.1.10"
+  port             = 8080
+}
+
+resource "oci_load_balancer_listener" "tf_listener" {
+  load_balancer_id         = oci_load_balancer_load_balancer.tf_lb.id
+  name                     = "tf-compat-http"
+  default_backend_set_name = oci_load_balancer_backend_set.tf_backend_set.name
+  port                     = 80
+  protocol                 = "HTTP"
+}
+
+output "lb_state" {
+  value = oci_load_balancer_load_balancer.tf_lb.state
+}
+
+output "lb_backend_name" {
+  value = oci_load_balancer_backend.tf_backend.name
+}
+
 # ── Container Registry (OCIR) ───────────────────────────────────────────────
 
 resource "oci_artifacts_container_configuration" "tf_container_configuration" {

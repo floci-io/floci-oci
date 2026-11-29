@@ -254,6 +254,8 @@ public interface EmulatorConfig {
 
         ApiGatewayServiceConfig apigateway();
 
+        LoadBalancerServiceConfig loadbalancer();
+
         interface IdentityServiceConfig {
             @WithDefault("true")
             boolean enabled();
@@ -358,6 +360,11 @@ public interface EmulatorConfig {
             /** The image of the container that holds each container instance's network namespace. */
             @WithDefault("registry.k8s.io/pause:3.10")
             String pauseImage();
+        }
+
+        interface LoadBalancerServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
         }
 
         interface PsqlServiceConfig {

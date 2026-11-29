@@ -124,6 +124,8 @@ floci-oci:
       enabled: true
     apigateway:
       enabled: true
+    loadbalancer:
+      enabled: true
     kms:
       enabled: true
     vault:

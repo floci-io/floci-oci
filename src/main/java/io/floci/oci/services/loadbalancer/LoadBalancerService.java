@@ -1,0 +1,888 @@
+package io.floci.oci.services.loadbalancer;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.CompartmentUsage;
+import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.NetworkClaims;
+import io.floci.oci.core.common.NetworkReferences;
+import io.floci.oci.core.common.NetworkUsage;
+import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Resettable;
+import io.floci.oci.core.common.ServiceDescriptor;
+import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.storage.StorageBackend;
+import io.floci.oci.core.storage.StorageFactory;
+import io.floci.oci.core.workrequest.StoredWorkRequest;
+import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.loadbalancer.model.StoredBackend;
+import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
+import io.floci.oci.services.loadbalancer.model.StoredListener;
+import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
+import io.quarkus.runtime.StartupEvent;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * Load Balancer management plane, API version {@code 20170115} (oci-go-sdk/loadbalancer
+ * LoadBalancerClient, served on the {@code iaas} host). Every mutation completes synchronously and
+ * records a work request that has already SUCCEEDED; Terraform takes a new load balancer's id from
+ * that work request's {@code loadBalancerId}. No traffic is carried: health reads UNKNOWN.
+ *
+ * <p>Certificates, hostnames, path route sets, rule sets, routing policies and SSL cipher suites
+ * are not emulated, and neither is TLS on listeners and backend sets: requests that need them
+ * answer 501 MethodNotImplemented.
+ */
+@ApplicationScoped
+public class LoadBalancerService implements Resettable, CompartmentUsage, NetworkUsage {
+
+    static final String WR_SERVICE = "loadbalancer";
+    static final String API_PREFIX = "/20170115";
+    private static final String ENTITY_TYPE = "loadbalancer";
+    /** The address every load balancer reports until a data plane binds one (inferred). */
+    static final String LOCAL_ADDRESS = "127.0.0.1";
+    static final String DEFAULT_REQUEST_ID_HEADER = "X-Request-Id";
+    static final String UNKNOWN = "UNKNOWN";
+
+    static final Set<String> LIFECYCLE_STATES = Set.of("CREATING", "FAILED", "ACTIVE", "DELETING", "DELETED");
+    private static final Set<String> IP_MODES = Set.of("IPV4", "IPV6");
+    private static final Set<String> SORT_FIELDS = Set.of("TIMECREATED", "DISPLAYNAME");
+    private static final Set<String> SORT_ORDERS = Set.of("ASC", "DESC");
+    /** Embedded maps of CreateLoadBalancerDetails whose resources floci-oci does not emulate. */
+    private static final List<String> UNSUPPORTED_EMBEDDED = List.of("certificates", "hostnames",
+            "sslCipherSuites", "pathRouteSets", "ruleSets");
+
+    /** HealthChecker defaults for the fields HealthCheckerDetails leaves optional. */
+    static final int DEFAULT_HEALTH_PORT = 0;
+    static final int DEFAULT_RETURN_CODE = 200;
+    static final int DEFAULT_RETRIES = 3;
+    static final int DEFAULT_TIMEOUT_MILLIS = 3000;
+    static final int DEFAULT_INTERVAL_MILLIS = 10000;
+    static final String DEFAULT_RESPONSE_BODY_REGEX = ".*";
+    static final String DEFAULT_URL_PATH = "/";
+
+    private final StorageBackend<String, StoredLoadBalancer> loadBalancers;
+    private final EmulatorConfig config;
+    private final ServiceRegistry serviceRegistry;
+    private final WorkRequestService workRequests;
+    private final OciContext ociContext;
+    private final NetworkReferences networkReferences;
+    private final Clock clock;
+
+    @Inject
+    public LoadBalancerService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
+                               WorkRequestService workRequests, OciContext ociContext,
+                               Instance<NetworkReferences> networkReferences) {
+        this(storageFactory.create("loadbalancer", "loadbalancer-loadbalancers.json",
+                        new TypeReference<Map<String, StoredLoadBalancer>>() {}),
+                config, serviceRegistry, workRequests, ociContext, NetworkReferences.of(networkReferences),
+                Clock.systemUTC());
+    }
+
+    /** Storage-injecting constructor for tests. */
+    LoadBalancerService(StorageBackend<String, StoredLoadBalancer> loadBalancers, EmulatorConfig config,
+                        ServiceRegistry serviceRegistry, WorkRequestService workRequests, OciContext ociContext,
+                        NetworkReferences networkReferences, Clock clock) {
+        this.loadBalancers = loadBalancers;
+        this.config = config;
+        this.serviceRegistry = serviceRegistry;
+        this.workRequests = workRequests;
+        this.ociContext = ociContext;
+        this.networkReferences = networkReferences;
+        this.clock = clock;
+    }
+
+    void onStart(@Observes StartupEvent ev) {
+        serviceRegistry.register(ServiceDescriptor.builder("loadbalancer")
+                .enabled(config.services().loadbalancer().enabled())
+                .storageKey("loadbalancer")
+                .resourceClasses(LoadBalancerController.class)
+                .build());
+    }
+
+    @Override
+    public synchronized void clear() {
+        loadBalancers.clear();
+    }
+
+    @Override
+    public List<String> resourcesIn(String tenancyId, String compartmentId) {
+        return CompartmentUsage.live(loadBalancers, tenancyId, compartmentId, StoredLoadBalancer::getCompartmentId,
+                StoredLoadBalancer::getLifecycleState, lb -> "load balancer " + lb.getId()).toList();
+    }
+
+    @Override
+    public List<String> resourcesUsing(String networkId) {
+        return NetworkUsage.using(loadBalancers.scan(k -> true), networkId, StoredLoadBalancer::getLifecycleState,
+                lb -> NetworkUsage.ids(lb.getSubnetIds(), lb.getNetworkSecurityGroupIds()),
+                lb -> "load balancer " + lb.getId()).toList();
+    }
+
+    // ── Load balancers ─────────────────────────────────────────────────────────
+
+    /** The subnets and NSGs are claimed from their check until the load balancer is stored. */
+    public String createLoadBalancer(Map<String, Object> details) {
+        try (NetworkClaims.Claim claim = NetworkClaims.claim(
+                NetworkUsage.ids(details.get("subnetIds"), details.get("networkSecurityGroupIds")))) {
+            return create(details);
+        }
+    }
+
+    private synchronized String create(Map<String, Object> details) {
+        String compartmentId = requireString(details, "compartmentId");
+        String displayName = requireString(details, "displayName");
+        String shapeName = requireString(details, "shapeName");
+        LoadBalancerCatalog.requireShape(shapeName);
+        Map<String, Object> shapeDetails = shapeDetails(shapeName, map(details, "shapeDetails"));
+        List<String> subnetIds = NetworkReferences.ids(details.get("subnetIds"), "subnetIds");
+        if (subnetIds.isEmpty()) {
+            throw OciException.missingParameter("Missing required parameter: subnetIds");
+        }
+        List<String> nsgIds = NetworkReferences.ids(details.get("networkSecurityGroupIds"), "networkSecurityGroupIds");
+        String ipMode = string(details, "ipMode");
+        if (ipMode != null && !IP_MODES.contains(ipMode)) {
+            throw OciException.invalidParameter("Invalid ipMode: " + ipMode + "; expected IPV4 or IPV6");
+        }
+        requireNoReservedIps(details);
+        for (String field : UNSUPPORTED_EMBEDDED) {
+            Map<String, Object> embedded = map(details, field);
+            if (embedded != null && !embedded.isEmpty()) {
+                throw OciException.notImplemented("Load balancer " + field + " are not emulated by floci-oci");
+            }
+        }
+
+        StoredLoadBalancer lb = new StoredLoadBalancer();
+        Map<String, Object> backendSets = map(details, "backendSets");
+        if (backendSets != null) {
+            for (Map.Entry<String, Object> entry : backendSets.entrySet()) {
+                lb.getBackendSets().put(entry.getKey(), backendSet(entry.getKey(), asMap(entry.getValue(),
+                        "backendSets." + entry.getKey())));
+            }
+        }
+        Map<String, Object> listeners = map(details, "listeners");
+        if (listeners != null) {
+            for (Map.Entry<String, Object> entry : listeners.entrySet()) {
+                addListener(lb, listener(lb, entry.getKey(), asMap(entry.getValue(), "listeners." + entry.getKey())));
+            }
+        }
+        networkReferences.requireSubnets(subnetIds);
+        networkReferences.requireNsgs(nsgIds);
+
+        lb.setId(Ocids.generate("loadbalancer", ociContext.realm(), ociContext.regionCode()));
+        lb.setCompartmentId(compartmentId);
+        lb.setDisplayName(displayName);
+        lb.setShapeName(shapeName);
+        lb.setShapeDetails(shapeDetails);
+        lb.setPrivate(Boolean.TRUE.equals(bool(details, "isPrivate")));
+        lb.setDeleteProtectionEnabled(Boolean.TRUE.equals(bool(details, "isDeleteProtectionEnabled")));
+        lb.setRequestIdEnabled(Boolean.TRUE.equals(bool(details, "isRequestIdEnabled")));
+        lb.setRequestIdHeader(requestIdHeader(string(details, "requestIdHeader")));
+        lb.setIpMode(ipMode != null ? ipMode : "IPV4");
+        lb.setIpAddresses(new ArrayList<>(List.of(LOCAL_ADDRESS)));
+        lb.setSubnetIds(new ArrayList<>(subnetIds));
+        lb.setNetworkSecurityGroupIds(new ArrayList<>(nsgIds));
+        lb.setFreeformTags(freeformTags(details));
+        lb.setDefinedTags(nestedTags(details, "definedTags"));
+        lb.setSecurityAttributes(nestedTags(details, "securityAttributes"));
+        lb.setLifecycleState("ACTIVE");
+        lb.setTimeCreated(clock.instant().toString());
+        lb.setEtag(Etags.newEtag());
+        lb.setTenancyId(ociContext.tenancyId());
+        lb.setRegion(ociContext.region());
+        loadBalancers.put(lb.getId(), lb);
+        return record("CreateLoadBalancer", "CREATED", lb);
+    }
+
+    /** Throws 404 unless the load balancer exists and has not been deleted. */
+    public synchronized void requireLoadBalancer(String loadBalancerId) {
+        active(loadBalancerId);
+    }
+
+    public synchronized StoredLoadBalancer getLoadBalancer(String loadBalancerId) {
+        return new StoredLoadBalancer(find(loadBalancerId));
+    }
+
+    public synchronized List<StoredLoadBalancer> listLoadBalancers(String compartmentId, String displayName,
+                                                                   String lifecycleState, String sortBy,
+                                                                   String sortOrder) {
+        if (lifecycleState != null && !LIFECYCLE_STATES.contains(lifecycleState)) {
+            throw OciException.invalidParameter("Invalid lifecycleState: " + lifecycleState);
+        }
+        if (sortBy != null && !SORT_FIELDS.contains(sortBy)) {
+            throw OciException.invalidParameter("Invalid sortBy: " + sortBy + "; expected TIMECREATED or DISPLAYNAME");
+        }
+        if (sortOrder != null && !SORT_ORDERS.contains(sortOrder)) {
+            throw OciException.invalidParameter("Invalid sortOrder: " + sortOrder + "; expected ASC or DESC");
+        }
+        boolean byName = "DISPLAYNAME".equals(sortBy);
+        Comparator<StoredLoadBalancer> order = byName
+                ? Comparator.comparing(StoredLoadBalancer::getDisplayName)
+                : Comparator.comparing(StoredLoadBalancer::getTimeCreated);
+        boolean descending = sortOrder != null ? "DESC".equals(sortOrder) : !byName;
+        if (descending) {
+            order = order.reversed();
+        }
+        return loadBalancers.scan(k -> true).stream()
+                .filter(lb -> compartmentId.equals(lb.getCompartmentId()))
+                .filter(lb -> displayName == null || displayName.equals(lb.getDisplayName()))
+                .filter(lb -> lifecycleState == null || lifecycleState.equals(lb.getLifecycleState()))
+                .sorted(order)
+                .map(StoredLoadBalancer::new)
+                .toList();
+    }
+
+    public String updateLoadBalancer(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdateLoadBalancer", lb -> {
+            requireNoReservedIps(details);
+            String displayName = string(details, "displayName");
+            if (displayName != null) {
+                lb.setDisplayName(displayName);
+            }
+            Boolean deleteProtection = bool(details, "isDeleteProtectionEnabled");
+            if (deleteProtection != null) {
+                lb.setDeleteProtectionEnabled(deleteProtection);
+            }
+            Boolean requestIdEnabled = bool(details, "isRequestIdEnabled");
+            if (requestIdEnabled != null) {
+                lb.setRequestIdEnabled(requestIdEnabled);
+            }
+            if (details.containsKey("requestIdHeader")) {
+                lb.setRequestIdHeader(requestIdHeader(string(details, "requestIdHeader")));
+            }
+            if (details.get("freeformTags") != null) {
+                lb.setFreeformTags(freeformTags(details));
+            }
+            if (details.get("definedTags") != null) {
+                lb.setDefinedTags(nestedTags(details, "definedTags"));
+            }
+            if (details.get("securityAttributes") != null) {
+                lb.setSecurityAttributes(nestedTags(details, "securityAttributes"));
+            }
+        });
+    }
+
+    public String deleteLoadBalancer(String loadBalancerId, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteLoadBalancer", "DELETED", lb -> {
+            if (lb.isDeleteProtectionEnabled()) {
+                throw OciException.conflict("Load balancer " + loadBalancerId
+                        + " has delete protection enabled; disable it before deleting the load balancer");
+            }
+            lb.setLifecycleState("DELETED");
+        });
+    }
+
+    public String changeCompartment(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String compartmentId = requireString(details, "compartmentId");
+        return mutate(loadBalancerId, ifMatch, "ChangeLoadBalancerCompartment", lb -> lb.setCompartmentId(compartmentId));
+    }
+
+    public String updateShape(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String shapeName = requireString(details, "shapeName");
+        LoadBalancerCatalog.requireShape(shapeName);
+        Map<String, Object> shapeDetails = shapeDetails(shapeName, map(details, "shapeDetails"));
+        return mutate(loadBalancerId, ifMatch, "UpdateLoadBalancerShape", lb -> {
+            lb.setShapeName(shapeName);
+            lb.setShapeDetails(shapeDetails);
+        });
+    }
+
+    public String updateNetworkSecurityGroups(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        List<String> nsgIds = NetworkReferences.ids(details.get("networkSecurityGroupIds"), "networkSecurityGroupIds");
+        try (NetworkClaims.Claim claim = NetworkClaims.claim(nsgIds)) {
+            return mutate(loadBalancerId, ifMatch, "UpdateNetworkSecurityGroups", lb -> {
+                networkReferences.requireNsgs(nsgIds);
+                lb.setNetworkSecurityGroupIds(new ArrayList<>(nsgIds));
+            });
+        }
+    }
+
+    // ── Backend sets ───────────────────────────────────────────────────────────
+
+    public synchronized List<StoredBackendSet> listBackendSets(String loadBalancerId) {
+        return active(loadBalancerId).getBackendSets().values().stream().map(StoredBackendSet::new).toList();
+    }
+
+    public synchronized StoredBackendSet getBackendSet(String loadBalancerId, String backendSetName) {
+        return new StoredBackendSet(backendSet(active(loadBalancerId), backendSetName));
+    }
+
+    public String createBackendSet(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String name = requireString(details, "name");
+        return mutate(loadBalancerId, ifMatch, "CreateBackendSet", lb -> {
+            if (lb.getBackendSets().containsKey(name)) {
+                throw OciException.conflict("Backend set " + name + " already exists in load balancer "
+                        + loadBalancerId);
+            }
+            lb.getBackendSets().put(name, backendSet(name, details));
+        });
+    }
+
+    public String updateBackendSet(String loadBalancerId, String backendSetName, Map<String, Object> details,
+                                   String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdateBackendSet", lb -> {
+            backendSet(lb, backendSetName);
+            lb.getBackendSets().put(backendSetName, backendSet(backendSetName, details));
+        });
+    }
+
+    public String deleteBackendSet(String loadBalancerId, String backendSetName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteBackendSet", lb -> {
+            backendSet(lb, backendSetName);
+            List<String> users = lb.getListeners().values().stream()
+                    .filter(listener -> backendSetName.equals(listener.getDefaultBackendSetName()))
+                    .map(StoredListener::getName)
+                    .toList();
+            if (!users.isEmpty()) {
+                throw OciException.conflict("Backend set " + backendSetName + " is used by listeners " + users
+                        + "; delete or update them first");
+            }
+            lb.getBackendSets().remove(backendSetName);
+        });
+    }
+
+    public synchronized Map<String, Object> getHealthChecker(String loadBalancerId, String backendSetName) {
+        return new LinkedHashMap<>(backendSet(active(loadBalancerId), backendSetName).getHealthChecker());
+    }
+
+    public String updateHealthChecker(String loadBalancerId, String backendSetName, Map<String, Object> details,
+                                      String ifMatch) {
+        Map<String, Object> healthChecker = healthChecker(details, "");
+        return mutate(loadBalancerId, ifMatch, "UpdateHealthChecker",
+                lb -> backendSet(lb, backendSetName).setHealthChecker(healthChecker));
+    }
+
+    // ── Backends ───────────────────────────────────────────────────────────────
+
+    public synchronized List<StoredBackend> listBackends(String loadBalancerId, String backendSetName) {
+        return backendSet(active(loadBalancerId), backendSetName).getBackends().values().stream()
+                .map(StoredBackend::new).toList();
+    }
+
+    public synchronized StoredBackend getBackend(String loadBalancerId, String backendSetName, String backendName) {
+        return new StoredBackend(backend(backendSet(active(loadBalancerId), backendSetName), backendName));
+    }
+
+    public String createBackend(String loadBalancerId, String backendSetName, Map<String, Object> details,
+                                String ifMatch) {
+        StoredBackend backend = backend(details, "");
+        return mutate(loadBalancerId, ifMatch, "CreateBackend", lb -> {
+            StoredBackendSet set = backendSet(lb, backendSetName);
+            if (set.getBackends().containsKey(backend.name())) {
+                throw OciException.conflict("Backend " + backend.name() + " already exists in backend set "
+                        + backendSetName);
+            }
+            set.getBackends().put(backend.name(), backend);
+        });
+    }
+
+    public String updateBackend(String loadBalancerId, String backendSetName, String backendName,
+                                Map<String, Object> details, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdateBackend", lb -> {
+            StoredBackend backend = backend(backendSet(lb, backendSetName), backendName);
+            applyBackendOptions(backend, details, "");
+        });
+    }
+
+    public String deleteBackend(String loadBalancerId, String backendSetName, String backendName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteBackend", lb -> {
+            StoredBackendSet set = backendSet(lb, backendSetName);
+            backend(set, backendName);
+            set.getBackends().remove(backendName);
+        });
+    }
+
+    // ── Listeners ──────────────────────────────────────────────────────────────
+
+    public String createListener(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String name = requireString(details, "name");
+        return mutate(loadBalancerId, ifMatch, "CreateListener", lb -> {
+            if (lb.getListeners().containsKey(name)) {
+                throw OciException.conflict("Listener " + name + " already exists in load balancer " + loadBalancerId);
+            }
+            addListener(lb, listener(lb, name, details));
+        });
+    }
+
+    public String updateListener(String loadBalancerId, String listenerName, Map<String, Object> details,
+                                 String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdateListener", lb -> {
+            listener(lb, listenerName);
+            StoredListener updated = listener(lb, listenerName, details);
+            lb.getListeners().remove(listenerName);
+            addListener(lb, updated);
+        });
+    }
+
+    public String deleteListener(String loadBalancerId, String listenerName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteListener", lb -> {
+            listener(lb, listenerName);
+            lb.getListeners().remove(listenerName);
+        });
+    }
+
+    /** ListListenerRules: rule sets are not emulated, so a listener never has rules. */
+    public synchronized List<Map<String, Object>> listListenerRules(String loadBalancerId, String listenerName) {
+        listener(active(loadBalancerId), listenerName);
+        return List.of();
+    }
+
+    // ── Health ─────────────────────────────────────────────────────────────────
+
+    public synchronized Map<String, Object> loadBalancerHealth(String loadBalancerId) {
+        StoredLoadBalancer lb = active(loadBalancerId);
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("status", UNKNOWN);
+        health.put("warningStateBackendSetNames", List.of());
+        health.put("criticalStateBackendSetNames", List.of());
+        health.put("unknownStateBackendSetNames", new ArrayList<>(lb.getBackendSets().keySet()));
+        health.put("totalBackendSetCount", lb.getBackendSets().size());
+        return health;
+    }
+
+    public synchronized Map<String, Object> backendSetHealth(String loadBalancerId, String backendSetName) {
+        StoredBackendSet set = backendSet(active(loadBalancerId), backendSetName);
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("status", UNKNOWN);
+        health.put("warningStateBackendNames", List.of());
+        health.put("criticalStateBackendNames", List.of());
+        health.put("unknownStateBackendNames", new ArrayList<>(set.getBackends().keySet()));
+        health.put("totalBackendCount", set.getBackends().size());
+        return health;
+    }
+
+    public synchronized Map<String, Object> backendHealth(String loadBalancerId, String backendSetName,
+                                                          String backendName) {
+        backend(backendSet(active(loadBalancerId), backendSetName), backendName);
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("status", UNKNOWN);
+        health.put("healthCheckResults", List.of());
+        return health;
+    }
+
+    public synchronized List<Map<String, Object>> listLoadBalancerHealths(String compartmentId) {
+        return loadBalancers.scan(k -> true).stream()
+                .filter(lb -> compartmentId.equals(lb.getCompartmentId()))
+                .filter(lb -> "ACTIVE".equals(lb.getLifecycleState()))
+                .sorted(Comparator.comparing(StoredLoadBalancer::getTimeCreated))
+                .map(lb -> {
+                    Map<String, Object> summary = new LinkedHashMap<>();
+                    summary.put("loadBalancerId", lb.getId());
+                    summary.put("status", UNKNOWN);
+                    return summary;
+                })
+                .toList();
+    }
+
+    // ── Work requests ──────────────────────────────────────────────────────────
+
+    public Map<String, Object> getWorkRequest(String workRequestId) {
+        return workRequestWire(workRequests.get(WR_SERVICE, workRequestId));
+    }
+
+    public List<Map<String, Object>> listWorkRequests(String loadBalancerId) {
+        find(loadBalancerId);
+        return workRequests.list(WR_SERVICE, null).stream()
+                .filter(wr -> loadBalancerId.equals(loadBalancerIdOf(wr)))
+                .sorted(Comparator.comparing(StoredWorkRequest::getTimeAccepted).reversed())
+                .map(LoadBalancerService::workRequestWire)
+                .toList();
+    }
+
+    /** The LB WorkRequest shape of oci-go-sdk/loadbalancer, built from the shared work-request record. */
+    static Map<String, Object> workRequestWire(StoredWorkRequest wr) {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("id", wr.getId());
+        wire.put("loadBalancerId", loadBalancerIdOf(wr));
+        wire.put("type", wr.getOperationType());
+        wire.put("compartmentId", wr.getCompartmentId());
+        wire.put("lifecycleState", wr.getStatus());
+        wire.put("message", wr.getOperationType() + " " + wr.getStatus().toLowerCase());
+        wire.put("timeAccepted", wr.getTimeAccepted());
+        if (wr.getTimeFinished() != null) {
+            wire.put("timeFinished", wr.getTimeFinished());
+        }
+        List<Map<String, Object>> errors = new ArrayList<>();
+        if (wr.getErrors() != null) {
+            for (StoredWorkRequest.ErrorEntry error : wr.getErrors()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("errorCode", error.getCode());
+                entry.put("message", error.getMessage());
+                errors.add(entry);
+            }
+        }
+        wire.put("errorDetails", errors);
+        return wire;
+    }
+
+    private static String loadBalancerIdOf(StoredWorkRequest wr) {
+        return wr.getResources() == null || wr.getResources().isEmpty() ? null
+                : wr.getResources().getFirst().getIdentifier();
+    }
+
+    // ── Internals ──────────────────────────────────────────────────────────────
+
+    private String mutate(String loadBalancerId, String ifMatch, String type, Consumer<StoredLoadBalancer> change) {
+        return mutate(loadBalancerId, ifMatch, type, "UPDATED", change);
+    }
+
+    /** Applies {@code change} to a copy and stores it only once every check inside it has passed. */
+    private synchronized String mutate(String loadBalancerId, String ifMatch, String type, String action,
+                                       Consumer<StoredLoadBalancer> change) {
+        StoredLoadBalancer current = active(loadBalancerId);
+        Etags.checkIfMatch(ifMatch, current.getEtag());
+        StoredLoadBalancer updated = new StoredLoadBalancer(current);
+        change.accept(updated);
+        updated.setEtag(Etags.newEtag());
+        loadBalancers.put(updated.getId(), updated);
+        return record(type, action, updated);
+    }
+
+    private String record(String type, String action, StoredLoadBalancer lb) {
+        return workRequests.succeeded(WR_SERVICE, type, lb.getCompartmentId(),
+                List.of(WorkRequestService.resource(ENTITY_TYPE, action, lb.getId(),
+                        API_PREFIX + "/loadBalancers/" + lb.getId())));
+    }
+
+    private StoredLoadBalancer find(String loadBalancerId) {
+        return loadBalancers.get(loadBalancerId).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                "Authorization failed or requested resource not found: load balancer " + loadBalancerId));
+    }
+
+    /** A load balancer that has not been deleted: sub-resources of a deleted one read as not found. */
+    private StoredLoadBalancer active(String loadBalancerId) {
+        StoredLoadBalancer lb = find(loadBalancerId);
+        if ("DELETED".equals(lb.getLifecycleState())) {
+            throw OciException.notAuthorizedOrNotFound(
+                    "Authorization failed or requested resource not found: load balancer " + loadBalancerId);
+        }
+        return lb;
+    }
+
+    private static StoredBackendSet backendSet(StoredLoadBalancer lb, String name) {
+        StoredBackendSet set = lb.getBackendSets().get(name);
+        if (set == null) {
+            throw OciException.notAuthorizedOrNotFound("Backend set " + name + " not found in load balancer "
+                    + lb.getId());
+        }
+        return set;
+    }
+
+    private static StoredBackend backend(StoredBackendSet set, String name) {
+        StoredBackend backend = set.getBackends().get(name);
+        if (backend == null) {
+            throw OciException.notAuthorizedOrNotFound("Backend " + name + " not found in backend set "
+                    + set.getName());
+        }
+        return backend;
+    }
+
+    private static StoredListener listener(StoredLoadBalancer lb, String name) {
+        StoredListener listener = lb.getListeners().get(name);
+        if (listener == null) {
+            throw OciException.notAuthorizedOrNotFound("Listener " + name + " not found in load balancer "
+                    + lb.getId());
+        }
+        return listener;
+    }
+
+    /** Two listeners of one load balancer cannot share a port (inferred). */
+    private static void addListener(StoredLoadBalancer lb, StoredListener listener) {
+        for (StoredListener other : lb.getListeners().values()) {
+            if (other.getPort() == listener.getPort()) {
+                throw OciException.conflict("Listener " + other.getName() + " already uses port "
+                        + listener.getPort());
+            }
+        }
+        lb.getListeners().put(listener.getName(), listener);
+    }
+
+    private static Map<String, Object> shapeDetails(String shapeName, Map<String, Object> details) {
+        if (!LoadBalancerCatalog.isFlexible(shapeName)) {
+            return null;
+        }
+        if (details == null) {
+            throw OciException.invalidParameter("shapeDetails is required for the flexible shape");
+        }
+        Integer minimum = integer(details, "minimumBandwidthInMbps");
+        Integer maximum = integer(details, "maximumBandwidthInMbps");
+        if (minimum == null || maximum == null) {
+            throw OciException.invalidParameter(
+                    "shapeDetails needs minimumBandwidthInMbps and maximumBandwidthInMbps");
+        }
+        if (minimum < LoadBalancerCatalog.MIN_BANDWIDTH_MBPS || maximum < minimum
+                || maximum > LoadBalancerCatalog.MAX_BANDWIDTH_MBPS) {
+            throw OciException.invalidParameter("shapeDetails: minimumBandwidthInMbps must be between "
+                    + LoadBalancerCatalog.MIN_BANDWIDTH_MBPS + " and maximumBandwidthInMbps, and "
+                    + "maximumBandwidthInMbps between minimumBandwidthInMbps and "
+                    + LoadBalancerCatalog.MAX_BANDWIDTH_MBPS);
+        }
+        Map<String, Object> shape = new LinkedHashMap<>();
+        shape.put("minimumBandwidthInMbps", minimum);
+        shape.put("maximumBandwidthInMbps", maximum);
+        return shape;
+    }
+
+    private static void requireNoReservedIps(Map<String, Object> details) {
+        Object reservedIps = details.get("reservedIps");
+        if (reservedIps instanceof Collection<?> items && !items.isEmpty()) {
+            throw OciException.notImplemented("Reserved IPs are not emulated by floci-oci");
+        }
+    }
+
+    /** CreateLoadBalancerDetails.requestIdHeader: unset or "" is X-Request-Id; any other name starts with X-. */
+    private static String requestIdHeader(String header) {
+        if (header == null) {
+            return DEFAULT_REQUEST_ID_HEADER;
+        }
+        if (!header.startsWith("X-")) {
+            throw OciException.invalidParameter("requestIdHeader must start with X-");
+        }
+        return header;
+    }
+
+    /** A backend set from CreateBackendSetDetails, BackendSetDetails or UpdateBackendSetDetails. */
+    private static StoredBackendSet backendSet(String name, Map<String, Object> details) {
+        String policy = requireString(details, "policy");
+        LoadBalancerCatalog.requirePolicy(policy);
+        Map<String, Object> healthCheckerDetails = map(details, "healthChecker");
+        if (healthCheckerDetails == null) {
+            throw OciException.missingParameter("Missing required parameter: healthChecker");
+        }
+        if (details.get("sslConfiguration") != null) {
+            throw OciException.notImplemented("TLS to backends (sslConfiguration) is not emulated by floci-oci");
+        }
+        Map<String, Object> session = map(details, "sessionPersistenceConfiguration");
+        Map<String, Object> lbCookie = map(details, "lbCookieSessionPersistenceConfiguration");
+        if (session != null && lbCookie != null) {
+            throw OciException.invalidParameter("sessionPersistenceConfiguration and "
+                    + "lbCookieSessionPersistenceConfiguration cannot both be set");
+        }
+        if (session != null) {
+            requireString(session, "cookieName");
+        }
+        StoredBackendSet set = new StoredBackendSet();
+        set.setName(name);
+        set.setPolicy(policy);
+        set.setHealthChecker(healthChecker(healthCheckerDetails, "healthChecker."));
+        set.setBackendMaxConnections(integer(details, "backendMaxConnections"));
+        set.setSessionPersistenceConfiguration(session == null ? null : new LinkedHashMap<>(session));
+        set.setLbCookieSessionPersistenceConfiguration(lbCookie == null ? null : new LinkedHashMap<>(lbCookie));
+        Object backends = details.get("backends");
+        if (backends != null) {
+            if (!(backends instanceof Collection<?> items)) {
+                throw OciException.invalidParameter("backends must be a list");
+            }
+            for (Object item : items) {
+                StoredBackend backend = backend(asMap(item, "backends"), "backends.");
+                if (set.getBackends().containsKey(backend.name())) {
+                    throw OciException.conflict("Backend " + backend.name() + " is listed twice in backend set "
+                            + name);
+                }
+                set.getBackends().put(backend.name(), backend);
+            }
+        }
+        return set;
+    }
+
+    /** A HealthChecker from HealthCheckerDetails: only {@code protocol} is required, the rest default. */
+    static Map<String, Object> healthChecker(Map<String, Object> details, String prefix) {
+        String protocol = string(details, "protocol");
+        if (protocol == null) {
+            throw OciException.missingParameter("Missing required parameter: " + prefix + "protocol");
+        }
+        LoadBalancerCatalog.requireHealthCheckProtocol(protocol);
+        Map<String, Object> checker = new LinkedHashMap<>();
+        checker.put("protocol", protocol);
+        String urlPath = string(details, "urlPath");
+        if (urlPath != null || "HTTP".equals(protocol)) {
+            checker.put("urlPath", urlPath != null ? urlPath : DEFAULT_URL_PATH);
+        }
+        checker.put("port", orDefault(integer(details, "port"), DEFAULT_HEALTH_PORT));
+        checker.put("returnCode", orDefault(integer(details, "returnCode"), DEFAULT_RETURN_CODE));
+        checker.put("retries", orDefault(integer(details, "retries"), DEFAULT_RETRIES));
+        checker.put("timeoutInMillis", orDefault(integer(details, "timeoutInMillis"), DEFAULT_TIMEOUT_MILLIS));
+        checker.put("intervalInMillis", orDefault(integer(details, "intervalInMillis"), DEFAULT_INTERVAL_MILLIS));
+        String regex = string(details, "responseBodyRegex");
+        checker.put("responseBodyRegex", regex != null ? regex : DEFAULT_RESPONSE_BODY_REGEX);
+        Boolean forcePlainText = bool(details, "isForcePlainText");
+        checker.put("isForcePlainText", Boolean.TRUE.equals(forcePlainText));
+        return checker;
+    }
+
+    /** A Backend from BackendDetails or CreateBackendDetails, named {@code ipAddress:port}. */
+    private static StoredBackend backend(Map<String, Object> details, String prefix) {
+        String ipAddress = string(details, "ipAddress");
+        if (ipAddress == null) {
+            throw OciException.missingParameter("Missing required parameter: " + prefix + "ipAddress");
+        }
+        Integer port = integer(details, "port");
+        if (port == null) {
+            throw OciException.missingParameter("Missing required parameter: " + prefix + "port");
+        }
+        requirePort(port, prefix + "port");
+        StoredBackend backend = new StoredBackend();
+        backend.setIpAddress(ipAddress);
+        backend.setPort(port);
+        applyBackendOptions(backend, details, prefix);
+        return backend;
+    }
+
+    private static void applyBackendOptions(StoredBackend backend, Map<String, Object> details, String prefix) {
+        Integer weight = integer(details, "weight");
+        if (weight != null) {
+            if (weight < 1) {
+                throw OciException.invalidParameter(prefix + "weight must be a positive integer");
+            }
+            backend.setWeight(weight);
+        }
+        Boolean backup = bool(details, "backup");
+        if (backup != null) {
+            backend.setBackup(backup);
+        }
+        Boolean drain = bool(details, "drain");
+        if (drain != null) {
+            backend.setDrain(drain);
+        }
+        Boolean offline = bool(details, "offline");
+        if (offline != null) {
+            backend.setOffline(offline);
+        }
+        if (details.containsKey("maxConnections")) {
+            backend.setMaxConnections(integer(details, "maxConnections"));
+        }
+    }
+
+    /** A Listener from CreateListenerDetails, ListenerDetails or UpdateListenerDetails. */
+    private static StoredListener listener(StoredLoadBalancer lb, String name, Map<String, Object> details) {
+        String defaultBackendSetName = requireString(details, "defaultBackendSetName");
+        if (!lb.getBackendSets().containsKey(defaultBackendSetName)) {
+            throw OciException.invalidParameter("Listener " + name + ": backend set " + defaultBackendSetName
+                    + " does not exist in this load balancer");
+        }
+        Integer port = integer(details, "port");
+        if (port == null) {
+            throw OciException.missingParameter("Missing required parameter: port");
+        }
+        requirePort(port, "port");
+        String protocol = requireString(details, "protocol");
+        LoadBalancerCatalog.requireProtocol(protocol);
+        if (details.get("sslConfiguration") != null) {
+            throw OciException.notImplemented("TLS listeners (sslConfiguration) are not emulated by floci-oci");
+        }
+        for (String field : List.of("hostnameNames", "ruleSetNames")) {
+            Object names = details.get(field);
+            if (names instanceof Collection<?> items && !items.isEmpty()) {
+                throw OciException.notImplemented("Listener " + field + " are not emulated by floci-oci");
+            }
+        }
+        for (String field : List.of("pathRouteSetName", "routingPolicyName")) {
+            if (string(details, field) != null) {
+                throw OciException.notImplemented("Listener " + field + " is not emulated by floci-oci");
+            }
+        }
+        Map<String, Object> connection = map(details, "connectionConfiguration");
+        if (connection != null && connection.get("idleTimeout") == null) {
+            throw OciException.missingParameter("Missing required parameter: connectionConfiguration.idleTimeout");
+        }
+        StoredListener listener = new StoredListener();
+        listener.setName(name);
+        listener.setDefaultBackendSetName(defaultBackendSetName);
+        listener.setPort(port);
+        listener.setProtocol(protocol);
+        listener.setConnectionConfiguration(connection == null ? null : new LinkedHashMap<>(connection));
+        return listener;
+    }
+
+    private static void requirePort(int port, String field) {
+        if (port < 1 || port > 65535) {
+            throw OciException.invalidParameter(field + " must be between 1 and 65535");
+        }
+    }
+
+    private static int orDefault(Integer value, int fallback) {
+        return value != null ? value : fallback;
+    }
+
+    // ── Request parsing ────────────────────────────────────────────────────────
+
+    static String string(Map<String, Object> body, String key) {
+        Object value = body.get(key);
+        return value == null || value.toString().isBlank() ? null : value.toString();
+    }
+
+    static String requireString(Map<String, Object> body, String key) {
+        String value = string(body, key);
+        if (value == null) {
+            throw OciException.missingParameter("Missing required parameter: " + key);
+        }
+        return value;
+    }
+
+    static Map<String, Object> map(Map<String, Object> body, String key) {
+        Object value = body.get(key);
+        return value == null ? null : asMap(value, key);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value, String key) {
+        if (value instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        throw OciException.invalidParameter("Invalid " + key + ": expected an object");
+    }
+
+    static Integer integer(Map<String, Object> body, String key) {
+        Object value = body.get(key);
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue())) {
+            return number.intValue();
+        }
+        throw OciException.invalidParameter("Invalid " + key + ": expected a whole number");
+    }
+
+    static Boolean bool(Map<String, Object> body, String key) {
+        Object value = body.get(key);
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        throw OciException.invalidParameter("Invalid " + key + ": expected true or false");
+    }
+
+    private static Map<String, String> freeformTags(Map<String, Object> details) {
+        Map<String, Object> tags = map(details, "freeformTags");
+        Map<String, String> result = new LinkedHashMap<>();
+        if (tags != null) {
+            tags.forEach((key, value) -> result.put(key, value == null ? null : value.toString()));
+        }
+        return result;
+    }
+
+    private static Map<String, Map<String, Object>> nestedTags(Map<String, Object> details, String field) {
+        Map<String, Object> tags = map(details, field);
+        Map<String, Map<String, Object>> result = new LinkedHashMap<>();
+        if (tags != null) {
+            tags.forEach((namespace, values) -> result.put(namespace,
+                    new LinkedHashMap<>(asMap(values, field + "." + namespace))));
+        }
+        return result;
+    }
+}
