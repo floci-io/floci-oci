@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 53 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 55 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -162,6 +162,16 @@ setup() {
 
     run "$TF_BIN" output -raw container_instance_shape_names
     [[ "$output" == *"CI.Standard.E4.Flex"* ]]
+
+    run "$TF_BIN" output -raw adb_state
+    [ "$output" = "AVAILABLE" ]
+
+    run "$TF_BIN" output -raw adb_high_connection_string
+    [[ "$output" == *"tfcompatadb_high.adb.oraclecloud.com"* ]]
+
+    # base64 of a zip starts with UEsDB (PK\x03\x04).
+    run "$TF_BIN" output -raw adb_wallet_content
+    [[ "$output" == UEsDB* ]]
 }
 
 @test "object content is readable through the plain API" {
@@ -187,7 +197,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 53 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 55 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"
