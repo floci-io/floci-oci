@@ -108,12 +108,32 @@ With `mock: false` (the default) every stream pool, the `DefaultPool` included, 
   `19092..19191`) when floci-oci runs on the host, the container's name and `9092` when it runs
   in a container on a shared network, and the Docker daemon's host with
   `FLOCI_OCI_DOCKER_ENDPOINT_MODE=published`.
-- **No authentication.** The listener is `PLAINTEXT` without SASL. OCI's own endpoint is
-  `cell-1.streaming.<region>.oci.oraclecloud.com:9092` with `SASL_SSL`, mechanism `PLAIN`,
-  username `<tenancy>/<user>/<streamPoolOCID>` and an auth token as the password
-  (`local/oracle/oci-docs/streaming-kafka*.md`). Identity serves
-  [auth tokens](identity.md#notes-limitations) now, but the broker does not check them yet, in any
-  signature verification mode, so clients connect without credentials.
+- **Authentication only in `strict` mode.** OCI's own endpoint is
+  `cell-1.streaming.<region>.oci.oraclecloud.com:9092` with `SASL_SSL`, mechanism `PLAIN`, the
+  username `<tenancyName>/<username>/<streamPoolOCID>` (or
+  `<tenancyName>/<domain>/<username>/<streamPoolOCID>`) and an
+  [auth token](identity.md#notes-limitations) as the password
+  ([Using Kafka APIs](https://docs.oracle.com/en-us/iaas/Content/Streaming/Tasks/kafkacompatibility_topic-Configuration.htm)).
+    - With `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION=strict`, floci-oci itself listens on the pool's
+      Kafka port and asks every connection for SASL/PLAIN before it reaches the broker: the
+      username must name the pool's tenancy (its `name` in GetTenancy) and this pool's OCID, and
+      the password must be an `ACTIVE` auth token of that user. A wrong username or token is
+      `SASL_AUTHENTICATION_FAILED` with `Authentication failed: Invalid username or password`
+      (Kafka's own message; OCI's is not documented), which the Java client raises as
+      `SaslAuthenticationException`. Any other mechanism is `UNSUPPORTED_SASL_MECHANISM`. The
+      domain segment is accepted and not checked, since floci-oci has no identity domains. Use
+      `security.protocol=SASL_PLAINTEXT`: there is no TLS. The token is checked when a connection
+      authenticates, so deleting it refuses new connections and leaves open ones alone
+      (*inferred*). Once authenticated, the connection is passed to the broker's `PLAINTEXT`
+      listener, which advertises floci-oci's address, so every connection a client opens from the
+      metadata is checked too.
+    - In `strict` mode with floci-oci in a container, `bootstrapServers` is floci-oci's own address
+      on the Docker network; with `FLOCI_OCI_DOCKER_ENDPOINT_MODE=published` it is the Docker
+      daemon's host, and the Kafka port range (`19092..19191`) must be published on floci-oci's
+      container. The broker's own listener stays reachable on the Docker network without SASL,
+      though no client is handed its address.
+    - In every other mode the listener is `PLAINTEXT` without SASL, and clients connect without
+      credentials.
 - Consumer groups of Kafka clients and OCI group cursors are separate: group cursors keep their
   committed offsets in floci-oci.
 - The data stays on a named volume per pool. A restart of floci-oci starts the brokers again
@@ -160,6 +180,6 @@ oci streaming admin stream-pool create $E --compartment-id "$TENANCY" --name dem
 
 ## Notes & limitations
 
-Private endpoints, customer-managed KMS keys, Kafka SASL authentication,
+Private endpoints, customer-managed KMS keys, Kafka TLS, Kafka SASL outside `strict` mode,
 `autoCreateTopicsEnable`, connect harnesses and the archiver are not implemented. Topics
 created by Kafka clients are not streams.

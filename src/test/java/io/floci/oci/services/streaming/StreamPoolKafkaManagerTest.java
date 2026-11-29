@@ -6,6 +6,7 @@ import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
@@ -73,6 +74,7 @@ class StreamPoolKafkaManagerTest {
         when(config.services().streaming().kafkaMaxPort()).thenReturn(19191);
         return new StreamPoolKafkaManager(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
                 mock(ContainerDetector.class), mock(CurrentContainerNetworkResolver.class), ports,
-                mock(KafkaRestClient.class), config);
+                mock(KafkaRestClient.class), mock(DockerHostResolver.class), mock(StreamPoolSaslAuthenticator.class),
+                config);
     }
 }

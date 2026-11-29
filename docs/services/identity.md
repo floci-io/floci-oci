@@ -96,7 +96,8 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
   Tokens never expire (`timeExpires` is null). A user holds at most two tokens (`400 LimitExceeded`),
   the limit `oci-go-sdk/identity/auth_token.go` documents. Only the token's SHA-256 is stored.
   Deleting a user deletes its tokens. In `strict` mode an auth token is the password of
-  [OCIR `docker login`](artifacts.md#docker-login-in-strict-mode).
+  [OCIR `docker login`](artifacts.md#docker-login-in-strict-mode) and of a stream pool's
+  [Kafka endpoint](streaming.md#kafka-endpoint).
 - Identity domains, dynamic groups and tag namespaces are not implemented yet.
 
 ## Request signing
@@ -154,7 +155,8 @@ requests, the OCIR registry protocol and the Notifications subscription links) a
 **Not covered:** SigV4 on the Amazon S3 Compatibility API is never verified, because a Customer
 Secret Key's secret is returned once and not stored. OCIR `docker login` checks the password against
 the user's auth tokens in `strict` mode only, and takes any password otherwise. The Streaming Kafka
-endpoint has no SASL yet, so it takes no password in any mode.
+endpoint asks for SASL/PLAIN and an auth token in `strict` mode only, and takes clients without
+SASL otherwise.
 
 OKE's `generate-token` bearer tokens are verified the same way when the mode is not `off`: the
 signature over `date (request-target) host`, with the URL's `date`, `get /cluster_request/<cluster-ocid>`

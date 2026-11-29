@@ -185,6 +185,13 @@
             <artifactId>postgresql</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Test only: the Streaming Docker tests produce and consume with a real Kafka client, over
+             SASL/PLAIN in strict mode. The version comes from the Quarkus BOM. -->
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- Test only: MysqlDockerTest connects to a real DB system the way an application would. -->
         <dependency>
             <groupId>com.mysql</groupId>
