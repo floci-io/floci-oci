@@ -11,6 +11,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -36,6 +37,39 @@ class PortAllocatorDockerAwareTest {
         when(sibling.getPorts()).thenReturn(ports);
         when(listCmd.exec()).thenReturn(List.of(sibling));
         return dockerClient;
+    }
+
+    private static Container containerPublishing(String id, Integer... publicPorts) {
+        ContainerPort[] ports = new ContainerPort[publicPorts.length];
+        for (int i = 0; i < publicPorts.length; i++) {
+            ports[i] = new ContainerPort().withPublicPort(publicPorts[i]);
+        }
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getPorts()).thenReturn(ports);
+        return container;
+    }
+
+    @Test
+    void allocateForOwnListener_toleratesThePortsFlociOcisOwnContainerPublishes() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ListContainersCmd listCmd = mock(ListContainersCmd.class);
+        when(dockerClient.listContainersCmd()).thenReturn(listCmd);
+        List<Container> containers = List.of(
+                containerPublishing("own-container", 19930, 19931, 19932),
+                containerPublishing("sibling", 19931));
+        when(listCmd.exec()).thenReturn(containers);
+        PortAllocator allocator = new PortAllocator(dockerClient);
+
+        assertThrows(RuntimeException.class, () -> allocator.allocate(19930, 19932),
+                "without the own id every port of the range counts as taken");
+        int allocated = allocator.allocate(19930, 19932, "own-container");
+        assertEquals(19930, allocated);
+        assertFalse(allocator.reclaim(19931, "own-container"), "another container still publishes 19931");
+        assertTrue(allocator.reclaim(19932, "own-container"));
+        assertFalse(allocator.reclaim(19932, "own-container"), "now reserved by this process");
+        allocator.release(allocated);
+        allocator.release(19932);
     }
 
     @Test

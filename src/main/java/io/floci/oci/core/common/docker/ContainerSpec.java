@@ -36,6 +36,8 @@ import java.util.Map;
  *                {@code --device}), with read, write and mknod permission
  * @param labels Docker labels applied to the container, merged over the emulator defaults
  * @param nanoCpus CPU limit in billionths of a CPU (null = no limit)
+ * @param loopbackPorts Container ports in {@code portBindings} whose host port listens on
+ *                      {@code 127.0.0.1} only, instead of every interface of the Docker host
  */
 public record ContainerSpec(
         String image,
@@ -60,14 +62,15 @@ public record ContainerSpec(
         List<String> capAdd,
         List<String> devices,
         Map<String, String> labels,
-        Long nanoCpus
+        Long nanoCpus,
+        List<Integer> loopbackPorts
 ) {
     /**
      * Creates a minimal spec with just the image name.
      * All other fields will be null or empty lists.
      */
     public ContainerSpec(String image) {
-        this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), null, false, null, List.of(), null, null, List.of(), List.of(), List.of(), Map.of(), null);
+        this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), null, false, null, List.of(), null, null, List.of(), List.of(), List.of(), Map.of(), null, List.of());
     }
 
     /**

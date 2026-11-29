@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 
 /**
@@ -35,6 +37,11 @@ import java.util.function.BiPredicate;
  * RFC 4616 token travels in a {@code SaslAuthenticate} request (v0 to v2); after a v0 handshake it
  * travels as one raw size-prefixed frame and success is an empty frame. Anything else before the
  * client has authenticated closes the connection, as a broker with a SASL listener does.
+ *
+ * <p>Before authenticating, a client gets {@link #DEFAULT_AUTH_TIMEOUT} to finish the exchange, at most
+ * {@link #DEFAULT_MAX_PENDING_LOGINS} connections may be authenticating at once, and the front connects
+ * to the broker only when the client's first {@code ApiVersions} request, or its authentication, needs
+ * it.
  */
 final class KafkaSaslFront implements Closeable {
 
@@ -53,20 +60,26 @@ final class KafkaSaslFront implements Closeable {
     private static final int MAX_PRE_AUTH_FRAME = 524288;
     private static final int CONNECT_TIMEOUT_MILLIS = 5000;
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(5);
+    static final Duration DEFAULT_AUTH_TIMEOUT = Duration.ofSeconds(30);
+    static final int DEFAULT_MAX_PENDING_LOGINS = 64;
 
     private final ServerSocket server;
     private final String brokerHost;
     private final int brokerPort;
     private final BiPredicate<String, String> credentials;
+    private final Duration authTimeout;
+    private final Semaphore pendingLogins;
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private Thread acceptor;
 
     private KafkaSaslFront(ServerSocket server, String brokerHost, int brokerPort,
-                           BiPredicate<String, String> credentials) {
+                           BiPredicate<String, String> credentials, Duration authTimeout, int maxPendingLogins) {
         this.server = server;
         this.brokerHost = brokerHost;
         this.brokerPort = brokerPort;
         this.credentials = credentials;
+        this.authTimeout = authTimeout;
+        this.pendingLogins = new Semaphore(maxPendingLogins);
     }
 
     /**
@@ -76,10 +89,21 @@ final class KafkaSaslFront implements Closeable {
      */
     static KafkaSaslFront open(int port, String brokerHost, int brokerPort, BiPredicate<String, String> credentials)
             throws IOException {
+        return open(port, brokerHost, brokerPort, credentials, DEFAULT_AUTH_TIMEOUT, DEFAULT_MAX_PENDING_LOGINS);
+    }
+
+    /**
+     * Like {@link #open(int, String, int, BiPredicate)}, closing a client that has not authenticated
+     * within {@code authTimeout}, and turning a connection away while {@code maxPendingLogins} others
+     * are still authenticating.
+     */
+    static KafkaSaslFront open(int port, String brokerHost, int brokerPort, BiPredicate<String, String> credentials,
+                               Duration authTimeout, int maxPendingLogins) throws IOException {
         ServerSocket server = new ServerSocket();
         server.setReuseAddress(true);
         server.bind(new InetSocketAddress(port));
-        KafkaSaslFront front = new KafkaSaslFront(server, brokerHost, brokerPort, credentials);
+        KafkaSaslFront front = new KafkaSaslFront(server, brokerHost, brokerPort, credentials, authTimeout,
+                maxPendingLogins);
         front.acceptor = Thread.ofVirtual().name("kafka-sasl-front-" + server.getLocalPort()).start(front::accept);
         return front;
     }
@@ -114,6 +138,12 @@ final class KafkaSaslFront implements Closeable {
         while (!server.isClosed()) {
             try {
                 Socket client = server.accept();
+                if (!pendingLogins.tryAcquire()) {
+                    LOG.debugv("Kafka SASL front on port {0} turned a connection away: too many are authenticating",
+                            server.getLocalPort());
+                    closeQuietly(client);
+                    continue;
+                }
                 sockets.add(client);
                 Thread.ofVirtual().start(() -> serve(client));
             } catch (IOException e) {
@@ -127,31 +157,78 @@ final class KafkaSaslFront implements Closeable {
     }
 
     private void serve(Socket client) {
-        Socket broker = new Socket();
-        sockets.add(broker);
+        BrokerConnection broker = new BrokerConnection();
+        AtomicBoolean settled = new AtomicBoolean();
+        Thread deadline = expireLogin(client, settled);
+        boolean pending = true;
         try {
             client.setTcpNoDelay(true);
             DataInputStream clientIn = new DataInputStream(new BufferedInputStream(client.getInputStream()));
             DataOutputStream clientOut = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
-            broker.connect(new InetSocketAddress(brokerHost, brokerPort), CONNECT_TIMEOUT_MILLIS);
-            broker.setTcpNoDelay(true);
-            DataInputStream brokerIn = new DataInputStream(new BufferedInputStream(broker.getInputStream()));
-            DataOutputStream brokerOut = new DataOutputStream(new BufferedOutputStream(broker.getOutputStream()));
-            if (!authenticate(clientIn, clientOut, brokerIn, brokerOut)) {
+            boolean authenticated = authenticate(clientIn, clientOut, broker);
+            pending = false;
+            pendingLogins.release();
+            if (!settled.compareAndSet(false, true) || !authenticated) {
                 return;
             }
-            Thread upstream = Thread.ofVirtual().start(() -> pipe(clientIn, broker, client));
-            pipe(brokerIn, client, broker);
+            deadline.interrupt();
+            broker.connect();
+            Thread upstream = Thread.ofVirtual().start(() -> pipe(clientIn, broker.socket, client));
+            pipe(broker.in, client, broker.socket);
             upstream.join();
         } catch (IOException | BufferUnderflowException e) {
             LOG.debugv("Kafka SASL front connection on port {0} closed: {1}", server.getLocalPort(), e.toString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            if (pending) {
+                pendingLogins.release();
+            }
+            deadline.interrupt();
             closeQuietly(client);
-            closeQuietly(broker);
+            broker.close();
             sockets.remove(client);
-            sockets.remove(broker);
+        }
+    }
+
+    /** Closes {@code client} once {@link #authTimeout} has passed, unless it has settled its login by then. */
+    private Thread expireLogin(Socket client, AtomicBoolean settled) {
+        return Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(authTimeout);
+            } catch (InterruptedException expected) {
+                // The connection settled its login, or closed, before the deadline.
+                return;
+            }
+            if (settled.compareAndSet(false, true)) {
+                LOG.debugv("Kafka SASL front on port {0} closed a connection that did not authenticate within {1}",
+                        server.getLocalPort(), authTimeout);
+                closeQuietly(client);
+            }
+        });
+    }
+
+    /** The connection to the broker, opened the first time it is needed. */
+    private final class BrokerConnection {
+
+        private final Socket socket = new Socket();
+        private DataInputStream in;
+        private DataOutputStream out;
+
+        void connect() throws IOException {
+            if (in != null) {
+                return;
+            }
+            sockets.add(socket);
+            socket.connect(new InetSocketAddress(brokerHost, brokerPort), CONNECT_TIMEOUT_MILLIS);
+            socket.setTcpNoDelay(true);
+            in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+        }
+
+        void close() {
+            closeQuietly(socket);
+            sockets.remove(socket);
         }
     }
 
@@ -178,8 +255,8 @@ final class KafkaSaslFront implements Closeable {
      *
      * @return true once the client has authenticated; false when the connection must close
      */
-    boolean authenticate(DataInputStream clientIn, DataOutputStream clientOut,
-                         DataInputStream brokerIn, DataOutputStream brokerOut) throws IOException {
+    private boolean authenticate(DataInputStream clientIn, DataOutputStream clientOut, BrokerConnection broker)
+            throws IOException {
         boolean handshaken = false;
         while (true) {
             byte[] frame = readFrame(clientIn);
@@ -193,8 +270,9 @@ final class KafkaSaslFront implements Closeable {
                     if (handshaken) {
                         return false;
                     }
-                    writeFrame(brokerOut, frame);
-                    writeFrame(clientOut, readFrame(brokerIn));
+                    broker.connect();
+                    writeFrame(broker.out, frame);
+                    writeFrame(clientOut, readFrame(broker.in));
                 }
                 case SASL_HANDSHAKE -> {
                     if (handshaken || apiVersion > 1) {
@@ -317,7 +395,7 @@ final class KafkaSaslFront implements Closeable {
     private static void skipNullableString(ByteBuffer buffer) {
         short length = buffer.getShort();
         if (length > 0) {
-            buffer.position(buffer.position() + length);
+            skip(buffer, length);
         }
     }
 
@@ -326,31 +404,53 @@ final class KafkaSaslFront implements Closeable {
         if (length < 0) {
             return null;
         }
-        byte[] value = new byte[length];
+        byte[] value = new byte[checkedLength(buffer, length)];
         buffer.get(value);
         return new String(value, StandardCharsets.UTF_8);
     }
 
-    private static byte[] readBytes(ByteBuffer buffer) {
+    /** A {@code BYTES} field. The null marker {@code -1} reads as empty, which no PLAIN check accepts. */
+    static byte[] readBytes(ByteBuffer buffer) {
         int length = buffer.getInt();
-        byte[] value = new byte[Math.max(0, length)];
+        if (length == -1) {
+            return new byte[0];
+        }
+        byte[] value = new byte[checkedLength(buffer, length)];
         buffer.get(value);
         return value;
     }
 
-    private static byte[] readCompactBytes(ByteBuffer buffer) {
+    /** A {@code COMPACT_BYTES} field: length plus one as an unsigned varint, {@code 0} for null. */
+    static byte[] readCompactBytes(ByteBuffer buffer) {
         int length = readUnsignedVarint(buffer) - 1;
-        byte[] value = new byte[Math.max(0, length)];
+        if (length == -1) {
+            return new byte[0];
+        }
+        byte[] value = new byte[checkedLength(buffer, length)];
         buffer.get(value);
         return value;
+    }
+
+    /**
+     * {@code length} when the frame still holds that many bytes. A client declares the length of every
+     * field, so it is checked against the frame, which is bounded, before anything is allocated for it.
+     */
+    private static int checkedLength(ByteBuffer buffer, int length) {
+        if (length < 0 || length > buffer.remaining()) {
+            throw new BufferUnderflowException();
+        }
+        return length;
+    }
+
+    private static void skip(ByteBuffer buffer, int length) {
+        buffer.position(buffer.position() + checkedLength(buffer, length));
     }
 
     private static void skipTaggedFields(ByteBuffer buffer) {
         int count = readUnsignedVarint(buffer);
         for (int i = 0; i < count; i++) {
             readUnsignedVarint(buffer);
-            int size = readUnsignedVarint(buffer);
-            buffer.position(buffer.position() + size);
+            skip(buffer, readUnsignedVarint(buffer));
         }
     }
 

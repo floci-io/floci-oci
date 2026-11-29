@@ -68,6 +68,31 @@ class ContainerLifecycleManagerPortBindingTest {
         assertEquals("6450", binding.getHostPortSpec());
     }
 
+    @Test
+    void aLoopbackPortListensOnTheDockerHostsLoopbackOnly() {
+        CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);
+        CreateContainerResponse response = mock(CreateContainerResponse.class);
+        when(response.getId()).thenReturn("container-id");
+        when(createCmd.exec()).thenReturn(response);
+        ContainerSpec spec = new ContainerBuilder(config, mock(DockerHostResolver.class), null)
+                .newContainer("busybox:stable")
+                .withLoopbackDynamicPort(9092)
+                .withDynamicPort(8082)
+                .build();
+
+        manager.create(spec);
+
+        ArgumentCaptor<HostConfig> hostConfig = ArgumentCaptor.forClass(HostConfig.class);
+        verify(createCmd).withHostConfig(hostConfig.capture());
+        Ports.Binding loopback = hostConfig.getValue().getPortBindings().getBindings().get(ExposedPort.tcp(9092))[0];
+        assertEquals("127.0.0.1", loopback.getHostIp());
+        assertTrue(loopback.getHostPortSpec() == null || loopback.getHostPortSpec().isEmpty(),
+                "Docker still picks the port, got " + loopback.getHostPortSpec());
+        Ports.Binding everywhere = hostConfig.getValue().getPortBindings().getBindings().get(ExposedPort.tcp(8082))[0];
+        assertTrue(everywhere.getHostIp() == null || everywhere.getHostIp().isEmpty());
+    }
+
     private Ports.Binding bindingSentFor(int containerPort, int hostPort) {
         CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
         when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);

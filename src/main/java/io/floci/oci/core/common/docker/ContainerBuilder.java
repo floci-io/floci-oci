@@ -123,6 +123,7 @@ public class ContainerBuilder {
         private Long nanoCpus;
         private final Map<Integer, Integer> portBindings = new HashMap<>();
         private final List<Integer> exposedPorts = new ArrayList<>();
+        private final List<Integer> loopbackPorts = new ArrayList<>();
         private String networkMode;
         private final List<Mount> mounts = new ArrayList<>();
         private final List<Bind> binds = new ArrayList<>();
@@ -242,6 +243,15 @@ public class ContainerBuilder {
          */
         public Builder withDynamicPort(int containerPort) {
             return withPortBinding(containerPort, 0);
+        }
+
+        /**
+         * Publishes a container port on a host port Docker picks, listening on {@code 127.0.0.1}
+         * of the Docker host only, so nothing outside that host reaches it.
+         */
+        public Builder withLoopbackDynamicPort(int containerPort) {
+            this.loopbackPorts.add(containerPort);
+            return withDynamicPort(containerPort);
         }
 
         /**
@@ -503,7 +513,8 @@ public class ContainerBuilder {
                     List.copyOf(capAdd),
                     List.copyOf(devices),
                     Map.copyOf(labels),
-                    nanoCpus
+                    nanoCpus,
+                    List.copyOf(loopbackPorts)
             );
         }
     }

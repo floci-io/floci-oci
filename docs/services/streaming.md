@@ -126,12 +126,16 @@ With `mock: false` (the default) every stream pool, the `DefaultPool` included, 
       authenticates, so deleting it refuses new connections and leaves open ones alone
       (*inferred*). Once authenticated, the connection is passed to the broker's `PLAINTEXT`
       listener, which advertises floci-oci's address, so every connection a client opens from the
-      metadata is checked too.
-    - In `strict` mode with floci-oci in a container, `bootstrapServers` is floci-oci's own address
-      on the Docker network; with `FLOCI_OCI_DOCKER_ENDPOINT_MODE=published` it is the Docker
-      daemon's host, and the Kafka port range (`19092..19191`) must be published on floci-oci's
-      container. The broker's own listener stays reachable on the Docker network without SASL,
-      though no client is handed its address.
+      metadata is checked too. A connection gets 30 seconds to authenticate, and at most 64
+      connections per pool may be authenticating at once; floci-oci closes any beyond that.
+    - In `strict` mode with floci-oci on the host, the broker's listener is published on
+      `127.0.0.1` of the Docker host only (on every interface of a remote `tcp://` Docker daemon,
+      which floci-oci reaches through that host). With floci-oci in a container it is not published
+      at all, and `bootstrapServers` is floci-oci's own address on the Docker network; with
+      `FLOCI_OCI_DOCKER_ENDPOINT_MODE=published` it is the Docker daemon's host, and the Kafka port
+      range (`19092..19191`) must be published on floci-oci's container (floci-oci does not count
+      those ports as taken). The broker's own listener stays reachable without SASL from other
+      containers on the Docker network, though no client is handed its address.
     - In every other mode the listener is `PLAINTEXT` without SASL, and clients connect without
       credentials.
 - Consumer groups of Kafka clients and OCI group cursors are separate: group cursors keep their

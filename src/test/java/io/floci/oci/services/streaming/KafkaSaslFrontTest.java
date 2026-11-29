@@ -12,13 +12,16 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -35,6 +38,7 @@ class KafkaSaslFrontTest {
     private ServerSocket broker;
     private KafkaSaslFront front;
     private final AtomicInteger brokerFrames = new AtomicInteger();
+    private final AtomicInteger brokerConnections = new AtomicInteger();
 
     @BeforeEach
     void start() throws IOException {
@@ -158,6 +162,88 @@ class KafkaSaslFrontTest {
             client.send(request(METADATA, 12, 1, new byte[0]));
             assertTrue(client.closed());
             assertEquals(0, brokerFrames.get());
+            assertEquals(0, brokerConnections.get(), "the front connects to the broker only when it needs it");
+        }
+    }
+
+    @Test
+    void readBytes_aLengthBeyondTheFrame_isRejectedBeforeAllocating() {
+        ByteBuffer huge = ByteBuffer.allocate(8).putInt(Integer.MAX_VALUE).putInt(0).flip();
+        assertThrows(BufferUnderflowException.class, () -> KafkaSaslFront.readBytes(huge));
+
+        ByteBuffer negative = ByteBuffer.allocate(8).putInt(-2).putInt(0).flip();
+        assertThrows(BufferUnderflowException.class, () -> KafkaSaslFront.readBytes(negative));
+
+        ByteBuffer nullMarker = ByteBuffer.allocate(4).putInt(-1).flip();
+        assertEquals(0, KafkaSaslFront.readBytes(nullMarker).length);
+    }
+
+    @Test
+    void readCompactBytes_aLengthBeyondTheFrame_isRejectedBeforeAllocating() {
+        ByteBuffer huge = ByteBuffer.wrap(new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x07, 1, 2});
+        assertThrows(BufferUnderflowException.class, () -> KafkaSaslFront.readCompactBytes(huge));
+
+        ByteBuffer overflowing = ByteBuffer.wrap(new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x0f});
+        assertThrows(BufferUnderflowException.class, () -> KafkaSaslFront.readCompactBytes(overflowing));
+
+        ByteBuffer nullMarker = ByteBuffer.wrap(new byte[] {0});
+        assertEquals(0, KafkaSaslFront.readCompactBytes(nullMarker).length);
+    }
+
+    @Test
+    void authenticate_aTokenLongerThanTheFrame_closes() throws IOException {
+        try (Client client = connect()) {
+            client.roundTrip(request(KafkaSaslFront.SASL_HANDSHAKE, 1, 1, string("PLAIN")));
+            byte[] declaredHuge = ByteBuffer.allocate(4).putInt(Integer.MAX_VALUE).array();
+            client.send(request(KafkaSaslFront.SASL_AUTHENTICATE, 0, 2, declaredHuge));
+            assertTrue(client.closed());
+        }
+    }
+
+    @Test
+    void anIdleClient_isClosedAfterTheAuthenticationDeadline() throws IOException {
+        try (KafkaSaslFront quick = KafkaSaslFront.open(0, "127.0.0.1", broker.getLocalPort(),
+                (username, password) -> true, Duration.ofMillis(300), 8);
+             Client client = new Client(new Socket("127.0.0.1", quick.port()))) {
+            long started = System.nanoTime();
+            assertTrue(client.closed());
+            assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(4)) < 0,
+                    "closed by the deadline, not by the client's read timeout");
+            assertEquals(0, brokerConnections.get());
+        }
+    }
+
+    @Test
+    void theAuthenticationDeadline_doesNotCloseAnAuthenticatedConnection() throws IOException, InterruptedException {
+        try (KafkaSaslFront quick = KafkaSaslFront.open(0, "127.0.0.1", broker.getLocalPort(),
+                (username, password) -> USER.equals(username) && PASSWORD.equals(password), Duration.ofMillis(300), 8);
+             Client client = new Client(new Socket("127.0.0.1", quick.port()))) {
+            client.roundTrip(request(KafkaSaslFront.SASL_HANDSHAKE, 1, 1, string("PLAIN")));
+            client.roundTrip(request(KafkaSaslFront.SASL_AUTHENTICATE, 0, 2, bytes(plain("", USER, PASSWORD))));
+            Thread.sleep(600);
+
+            byte[] metadata = request(METADATA, 12, 3, new byte[0]);
+            assertArrayEquals(metadata, remaining(client.roundTrip(metadata)));
+        }
+    }
+
+    @Test
+    void connectionsBeyondThePendingLoginCap_areTurnedAway() throws IOException {
+        try (KafkaSaslFront capped = KafkaSaslFront.open(0, "127.0.0.1", broker.getLocalPort(),
+                (username, password) -> USER.equals(username) && PASSWORD.equals(password),
+                KafkaSaslFront.DEFAULT_AUTH_TIMEOUT, 1);
+             Client first = new Client(new Socket("127.0.0.1", capped.port()))) {
+            first.roundTrip(request(KafkaSaslFront.SASL_HANDSHAKE, 1, 1, string("PLAIN")));
+            try (Client second = new Client(new Socket("127.0.0.1", capped.port()))) {
+                assertTrue(second.closed(), "the only login slot is taken");
+            }
+
+            first.roundTrip(request(KafkaSaslFront.SASL_AUTHENTICATE, 0, 2, bytes(plain("", USER, PASSWORD))));
+            try (Client third = new Client(new Socket("127.0.0.1", capped.port()))) {
+                ByteBuffer handshake = third.roundTrip(request(KafkaSaslFront.SASL_HANDSHAKE, 1, 5, string("PLAIN")));
+                assertEquals(5, handshake.getInt());
+                assertEquals(0, handshake.getShort(), "an authenticated connection frees its slot");
+            }
         }
     }
 
@@ -190,6 +276,7 @@ class KafkaSaslFrontTest {
         while (!broker.isClosed()) {
             try {
                 Socket connection = broker.accept();
+                brokerConnections.incrementAndGet();
                 Thread.ofVirtual().start(() -> echo(connection));
             } catch (IOException expected) {
                 // The test closed the stand-in broker.

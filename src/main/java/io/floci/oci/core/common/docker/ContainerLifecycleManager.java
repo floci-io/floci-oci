@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit;
 public class ContainerLifecycleManager {
 
     private static final Logger LOG = Logger.getLogger(ContainerLifecycleManager.class);
+    private static final String LOOPBACK = "127.0.0.1";
 
     private final DockerClient dockerClient;
     private final ImageCacheService imageCacheService;
@@ -860,7 +861,14 @@ public class ContainerLifecycleManager {
                 // 0 means any port. Docker picks one when it binds, atomically and on its own host;
                 // a probe from here would say nothing about the host and reserve nothing.
                 // resolveEndpoint reads the bound port back after the start.
-                Ports.Binding binding = hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+                boolean loopback = spec.loopbackPorts() != null && spec.loopbackPorts().contains(containerPort);
+                Ports.Binding binding;
+                if (loopback) {
+                    binding = hostPort == 0 ? Ports.Binding.bindIp(LOOPBACK)
+                            : Ports.Binding.bindIpAndPort(LOOPBACK, hostPort);
+                } else {
+                    binding = hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+                }
                 ports.bind(ExposedPort.tcp(containerPort), binding);
                 LOG.debugv("Port binding: {0} -> {1}", String.valueOf(containerPort),
                         hostPort == 0 ? "any" : String.valueOf(hostPort));
