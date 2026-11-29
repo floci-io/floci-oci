@@ -503,6 +503,30 @@ class PsqlServiceTest {
     }
 
     @Test
+    void aReplicaDeleteDockerRefusesKeepsItsPrimaryAPrimary() {
+        StoredDbSystem primary = activeRealSystem();
+        Map<String, Object> details = createDetails();
+        details.remove("credentials");
+        details.put("source", Map.of("sourceType", "DB_SYSTEM", "primaryDbSystemId", primary.getId()));
+        String replicaId = real.createDbSystem(details).system().getId();
+        real.pollReadiness();
+        doThrow(new IllegalStateException("Docker refused")).doNothing().when(containers).remove(any());
+
+        real.deleteDbSystem(replicaId, null);
+
+        assertEquals("NEEDS_ATTENTION", real.getDbSystem(replicaId).getLifecycleState());
+        assertEquals("PRIMARY_DB_SYSTEM", real.getDbSystem(primary.getId()).getSystemRole());
+        assertEquals("Conflict", assertThrows(OciException.class,
+                () -> real.deleteDbSystem(primary.getId(), null)).getCode(),
+                "the replica the refused delete left behind still holds its primary");
+
+        real.deleteDbSystem(replicaId, null);
+
+        assertEquals("DELETED", real.getDbSystem(replicaId).getLifecycleState());
+        assertEquals("STANDALONE_DB_SYSTEM", real.getDbSystem(primary.getId()).getSystemRole());
+    }
+
+    @Test
     void aDeletedSystemIsStillReturnedAsDeleted() {
         StoredDbSystem system = activeRealSystem();
 

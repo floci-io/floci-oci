@@ -618,7 +618,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         if ("DELETED".equals(system.getLifecycleState()) || "DELETING".equals(system.getLifecycleState())) {
             throw incorrectState(system, "deleted");
         }
-        if (PRIMARY.equals(system.getSystemRole()) && !replicas(system).isEmpty()) {
+        if (PRIMARY.equals(system.getSystemRole()) && hasAttachedReplicas(system)) {
             throw OciException.conflict("DB system " + dbSystemId
                     + " has replicas; delete them, or make them standalone, first");
         }
@@ -638,12 +638,14 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         } else {
             workRequestId = begin(system, "DELETING", "DELETE_POSTGRESQL_DB_SYSTEM", "DELETED");
         }
-        // A replica stops counting once it is going, so its primary may stand alone again.
-        if (primaryId != null) {
-            standAloneIfNoReplicas(system.getTenancyId(), primaryId);
-        }
-        if (realMode()) {
-            runDelete(system);
+        // A replica stops counting once it is gone, so its primary may stand alone again. In real
+        // mode that waits for the container's removal: a refused removal leaves the replica in place.
+        if (!realMode()) {
+            if (primaryId != null) {
+                standAloneIfNoReplicas(system.getTenancyId(), primaryId);
+            }
+        } else {
+            runDelete(system, primaryId);
         }
         return workRequestId;
     }
@@ -653,7 +655,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
      * cannot remove it the system is NEEDS_ATTENTION with the error instead, keeps its container
      * and port, and can be deleted again.
      */
-    private void runDelete(StoredDbSystem system) {
+    private void runDelete(StoredDbSystem system, String primaryId) {
         runAsync(system, current -> {
             try {
                 containers.remove(current);
@@ -664,6 +666,9 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
             return () -> {
                 markDeleted(current);
                 saveIn(current);
+                if (primaryId != null) {
+                    standAloneIfNoReplicas(current.getTenancyId(), primaryId);
+                }
                 finishWorkRequest(current, "SUCCEEDED", null);
                 LOG.infov("deleteDbSystem {0}", current.getId());
             };
@@ -889,6 +894,17 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                     touch(primary);
                     saveIn(primary);
                 });
+    }
+
+    /**
+     * Whether {@code primary} still has a replica that is not gone, counting one whose delete is
+     * still under way: that delete can fail and leave the replica attached.
+     */
+    private boolean hasAttachedReplicas(StoredDbSystem primary) {
+        return TenancyAwareStorageBackend.scanTenancy(systems, primary.getTenancyId()).stream()
+                .filter(system -> WARM_STANDBY.equals(system.getSystemRole()))
+                .filter(system -> primary.getId().equals(primaryIdOf(system)))
+                .anyMatch(system -> !"DELETED".equals(system.getLifecycleState()));
     }
 
     /** The replicas of {@code primary} that are not going or gone, in any region of its tenancy. */
@@ -1492,7 +1508,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
             if (system.getWorkRequestId() != null) {
                 switch (system.getLifecycleState()) {
                     case "DELETING" -> {
-                        runDelete(system);
+                        runDelete(system, WARM_STANDBY.equals(system.getSystemRole()) ? primaryIdOf(system) : null);
                         continue;
                     }
                     case "CREATING" -> {
