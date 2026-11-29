@@ -8,7 +8,7 @@ protocol adherence.
 | `sdk-test-java` | oci-java-sdk (default suite) | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS and Vault, OKE, PostgreSQL, Organizations, Governance Rules, NoSQL |
 | `sdk-test-python` | oci (Python SDK) | Identity, Object Storage (incl. `UploadManager` streaming), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, PostgreSQL, Organizations, Governance Rules, NoSQL, DNS |
 | `sdk-test-cli` | oci-cli (official CLI) + bats | Smoke CRUD across Identity, Object Storage, Queue, Streaming, KMS, Vault and Secrets, Functions, OKE (incl. a pod pulling an image pushed to the local OCIR), PostgreSQL, Organizations, NoSQL and DNS, incl. error codes and PAR access |
-| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL and DNS resources, plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
+| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL, DNS and Autonomous Database resources, plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
 | `compat-opentofu` | OpenTofu + oracle/oci provider + bats | Same cycle as Terraform |
 | `sdk-test-go` | oci-go-sdk + gotestsum | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, OKE, DNS |
 
@@ -26,6 +26,16 @@ TF_VAR_CLIENT_HOST_OVERRIDES="oci_identity.IdentityClient=http://localhost:4599;
 
 Each new service exercised by the IaC suites needs its client key added to that list
 (keys are the `RegisterOracleClient` names in the provider's `internal/client/*.go`).
+
+One client sits outside that list: the provider's core `WorkRequestClient`
+(`internal/client/provider_clients.go`, `CreateSDKClients`), which always calls
+`https://iaas.us-ashburn-1.oraclecloud.com`. Autonomous Database creates and updates wait on it.
+The suite containers therefore answer that host themselves (`run-bats-in-container.sh`): a
+`/etc/hosts` entry to loopback, `socat` terminating TLS on 443 with a certificate generated at
+image build time and forwarding to the emulator, and `TF_VAR_custom_cert_location` pointing the
+provider at that certificate. A host-local run (`make test-terraform-compat`,
+`make test-opentofu-compat`) has none of this, so its Autonomous Database create waits on the
+real OCI host and fails; run those suites in Docker.
 
 ## How the CLI suite reaches OKE clusters
 

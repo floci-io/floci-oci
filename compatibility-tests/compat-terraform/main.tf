@@ -913,3 +913,38 @@ output "container_instance_private_ip" {
 output "container_instance_shape_names" {
   value = join(",", [for shape in data.oci_container_instances_container_instance_shapes.tf_ci_shapes.container_instance_shape_collection[0].items : shape.name])
 }
+
+# ── Autonomous Database ─────────────────────────────────────────────────────
+
+# The compat emulator runs the database service in mock mode (no Autonomous Database Free
+# container). The create waits on its work request through the provider's core
+# WorkRequestClient, which the suite container answers locally (run-bats-in-container.sh).
+resource "oci_database_autonomous_database" "tf_adb" {
+  compartment_id           = var.tenancy_ocid
+  db_name                  = "tfcompatadb"
+  display_name             = "tf-compat-adb"
+  admin_password           = "TfCompat_Adb_2026"
+  compute_model            = "ECPU"
+  compute_count            = 2
+  data_storage_size_in_tbs = 1
+  db_workload              = "OLTP"
+}
+
+resource "oci_database_autonomous_database_wallet" "tf_adb_wallet" {
+  autonomous_database_id = oci_database_autonomous_database.tf_adb.id
+  password               = "TfWallet_2026"
+  base64_encode_content  = true
+}
+
+output "adb_state" {
+  value = oci_database_autonomous_database.tf_adb.state
+}
+
+output "adb_high_connection_string" {
+  value = oci_database_autonomous_database.tf_adb.connection_strings[0].high
+}
+
+output "adb_wallet_content" {
+  value     = oci_database_autonomous_database_wallet.tf_adb_wallet.content
+  sensitive = true
+}

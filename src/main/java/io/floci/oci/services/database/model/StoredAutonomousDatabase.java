@@ -51,6 +51,8 @@ public class StoredAutonomousDatabase {
                 wire.put(key, value);
             }
         });
+        // Always present: Terraform treats a missing systemTags as a value still to be computed.
+        wire.putIfAbsent("systemTags", Map.of());
         return wire;
     }
 
