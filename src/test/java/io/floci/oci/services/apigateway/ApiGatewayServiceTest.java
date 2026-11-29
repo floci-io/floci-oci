@@ -1,0 +1,319 @@
+package io.floci.oci.services.apigateway;
+
+import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.NetworkReferences;
+import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.storage.InMemoryStorage;
+import io.floci.oci.core.workrequest.StoredWorkRequest;
+import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.apigateway.model.StoredDeployment;
+import io.floci.oci.services.apigateway.model.StoredGateway;
+import io.floci.oci.testing.MutableClock;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+
+class ApiGatewayServiceTest {
+
+    private static final String TENANCY = "ocid1.tenancy.oc1..apigwtesttenancy";
+    private static final String COMPARTMENT = "ocid1.compartment.oc1..apigwtestcompartment";
+    private static final String SUBNET = "ocid1.subnet.oc1.iad.apigwtestsubnet";
+    private static final ApiGatewayService.ListFilter NO_FILTER =
+            new ApiGatewayService.ListFilter(null, null, null, null, null, null);
+
+    private WorkRequestService workRequests;
+    private NetworkReferences networkReferences;
+    private ApiGatewayService service;
+
+    @BeforeEach
+    void setUp() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
+        lenient().when(config.defaultRealm()).thenReturn("oc1");
+        lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
+        lenient().when(config.hostname()).thenReturn(Optional.empty());
+        lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
+        workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
+        networkReferences = mock(NetworkReferences.class);
+        service = new ApiGatewayService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, null, workRequests,
+                OciContext.fromConfig(config), networkReferences, new MutableClock());
+    }
+
+    private static Map<String, Object> gatewayDetails() {
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", COMPARTMENT);
+        details.put("endpointType", "PUBLIC");
+        details.put("subnetId", SUBNET);
+        return details;
+    }
+
+    private StoredGateway gateway() {
+        return service.createGateway(gatewayDetails()).resource();
+    }
+
+    private static Map<String, Object> stockSpec(int status, String body) {
+        Map<String, Object> backend = new LinkedHashMap<>();
+        backend.put("type", "STOCK_RESPONSE_BACKEND");
+        backend.put("status", status);
+        backend.put("body", body);
+        Map<String, Object> route = new LinkedHashMap<>();
+        route.put("path", "/hello");
+        route.put("methods", List.of("GET"));
+        route.put("backend", backend);
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("routes", List.of(route));
+        return spec;
+    }
+
+    private static Map<String, Object> deploymentDetails(String gatewayId, String pathPrefix,
+                                                         Map<String, Object> spec) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("gatewayId", gatewayId);
+        details.put("compartmentId", COMPARTMENT);
+        details.put("pathPrefix", pathPrefix);
+        details.put("specification", spec);
+        return details;
+    }
+
+    @Test
+    void createGatewayIsActiveWithAHostnameAndChecksItsSubnet() {
+        StoredGateway gateway = gateway();
+
+        assertEquals("ACTIVE", gateway.getLifecycleState());
+        assertTrue(gateway.getId().startsWith("ocid1.apigateway.oc1.iad."));
+        assertTrue(gateway.getLabel().matches("[a-z2-7]{26}"), gateway.getLabel());
+        assertEquals(gateway.getLabel() + ".apigateway.us-ashburn-1.oci.localhost.floci.io", gateway.getHostname());
+        assertEquals(TENANCY, gateway.getTenancyId());
+        verify(networkReferences).requireSubnet(SUBNET);
+        Map<String, Object> wire = ApiGatewayWire.gateway(gateway, false);
+        assertEquals(List.of(Map.of("ipAddress", "127.0.0.1")), wire.get("ipAddresses"));
+        assertEquals("IPV4", wire.get("ipMode"));
+        assertFalse(ApiGatewayWire.gateway(gateway, true).containsKey("ipAddresses"),
+                "GatewaySummary has no ipAddresses");
+    }
+
+    @Test
+    void createGatewayRequiresASubnetAndAKnownEndpointType() {
+        Map<String, Object> noSubnet = gatewayDetails();
+        noSubnet.remove("subnetId");
+        OciException missing = assertThrows(OciException.class, () -> service.createGateway(noSubnet));
+        assertEquals("MissingParameter", missing.getCode());
+
+        Map<String, Object> badType = gatewayDetails();
+        badType.put("endpointType", "INTERNAL");
+        OciException invalid = assertThrows(OciException.class, () -> service.createGateway(badType));
+        assertEquals(400, invalid.getHttpStatus());
+        assertEquals("InvalidParameter", invalid.getCode());
+    }
+
+    @Test
+    void anUnknownSubnetIsRejectedAndNothingIsStored() {
+        doThrow(OciException.relatedResourceNotAuthorizedOrNotFound("no subnet"))
+                .when(networkReferences).requireSubnet(SUBNET);
+
+        OciException e = assertThrows(OciException.class, () -> service.createGateway(gatewayDetails()));
+
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", e.getCode());
+        assertTrue(service.listGateways(COMPARTMENT, NO_FILTER).isEmpty());
+    }
+
+    @Test
+    void writesRecordSucceededWorkRequestsTerraformCanMatch() {
+        ApiGatewayService.Result<StoredGateway> created = service.createGateway(gatewayDetails());
+
+        StoredWorkRequest workRequest = workRequests.get(ApiGatewayService.SERVICE, created.workRequestId());
+        assertEquals("CREATE_GATEWAY", workRequest.getOperationType());
+        assertEquals("SUCCEEDED", workRequest.getStatus());
+        assertNotNull(workRequest.getTimeFinished());
+        StoredWorkRequest.Resource resource = workRequest.getResources().getFirst();
+        assertEquals("gateway", resource.getEntityType());
+        assertEquals("CREATED", resource.getActionType());
+        assertEquals(created.resource().getId(), resource.getIdentifier());
+
+        String deleted = service.deleteGateway(created.resource().getId(), null, null);
+        StoredWorkRequest.Resource gone = workRequests.get(ApiGatewayService.SERVICE, deleted).getResources()
+                .getFirst();
+        assertEquals("DELETED", gone.getActionType());
+        assertEquals("DELETED", service.getGateway(created.resource().getId()).getLifecycleState());
+        assertTrue(service.listGateways(COMPARTMENT, NO_FILTER).isEmpty(), "a deleted gateway leaves the list");
+    }
+
+    @Test
+    void theSpecificationRoundTripsVerbatim() {
+        StoredGateway gateway = gateway();
+        Map<String, Object> spec = stockSpec(200, "hi");
+        spec.put("requestPolicies", Map.of(
+                "authentication", Map.of("type", "JWT_AUTHENTICATION", "tokenHeader", "Authorization"),
+                "rateLimiting", Map.of("rateInRequestsPerSecond", 10, "rateKey", "CLIENT_IP")));
+        spec.put("loggingPolicies", Map.of("executionLog", Map.of("logLevel", "INFO")));
+
+        StoredDeployment deployment = service.createDeployment(deploymentDetails(gateway.getId(), "/v1", spec))
+                .resource();
+
+        assertEquals(spec, ApiGatewayWire.deployment(service.getDeployment(deployment.getId()), false)
+                .get("specification"));
+        assertEquals("http://" + gateway.getHostname() + ":4599/v1", deployment.getEndpoint());
+        assertFalse(ApiGatewayWire.deployment(deployment, true).containsKey("specification"),
+                "DeploymentSummary has no specification");
+    }
+
+    @Test
+    void anUnknownBackendTypeIsA400() {
+        StoredGateway gateway = gateway();
+        Map<String, Object> spec = stockSpec(200, "hi");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> route = (Map<String, Object>) ((List<?>) spec.get("routes")).getFirst();
+        route.put("backend", Map.of("type", "LAMBDA_BACKEND"));
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.createDeployment(deploymentDetails(gateway.getId(), "/v1", spec)));
+
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("InvalidParameter", e.getCode());
+    }
+
+    @Test
+    void aDuplicatePathPrefixOnTheSameGatewayIsAConflict() {
+        StoredGateway gateway = gateway();
+        service.createDeployment(deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a")));
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.createDeployment(deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "b"))));
+
+        assertEquals(409, e.getHttpStatus());
+        assertEquals("Conflict", e.getCode());
+        StoredGateway other = gateway();
+        assertNotNull(service.createDeployment(deploymentDetails(other.getId(), "/v1", stockSpec(200, "c"))),
+                "the same prefix on another gateway is fine");
+    }
+
+    @Test
+    void aDeploymentNeedsALiveGateway() {
+        StoredGateway gateway = gateway();
+        service.deleteGateway(gateway.getId(), null, null);
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.createDeployment(deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))));
+
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", e.getCode());
+    }
+
+    @Test
+    void deletingAGatewayWithDeploymentsIsAConflictUntilTheyAreDeleted() {
+        StoredGateway gateway = gateway();
+        StoredDeployment deployment = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))).resource();
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.deleteGateway(gateway.getId(), null, null));
+        assertEquals(409, e.getHttpStatus());
+        assertEquals("Conflict", e.getCode());
+
+        service.deleteDeployment(deployment.getId(), null, null);
+        service.deleteGateway(gateway.getId(), null, null);
+        assertEquals("DELETED", service.getGateway(gateway.getId()).getLifecycleState());
+    }
+
+    @Test
+    void locksRefuseChangesUnlessOverridden() {
+        Map<String, Object> details = gatewayDetails();
+        details.put("locks", List.of(Map.of("type", "DELETE", "message", "keep")));
+        StoredGateway gateway = service.createGateway(details).resource();
+
+        service.updateGateway(gateway.getId(), Map.of("displayName", "renamed"), null, null);
+        OciException delete = assertThrows(OciException.class,
+                () -> service.deleteGateway(gateway.getId(), null, null));
+        assertEquals("ResourceLocked", delete.getCode());
+        assertEquals(409, delete.getHttpStatus());
+
+        service.addGatewayLock(gateway.getId(), Map.of("type", "FULL"), null);
+        OciException update = assertThrows(OciException.class,
+                () -> service.updateGateway(gateway.getId(), Map.of("displayName", "again"), null, null));
+        assertEquals("ResourceLocked", update.getCode());
+
+        service.updateGateway(gateway.getId(), Map.of("displayName", "forced"), null, true);
+        assertEquals("forced", service.getGateway(gateway.getId()).getDisplayName());
+        service.removeGatewayLock(gateway.getId(), Map.of("type", "FULL"), null);
+        service.removeGatewayLock(gateway.getId(), Map.of("type", "DELETE"), null);
+        service.deleteGateway(gateway.getId(), null, null);
+    }
+
+    @Test
+    void ifMatchIsChecked() {
+        StoredGateway gateway = gateway();
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.updateGateway(gateway.getId(), Map.of("displayName", "x"), "stale", null));
+
+        assertEquals(412, e.getHttpStatus());
+        service.updateGateway(gateway.getId(), Map.of("displayName", "x"), gateway.getEtag(), null);
+    }
+
+    @Test
+    void theGatewayHoldsItsSubnetAndNsgsUntilDeleted() {
+        Map<String, Object> details = gatewayDetails();
+        details.put("networkSecurityGroupIds", List.of("ocid1.networksecuritygroup.oc1.iad.nsg1"));
+        StoredGateway gateway = service.createGateway(details).resource();
+
+        assertEquals(List.of("API gateway " + gateway.getId()), service.resourcesUsing(SUBNET));
+        assertEquals(1, service.resourcesUsing("ocid1.networksecuritygroup.oc1.iad.nsg1").size());
+        assertEquals(List.of("API gateway " + gateway.getId()), service.resourcesIn(TENANCY, COMPARTMENT));
+
+        service.deleteGateway(gateway.getId(), null, null);
+        assertTrue(service.resourcesUsing(SUBNET).isEmpty());
+        assertTrue(service.resourcesIn(TENANCY, COMPARTMENT).isEmpty());
+    }
+
+    @Test
+    void theDataPlaneFindsAGatewayByLabelAndOnlyItsActiveDeployments() {
+        StoredGateway gateway = gateway();
+        StoredDeployment kept = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))).resource();
+        StoredDeployment dropped = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v2", stockSpec(200, "b"))).resource();
+        service.deleteDeployment(dropped.getId(), null, null);
+
+        StoredGateway found = service.gatewayByLabel(gateway.getLabel()).orElseThrow();
+
+        assertEquals(gateway.getId(), found.getId());
+        assertEquals(List.of(kept.getId()),
+                service.activeDeployments(found).stream().map(StoredDeployment::getId).toList());
+        assertTrue(service.gatewayByLabel("aaaaaaaaaaaaaaaaaaaaaaaaaa").isEmpty());
+    }
+
+    @Test
+    void updateDeploymentReplacesTheSpecificationAfterCheckingIt() {
+        StoredGateway gateway = gateway();
+        StoredDeployment deployment = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))).resource();
+
+        assertThrows(OciException.class, () -> service.updateDeployment(deployment.getId(),
+                Map.of("specification", Map.of("routes", List.of(Map.of("path", "/x")))), null, null));
+        service.updateDeployment(deployment.getId(), Map.of("specification", stockSpec(201, "b")), null, null);
+
+        assertEquals(stockSpec(201, "b"), service.getDeployment(deployment.getId()).getSpecification());
+    }
+
+    @Test
+    void labelsAreStableBase32() {
+        assertEquals(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"),
+                ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"));
+        assertNotEquals(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"),
+                ApiGatewayService.label("ocid1.apigateway.oc1.iad.y"));
+        assertTrue(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x").matches("[a-z2-7]{26}"));
+    }
+}

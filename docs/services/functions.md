@@ -104,6 +104,21 @@ oci fn function create $E --application-id <appId> --display-name hello \
   --image iad.ocir.localhost.floci.io/floci-local/fn/hello:1 --memory-in-mbs 128
 ```
 
+## Front a function with a gateway
+
+An [API Gateway](api-gateway.md) deployment can route HTTP requests to a function with an
+`ORACLE_FUNCTIONS_BACKEND` route. The function receives the request in Fn's HTTP trigger
+encoding (`Fn-Http-Method`, `Fn-Http-Request-Url`, `Fn-Http-H-*`), so an FDK's HTTP context sees
+the caller's method, URL and headers, and the status and headers the function sets
+(`Fn-Http-Status`, `Fn-Http-H-*`) become the gateway's answer:
+
+```bash
+oci api-gateway deployment create $E --compartment-id "$TENANCY" --gateway-id <gatewayId> \
+  --path-prefix /api --specification '{"routes": [{"path": "/hello", "methods": ["GET"],
+    "backend": {"type": "ORACLE_FUNCTIONS_BACKEND", "functionId": "<fnId>"}}]}'
+curl -H "Host: <gateway hostname>" http://localhost:4599/api/hello
+```
+
 ## Notes & limitations
 
 - Your image must be a **current FDK build** (http-stream contract). Older

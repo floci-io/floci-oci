@@ -21,6 +21,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.oci.core.auth.SignatureAuthFilter.API_GATEWAY_ROOT;
+
 /**
  * Global CORS support for browser-based local development.
  *
@@ -85,7 +87,7 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
     @Override
     public void filter(ContainerRequestContext requestContext) {
         CorsSettings s = settings();
-        if (!s.enabled()) {
+        if (!s.enabled() || isApiGatewayDataPlane(requestContext)) {
             return;
         }
 
@@ -120,7 +122,7 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
     @Override
     public void filter(ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
         CorsSettings s = settings();
-        if (!s.enabled()) {
+        if (!s.enabled() || isApiGatewayDataPlane(requestContext)) {
             return;
         }
 
@@ -133,6 +135,15 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         headers.putIfAbsent(ALLOW_ORIGIN, List.of(s.allowOriginHeader(origin)));
         s.exposeHeaders().ifPresent(value -> headers.putIfAbsent(EXPOSE_HEADERS, List.of(value)));
         addVaryOrigin(headers);
+    }
+
+    /**
+     * A deployment answers CORS from its own policy, so a request for a gateway hostname (already
+     * rewritten onto the data plane's internal root) is left alone.
+     */
+    private static boolean isApiGatewayDataPlane(ContainerRequestContext requestContext) {
+        String path = requestContext.getUriInfo().getPath();
+        return path != null && path.startsWith("/" + API_GATEWAY_ROOT);
     }
 
     private static void addVaryOrigin(MultivaluedMap<String, Object> headers) {

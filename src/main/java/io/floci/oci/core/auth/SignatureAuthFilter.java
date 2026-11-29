@@ -48,6 +48,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     /** The token endpoint the OCIR data plane advertises in its Bearer challenge. */
     public static final String OCIR_TOKEN_PATH = "20180419/docker/token";
 
+    /** The internal root a gateway hostname's requests are rewritten onto, without its leading slash. */
+    public static final String API_GATEWAY_ROOT = "_apigw/";
+
     /**
      * Notifications confirmation and unsubscribe links are opened unsigned, from an email client, a
      * browser or the subscribed endpoint; the handler checks the link's own token instead.
@@ -165,7 +168,8 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     /**
      * Whether {@code path} needs no signature: the health probe, the emulator's own
      * {@code /_floci} and {@code /_floci-oci} endpoints (which k3s and Docker health checks call unsigned), and Object
-     * Storage pre-authenticated requests, whose token is the credential. The request path
+     * Storage pre-authenticated requests, whose token is the credential, and API Gateway's data plane.
+     * The request path
      * arrives with its leading slash.
      */
     static boolean isExempt(String path) {
@@ -174,6 +178,8 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 || relative.equals("_floci") || relative.startsWith("_floci/")
                 || relative.equals("_floci-oci") || relative.startsWith("_floci-oci/")
                 || relative.startsWith("p/")
+                // API Gateway's data plane, already rewritten from a gateway hostname: API clients never sign.
+                || relative.startsWith(API_GATEWAY_ROOT)
                 // Docker clients speak the registry protocol and never sign OCI requests.
                 || relative.equals("v2") || relative.startsWith("v2/")
                 || relative.equals(OCIR_TOKEN_PATH)

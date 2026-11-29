@@ -5,10 +5,10 @@ protocol adherence.
 
 | Suite | Tooling | Coverage |
 |---|---|---|
-| `sdk-test-java` | oci-java-sdk (default suite) | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS and Vault, OKE, PostgreSQL, Organizations, Governance Rules, NoSQL |
-| `sdk-test-python` | oci (Python SDK) | Identity, Object Storage (incl. `UploadManager` streaming), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, PostgreSQL, Organizations, Governance Rules, NoSQL, DNS |
-| `sdk-test-cli` | oci-cli (official CLI) + bats | Smoke CRUD across Identity, Object Storage, Queue, Streaming, KMS, Vault and Secrets, Functions, OKE (incl. a pod pulling an image pushed to the local OCIR), PostgreSQL, Organizations, NoSQL and DNS, incl. error codes and PAR access |
-| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL, DNS and Autonomous Database resources, plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
+| `sdk-test-java` | oci-java-sdk (default suite) | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS and Vault, OKE, PostgreSQL, Organizations, Governance Rules, NoSQL, API Gateway |
+| `sdk-test-python` | oci (Python SDK) | Identity, Object Storage (incl. `UploadManager` streaming), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, PostgreSQL, Organizations, Governance Rules, NoSQL, DNS, API Gateway (incl. a request through a gateway hostname) |
+| `sdk-test-cli` | oci-cli (official CLI) + bats | Smoke CRUD across Identity, Object Storage, Queue, Streaming, KMS, Vault and Secrets, Functions, OKE (incl. a pod pulling an image pushed to the local OCIR), PostgreSQL, Organizations, NoSQL, DNS and API Gateway (incl. a request through a gateway hostname), incl. error codes and PAR access |
+| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL, DNS, Autonomous Database and API Gateway resources (incl. a request through the gateway hostname), plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
 | `compat-opentofu` | OpenTofu + oracle/oci provider + bats | Same cycle as Terraform |
 | `sdk-test-go` | oci-go-sdk + gotestsum | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, OKE, DNS |
 

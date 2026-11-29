@@ -971,3 +971,68 @@ output "redis_cluster_mode" {
 output "redis_cluster_primary_fqdn" {
   value = oci_redis_redis_cluster.tf_redis_cluster.primary_fqdn
 }
+
+# API Gateway: a public gateway on the API subnet and a deployment with a stock response route and
+# an HTTP backend route. Both resources wait on work requests whose resource entityType is gateway or
+# deployment. No function route: a Functions resource brings the 5-minute destroy wait noted above.
+resource "oci_apigateway_gateway" "tf_gateway" {
+  compartment_id = var.tenancy_ocid
+  endpoint_type  = "PUBLIC"
+  subnet_id      = oci_core_subnet.tf_api_subnet.id
+  display_name   = "tf-compat-gateway"
+}
+
+resource "oci_apigateway_deployment" "tf_deployment" {
+  compartment_id = var.tenancy_ocid
+  gateway_id     = oci_apigateway_gateway.tf_gateway.id
+  path_prefix    = "/tf"
+  display_name   = "tf-compat-deployment"
+
+  specification {
+    request_policies {
+      cors {
+        allowed_origins = ["https://app.example"]
+        allowed_methods = ["GET"]
+      }
+    }
+
+    routes {
+      path    = "/hello"
+      methods = ["GET"]
+
+      backend {
+        type   = "STOCK_RESPONSE_BACKEND"
+        status = 200
+        body   = "hello from terraform"
+
+        headers {
+          name  = "Content-Type"
+          value = "text/plain"
+        }
+      }
+    }
+
+    routes {
+      path    = "/proxy/{rest*}"
+      methods = ["GET", "POST"]
+
+      backend {
+        type = "HTTP_BACKEND"
+        # $${...} keeps the API Gateway context variable away from HCL interpolation.
+        url = "http://backend.invalid/$${request.path[rest]}"
+      }
+    }
+  }
+}
+
+output "apigateway_gateway_state" {
+  value = oci_apigateway_gateway.tf_gateway.state
+}
+
+output "apigateway_gateway_hostname" {
+  value = oci_apigateway_gateway.tf_gateway.hostname
+}
+
+output "apigateway_deployment_endpoint" {
+  value = oci_apigateway_deployment.tf_deployment.endpoint
+}

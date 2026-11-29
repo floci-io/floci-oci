@@ -1,6 +1,8 @@
 package io.floci.oci.compat;
 
 import com.oracle.bmc.Region;
+import com.oracle.bmc.apigateway.DeploymentClient;
+import com.oracle.bmc.apigateway.GatewayClient;
 import com.oracle.bmc.auth.SimpleAuthenticationDetailsProvider;
 import com.oracle.bmc.containerengine.ContainerEngineClient;
 import com.oracle.bmc.containerinstances.ContainerInstanceClient;
@@ -284,6 +286,28 @@ public final class EmulatorFixture {
 
     public static ContainerInstanceClient containerInstances() {
         ContainerInstanceClient client = ContainerInstanceClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static GatewayClient apiGateways() {
+        GatewayClient client = GatewayClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static DeploymentClient apiDeployments() {
+        DeploymentClient client = DeploymentClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    // Qualified: com.oracle.bmc.mysql.WorkRequestsClient is imported for mysqlWorkRequests().
+    public static com.oracle.bmc.apigateway.WorkRequestsClient apiGatewayWorkRequests() {
+        com.oracle.bmc.apigateway.WorkRequestsClient client = com.oracle.bmc.apigateway.WorkRequestsClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;

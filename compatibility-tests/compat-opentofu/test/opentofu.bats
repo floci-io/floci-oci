@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 56 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 58 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -181,6 +181,19 @@ setup() {
 
     run "$TF_BIN" output -raw redis_cluster_primary_fqdn
     [ -n "$output" ]
+
+    run "$TF_BIN" output -raw apigateway_gateway_state
+    [ "$output" = "ACTIVE" ]
+
+    run "$TF_BIN" output -raw apigateway_deployment_endpoint
+    [[ "$output" == *".apigateway.us-ashburn-1.oci.localhost.floci.io"*"/tf" ]]
+}
+
+@test "the deployment answers on the gateway hostname" {
+    hostname="$("$TF_BIN" output -raw apigateway_gateway_hostname)"
+    run curl -sf -H "Host: ${hostname}" "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/tf/hello"
+    [ "$status" -eq 0 ]
+    [ "$output" = "hello from terraform" ]
 }
 
 @test "object content is readable through the plain API" {
@@ -206,7 +219,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 56 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 58 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"
