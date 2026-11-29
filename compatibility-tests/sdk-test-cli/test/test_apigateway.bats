@@ -26,7 +26,7 @@ teardown_file() {
 }
 
 @test "api-gateway: create a gateway and wait for its work request" {
-    run oci_cmd api-gateway gateway create --compartment-id "$TENANCY" --endpoint-type PUBLIC \
+    run oci_json api-gateway gateway create --compartment-id "$TENANCY" --endpoint-type PUBLIC \
         --subnet-id "$(cat "$BATS_FILE_TMPDIR/subnet_id")" --display-name cli-compat-gateway \
         --wait-for-state SUCCEEDED --wait-interval-seconds 1
     [ "$status" -eq 0 ]
@@ -53,7 +53,7 @@ teardown_file() {
 {"routes": [{"path": "/hello", "methods": ["GET"],
   "backend": {"type": "STOCK_RESPONSE_BACKEND", "status": 200, "body": "hello from the cli"}}]}
 JSON
-    run oci_cmd api-gateway deployment create --compartment-id "$TENANCY" --gateway-id "$GATEWAY_ID" \
+    run oci_json api-gateway deployment create --compartment-id "$TENANCY" --gateway-id "$GATEWAY_ID" \
         --path-prefix /cli --specification "file://$BATS_FILE_TMPDIR/spec.json" \
         --wait-for-state SUCCEEDED --wait-interval-seconds 1
     [ "$status" -eq 0 ]
