@@ -27,6 +27,7 @@ import com.oracle.bmc.ons.NotificationDataPlaneClient;
 import com.oracle.bmc.psql.PostgresqlClient;
 import com.oracle.bmc.queue.QueueAdminClient;
 import com.oracle.bmc.queue.QueueClient;
+import com.oracle.bmc.redis.RedisClusterClient;
 import com.oracle.bmc.secrets.SecretsClient;
 import com.oracle.bmc.streaming.StreamAdminClient;
 import com.oracle.bmc.streaming.StreamClient;
@@ -237,6 +238,13 @@ public final class EmulatorFixture {
 
     public static MysqlaasClient mysqlCatalog() {
         MysqlaasClient client = MysqlaasClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static RedisClusterClient redisClusters() {
+        RedisClusterClient client = RedisClusterClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;

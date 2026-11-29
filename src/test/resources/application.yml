@@ -23,6 +23,8 @@ floci-oci:
       mock: true
     database:
       mock: true
+    redis:
+      mock: true
     streaming:
       mock: true
     containerinstances:
