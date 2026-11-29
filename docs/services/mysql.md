@@ -44,6 +44,9 @@ connect to with the admin user it was created with. Real OCI serves the API on
   `shutdownType` (`IMMEDIATE`, `FAST` or `SLOW`); the container is stopped the same way for each.
 - **Delete** removes the container. The data volume goes with it in `memory` storage mode or when
   `FLOCI_OCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` is set. The system stays readable as `DELETED`.
+  A container that is already gone counts as removed; when Docker cannot remove it, the system
+  is `FAILED` with the error in `lifecycleDetails`, its work request `FAILED`, and it keeps its
+  container, volume and host port, so the delete can be sent again (inferred).
 - **Mock mode** (`FLOCI_OCI_SERVICES_MYSQL_MOCK=true`) starts nothing: DB systems become
   `ACTIVE` at once, with an endpoint nothing listens on, and the admin credentials are optional.
 

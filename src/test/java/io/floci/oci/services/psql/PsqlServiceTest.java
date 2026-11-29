@@ -480,6 +480,29 @@ class PsqlServiceTest {
     }
 
     @Test
+    void aDeleteDockerRefusesNeedsAttentionAndCanBeRetried() {
+        StoredDbSystem system = activeRealSystem();
+        doThrow(new IllegalStateException("Docker refused")).doNothing().when(containers).remove(any());
+
+        String refused = real.deleteDbSystem(system.getId(), null);
+
+        StoredDbSystem failed = real.getDbSystem(system.getId());
+        assertEquals("NEEDS_ATTENTION", failed.getLifecycleState());
+        assertTrue(failed.getLifecycleDetails().contains("Docker refused"));
+        assertEquals("FAILED", failed.getInstances().getFirst().getLifecycleState());
+        assertEquals("FAILED", workRequest(refused).getStatus());
+        assertTrue(workRequest(refused).getErrors().getFirst().getMessage().contains("Docker refused"));
+        // The removal is not retried behind the caller's back: the retry is the next delete.
+        verify(containers, times(1)).stop(any());
+
+        String retried = real.deleteDbSystem(system.getId(), null);
+
+        assertEquals("DELETED", real.getDbSystem(system.getId()).getLifecycleState());
+        assertEquals("SUCCEEDED", workRequest(retried).getStatus());
+        verify(containers, times(2)).remove(any());
+    }
+
+    @Test
     void aDeletedSystemIsStillReturnedAsDeleted() {
         StoredDbSystem system = activeRealSystem();
 

@@ -51,7 +51,10 @@ port 4599 with the other services.
   data, and the same host port when it is still free.
 - **Delete.** `DeleteDbSystem` removes the container. The DB system stays readable as `DELETED`,
   as on real OCI, since clients poll it to see the delete finish. The data volume is removed in
-  `memory` storage mode or when `prune-volumes-on-delete` is set, like the other sidecars.
+  `memory` storage mode or when `prune-volumes-on-delete` is set, like the other sidecars. A
+  container that is already gone counts as removed; when Docker cannot remove it, the system is
+  `NEEDS_ATTENTION` with the error in `lifecycleDetails`, its work request `FAILED`, and it keeps
+  its container, volume and host port, so the delete can be sent again (inferred).
 - **Mock mode.** `FLOCI_OCI_SERVICES_PSQL_MOCK=true` starts no container: every DB system is
   `ACTIVE` at once and every operation completes immediately, with nothing listening on the
   endpoint. Useful where Docker is not available.

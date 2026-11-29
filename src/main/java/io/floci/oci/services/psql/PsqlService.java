@@ -648,10 +648,19 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         return workRequestId;
     }
 
-    /** Queues the removal of the container; the system then stays readable as DELETED. */
+    /**
+     * Queues the removal of the container; the system then stays readable as DELETED. When Docker
+     * cannot remove it the system is NEEDS_ATTENTION with the error instead, keeps its container
+     * and port, and can be deleted again.
+     */
     private void runDelete(StoredDbSystem system) {
         runAsync(system, current -> {
-            containers.remove(current);
+            try {
+                containers.remove(current);
+            } catch (RuntimeException e) {
+                return () -> recordFailure(current, "NEEDS_ATTENTION",
+                        "The PostgreSQL container could not be removed: " + e.getMessage());
+            }
             return () -> {
                 markDeleted(current);
                 saveIn(current);

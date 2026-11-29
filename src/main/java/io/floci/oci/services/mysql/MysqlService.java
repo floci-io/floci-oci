@@ -540,10 +540,18 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         return workRequestId;
     }
 
-    /** Queues the removal of the container; the system then stays readable as DELETED. */
+    /**
+     * Queues the removal of the container; the system then stays readable as DELETED. When Docker
+     * cannot remove it the system is FAILED with the error instead, keeps its container and port,
+     * and can be deleted again.
+     */
     private void runDelete(StoredMysqlDbSystem system) {
         runAsync(system, current -> {
-            containers.remove(current);
+            try {
+                containers.remove(current);
+            } catch (RuntimeException e) {
+                return () -> recordFailure(current, "The MySQL container could not be removed: " + e.getMessage());
+            }
             return () -> {
                 markDeleted(current);
                 saveIn(current);
@@ -804,6 +812,10 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     /** MySQL has no NEEDS_ATTENTION state: any failed operation leaves the system FAILED. */
     private void fail(StoredMysqlDbSystem system, String message) {
         stopQuietly(system);
+        recordFailure(system, message);
+    }
+
+    private void recordFailure(StoredMysqlDbSystem system, String message) {
         system.setLifecycleState("FAILED");
         system.setLifecycleDetails(message);
         touch(system);
