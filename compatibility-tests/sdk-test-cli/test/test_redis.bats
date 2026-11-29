@@ -25,7 +25,8 @@ teardown_file() {
 }
 
 @test "redis: create waits for the work request to succeed" {
-    run oci_cmd redis redis-cluster redis-cluster create --compartment-id "$TENANCY" \
+    # oci_json: --wait-for-state prints its progress on stderr, which oci_cmd folds into the JSON.
+    run oci_json redis redis-cluster redis-cluster create --compartment-id "$TENANCY" \
         --display-name "$CLUSTER_NAME" --node-count 1 --node-memory-in-gbs 2 \
         --software-version VALKEY_8_1 --subnet-id "$(cat "$BATS_FILE_TMPDIR/subnet_id")" \
         --wait-for-state SUCCEEDED --wait-for-state FAILED --max-wait-seconds 300 --wait-interval-seconds 2
@@ -59,7 +60,7 @@ teardown_file() {
 }
 
 @test "redis: delete removes the cluster" {
-    run oci_cmd redis redis-cluster redis-cluster delete --redis-cluster-id "$CLUSTER_ID" --force \
+    run oci_json redis redis-cluster redis-cluster delete --redis-cluster-id "$CLUSTER_ID" --force \
         --wait-for-state SUCCEEDED --wait-for-state FAILED --max-wait-seconds 300 --wait-interval-seconds 2
     [ "$status" -eq 0 ]
     [ "$(json_get '.data.status')" = "SUCCEEDED" ]
