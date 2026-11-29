@@ -8,6 +8,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.FunctionInvoker;
 import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
@@ -58,9 +59,10 @@ import java.util.stream.Stream;
  * invocations return a synthetic body.
  */
 @ApplicationScoped
-public class FunctionsService implements Resettable, CompartmentUsage, NetworkUsage {
+public class FunctionsService implements Resettable, CompartmentUsage, NetworkUsage, FunctionInvoker {
 
     private static final Logger LOG = Logger.getLogger(FunctionsService.class);
+    private static final String HTTP_HEADER_PREFIX = "Fn-Http-H-";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final StorageBackend<String, StoredApplication> applications;
@@ -507,31 +509,100 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
     public InvokeResult invoke(String functionId, byte[] payload, String contentType) {
         StoredFunction fn = getFunction(functionId);
         if (mock()) {
-            String body = "{\"message\":\"mock invocation of " + fn.getDisplayName() + "\"}";
-            return new InvokeResult(body.getBytes(StandardCharsets.UTF_8), "application/json");
+            return new InvokeResult(mockBody(fn), "application/json");
         }
+        HttpResponse<byte[]> response = callFnServer(fn, functionId,
+                Map.of("Content-Type", List.of(contentType != null ? contentType : "application/octet-stream")),
+                payload);
+        String responseType = response.headers().firstValue("Content-Type")
+                .orElse("application/octet-stream");
+        return new InvokeResult(response.body(), responseType);
+    }
+
+    /**
+     * Invokes the function the way fnserver's HTTP trigger does: the request's method, URL and headers
+     * travel as {@code Fn-Http-Method}, {@code Fn-Http-Request-Url} and {@code Fn-Http-H-*}, with
+     * {@code Content-Type} kept as it is, and the function's {@code Fn-Http-Status} and
+     * {@code Fn-Http-H-*} become the status and headers of the answer
+     * (local/oracle/fn/api/server/runner_httptrigger.go). In mock mode the answer is the synthetic body. With
+     * Functions disabled the call is refused with 503 ServiceUnavailable, as a Functions request would be.
+     */
+    @Override
+    public HttpResult invokeHttp(String functionId, String method, String requestUrl,
+                                 Map<String, List<String>> headers, byte[] body) {
+        if (!config.services().functions().enabled()) {
+            throw OciException.serviceUnavailable("Service functions is not enabled.");
+        }
+        StoredFunction fn = getFunction(functionId);
+        if (mock()) {
+            return new HttpResult(200, Map.of("Content-Type", List.of("application/json")), mockBody(fn));
+        }
+        Map<String, List<String>> encoded = new LinkedHashMap<>();
+        headers.forEach((name, values) -> encoded.put(
+                "Content-Type".equalsIgnoreCase(name) ? "Content-Type" : HTTP_HEADER_PREFIX + name, values));
+        encoded.put("Fn-Http-Method", List.of(method));
+        encoded.put("Fn-Http-Request-Url", List.of(requestUrl));
+        encoded.put("Fn-Intent", List.of("httprequest"));
+        HttpResponse<byte[]> response = callFnServer(fn, functionId, encoded, body);
+        int status = 200;
+        Map<String, List<String>> answered = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> header : response.headers().map().entrySet()) {
+            String name = header.getKey();
+            if (name.regionMatches(true, 0, HTTP_HEADER_PREFIX, 0, HTTP_HEADER_PREFIX.length())
+                    && name.length() > HTTP_HEADER_PREFIX.length()) {
+                answered.put(name.substring(HTTP_HEADER_PREFIX.length()), header.getValue());
+            } else if ("Fn-Http-Status".equalsIgnoreCase(name) && !header.getValue().isEmpty()) {
+                status = userStatus(header.getValue().getFirst(), status);
+            } else if ("Content-Type".equalsIgnoreCase(name)) {
+                answered.put("Content-Type", header.getValue());
+            }
+        }
+        return new HttpResult(status, answered, response.body());
+    }
+
+    /** fnserver keeps the default status when the function's {@code Fn-Http-Status} is not a number. */
+    private static int userStatus(String value, int fallback) {
+        try {
+            int status = Integer.parseInt(value.trim());
+            return status > 0 ? status : fallback;
+        } catch (NumberFormatException e) {
+            LOG.debugv("Ignoring the function's Fn-Http-Status {0}: not a number", value);
+            return fallback;
+        }
+    }
+
+    private static byte[] mockBody(StoredFunction fn) {
+        return ("{\"message\":\"mock invocation of " + fn.getDisplayName() + "\"}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Mirrors the function into fnserver and posts {@code payload} to its invoke endpoint with
+     * {@code headers}. A failed call, or an answer of 400 or more, is a 500 InternalServerError.
+     */
+    private HttpResponse<byte[]> callFnServer(StoredFunction fn, String functionId, Map<String, List<String>> headers,
+                                              byte[] payload) {
         fnServer.ensureStarted();
         waitForFnServerReady();
         try {
             String fnId = mirrorIntoFnServer(functionId);
-            HttpRequest request = HttpRequest.newBuilder(
+            HttpRequest.Builder request = HttpRequest.newBuilder(
                             URI.create(fnServer.baseUrl() + "/invoke/" + fnId))
                     .timeout(Duration.ofSeconds(fn.getTimeoutInSeconds() + 60L))
-                    .header("Content-Type", contentType != null ? contentType : "application/octet-stream")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload != null ? payload : new byte[0]))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload != null ? payload : new byte[0]));
+            headers.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
             HttpResponse<byte[]> response = fnServer.httpClient()
-                    .send(request, HttpResponse.BodyHandlers.ofByteArray());
+                    .send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() >= 400) {
                 throw OciException.internalServerError("Function invocation failed ("
                         + response.statusCode() + "): "
                         + new String(response.body(), StandardCharsets.UTF_8));
             }
-            String responseType = response.headers().firstValue("Content-Type")
-                    .orElse("application/octet-stream");
-            return new InvokeResult(response.body(), responseType);
+            return response;
         } catch (OciException e) {
             throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw OciException.internalServerError("Function invocation was interrupted");
         } catch (Exception e) {
             throw OciException.internalServerError("Function invocation failed: " + e.getMessage());
         }
