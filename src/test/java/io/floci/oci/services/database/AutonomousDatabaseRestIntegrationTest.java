@@ -90,6 +90,7 @@ class AutonomousDatabaseRestIntegrationTest {
                 .body("dbWorkload", equalTo("OLTP"))
                 .body("whitelistedIps", equalTo(List.of("10.0.0.0/16")))
                 .body("freeformTags.team", equalTo("data"))
+                .body("systemTags", equalTo(Map.of()))
                 .body("connectionStrings.high", equalTo("localhost:1522/itcreate_high.adb.oraclecloud.com"))
                 .body("connectionStrings.profiles.displayName",
                         equalTo(List.of("itcreate_high", "itcreate_medium", "itcreate_low", "itcreate_tp",

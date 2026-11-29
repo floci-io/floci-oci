@@ -59,6 +59,8 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
   back exactly as sent: `dbVersion`, `characterSet`, `ncharacterSet`, `computeModel`,
   `computeCount`, `whitelistedIps`, tags and the rest, so Terraform plans no diff. Sizes stay
   consistent: `dataStorageSizeInGBs` sets `dataStorageSizeInTBs` (rounded up) and the reverse.
+  `systemTags` is always present, empty, for the same reason: Terraform reads a missing one as a
+  value still to be computed and plans an update.
 - **Defaults** for what a request leaves out are inferred from Oracle's Serverless documentation,
   not pinned by the SDK: `dbName` `DB<yyyyMMddHHmmss>`, `displayName` the `dbName`, `characterSet`
   `AL32UTF8`, `ncharacterSet` `AL16UTF16`, `computeModel` `ECPU` with `computeCount` 2,
@@ -162,10 +164,17 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
 - **OCI SDKs and CLI** work end to end: `oci db autonomous-database create`, `get`, `list`,
   `update`, `start`, `stop`, `restart`, `generate-wallet` and `delete`, with work requests read
   through `oci work-requests work-request get`.
-- **Terraform and OpenTofu** cannot apply `oci_database_autonomous_database` against floci-oci
-  yet. After the create, the provider waits on the `opc-work-request-id` through its core
-  `WorkRequestClient`, which it builds outside `CLIENT_HOST_OVERRIDES`, so the wait goes to the
-  real `iaas.<region>.oraclecloud.com` instead of floci-oci.
+- **Terraform and OpenTofu** apply, plan and destroy `oci_database_autonomous_database` and
+  `oci_database_autonomous_database_wallet` with `oci_database.DatabaseClient` in
+  `CLIENT_HOST_OVERRIDES`, with one catch: after a create or update the provider waits on the
+  `opc-work-request-id` through its core `WorkRequestClient`, which it builds outside
+  `CLIENT_HOST_OVERRIDES`, so the wait always goes to `https://iaas.<region>.oraclecloud.com`.
+  That host has to reach floci-oci over TLS the provider trusts: a hosts entry for it, a TLS
+  endpoint on 443 that forwards to floci-oci, and the provider's `custom_cert_location` setting
+  (`TF_VAR_custom_cert_location`) pointed at that endpoint's certificate. floci-oci's own
+  endpoint (`FLOCI_OCI_TLS_ENABLED=true`, which also binds 443) can serve it with a certificate
+  for that host in `FLOCI_OCI_TLS_CERT_PATH`; the generated one does not name it. The compat
+  suites answer the host inside their own container; see `compatibility-tests/README.md`.
 
 ## Not supported yet
 
