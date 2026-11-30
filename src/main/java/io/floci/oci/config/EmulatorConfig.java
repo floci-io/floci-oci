@@ -233,6 +233,8 @@ public interface EmulatorConfig {
 
         DatabaseServiceConfig database();
 
+        RedisServiceConfig redis();
+
         EventsServiceConfig events();
 
         NotificationsServiceConfig notifications();
@@ -434,6 +436,38 @@ public interface EmulatorConfig {
 
             /** How long a database may take to become healthy before it is marked UNAVAILABLE. */
             @WithDefault("600")
+            int readyTimeoutSeconds();
+        }
+
+        interface RedisServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+
+            /**
+             * When true, no Docker containers are started: OCI Cache clusters are
+             * management-plane only and become ACTIVE at once. Env: FLOCI_OCI_SERVICES_REDIS_MOCK.
+             */
+            @WithDefault("false")
+            boolean mock();
+
+            /** Image for VALKEY_* clusters; {@code {version}} is replaced with 7.2 or 8.1. */
+            @WithDefault("valkey/valkey:{version}-alpine")
+            String valkeyImage();
+
+            /** Image for REDIS_7_0 and V7_0_5 clusters; {@code {version}} is replaced with 7.0 or 7.0.5. */
+            @WithDefault("redis:{version}-alpine")
+            String redisImage();
+
+            /** First host port published for a cluster's endpoint: 6379, the port clients assume. */
+            @WithDefault("6379")
+            int basePort();
+
+            /** Last host port published for a cluster's endpoint. */
+            @WithDefault("6478")
+            int maxPort();
+
+            /** How long a cluster may take to answer PING before it is marked FAILED. */
+            @WithDefault("60")
             int readyTimeoutSeconds();
         }
 

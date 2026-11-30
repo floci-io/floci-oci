@@ -948,3 +948,26 @@ output "adb_wallet_content" {
   value     = oci_database_autonomous_database_wallet.tf_adb_wallet.content
   sensitive = true
 }
+
+# ── OCI Cache ───────────────────────────────────────────────────────────────
+
+resource "oci_redis_redis_cluster" "tf_redis_cluster" {
+  compartment_id     = var.tenancy_ocid
+  display_name       = "tf-compat-cache"
+  node_count         = 1
+  node_memory_in_gbs = 2
+  software_version   = "VALKEY_8_1"
+  subnet_id          = oci_core_subnet.tf_private_subnet.id
+}
+
+output "redis_cluster_state" {
+  value = oci_redis_redis_cluster.tf_redis_cluster.state
+}
+
+output "redis_cluster_mode" {
+  value = oci_redis_redis_cluster.tf_redis_cluster.cluster_mode
+}
+
+output "redis_cluster_primary_fqdn" {
+  value = oci_redis_redis_cluster.tf_redis_cluster.primary_fqdn
+}

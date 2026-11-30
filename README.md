@@ -198,6 +198,7 @@ flowchart LR
 | NoSQL | NoSQL Database: tables created from DDL, indexes, row put/get/delete with conditional writes, identity and UUID columns and TTL, SQL SELECT queries, work requests |
 | Database | Database with PostgreSQL: DB systems, start/stop/restart, master password reset, connection details with a CA certificate, shapes, default and custom configurations, backups, restore and point-in-time recovery, instance patches, failover and replicas, Kerberos and insight settings, work requests, real PostgreSQL sidecar |
 | Database | MySQL HeatWave: DB systems, start/stop/restart, shapes, versions, default and custom configurations, work requests, real MySQL sidecar |
+| Cache | OCI Cache: Redis and Valkey clusters, nodes, compartment moves, work requests, real Valkey or Redis sidecar |
 | Database | Autonomous Database (Serverless): create, get, list, update, delete, start/stop/restart, wallet generation, work requests; a real Autonomous Database Free container per database, or management plane only in mock mode |
 | Organizations | Child tenancies (each with its own home region and isolated storage), organizations, organization tenancies, links, invitations, domains, subscriptions and mappings, orders; Governance Rules (allowed regions enforced) |
 | Observability | Logging: log groups, logs, PutLogs ingestion and SearchLogs with the query language; Monitoring: custom metrics, MQL queries (SummarizeMetricsData), alarms evaluated every minute that notify Notifications topics and streams, alarm suppressions |
@@ -229,6 +230,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | Container Instances | Real Docker / In-process | Container instances (`/20210415`) driven by work requests: one pause container per instance on the shared Docker network, each container joining its network namespace; images from any registry or the local OCIR, with `BASIC` and `VAULT` pull secrets; `EMPTYDIR` and `CONFIGFILE` volumes; CPU and memory limits; restart policies; `RetrieveLogs` from Docker; one VNIC per instance on `GetVnic` with the pod's address. `mock: true` disables Docker |
 | Database with PostgreSQL | Real Docker (PostgreSQL) / In-process | DB system CRUD (`/20220915`) driven by work requests, with a `DELETED` tombstone clients can poll; one `postgres:<major>-alpine` container per DB system, started in the background; connection details with a per-system CA certificate (`sslmode=verify-full` works); master password from the request or a Vault secret, never stored, reset in the running database; start/stop/restart keep the data volume; shapes and default configurations catalog. `mock: true` disables Docker |
 | MySQL HeatWave | Real Docker (MySQL) / In-process | DB system CRUD (`/20190415`) with work requests and a `DELETED` tombstone clients can poll; one `mysql:<version>` container per DB system, started in the background, with the admin user from the request (its password never stored); start/stop/restart keep the data volume; shapes, versions and default and custom configurations. `mock: true` disables Docker |
+| OCI Cache | Real Docker (Valkey / Redis) / In-process | Cluster CRUD (`/20220315`) driven by work requests that Terraform matches by `entityType` and action; one `valkey/valkey` or `redis` container per non-sharded cluster, `ACTIVE` once it answers `PING`, on a host port from `6379..6478` so the first cluster sits on the port clients assume; every node and the replicas endpoint point at that one server; plain TCP, no persistence. `mock: true` disables Docker |
 | Autonomous Database | Real Docker (Autonomous Database Free) / In-process | Autonomous Databases (`/20160918/autonomousDatabases`) driven by work requests on the core work-request client, with etags and a `TERMINATED` tombstone; one `adb-free` container per database (about 12 GB image, about 4 GB of memory each), `AVAILABLE` once Docker reports it healthy, stopped and started in place and adopted after a restart; connection strings and the wallet come from the container, with the keystores re-encrypted to the request password, for mTLS JDBC clients. `mock: true` keeps the management plane only |
 | Organizations | In-process | `CreateChildTenancy` registers a child tenancy with its own home region; requests signed with it see only its own resources; organizations, organization tenancies and links live with the parent tenancy; invitations bring an existing tenancy in; domains, domain governance, subscriptions (one V2 subscription per tenancy), subscription mappings and order activation complete the Tenant Manager control plane; wrapped `{"items":[…]}` lists |
 | Governance Rules | In-process | Governance rules (`/20220504`) of type `QUOTA`, `TAG` and `ALLOWED_REGIONS`, inclusion criteria, tenancy attachments for children opted in to governance, enforced rules as the child sees them; `ALLOWED_REGIONS` refuses a governed child's region subscription outside the list |
@@ -250,6 +252,7 @@ floci-oci runs a real container where in-process emulation would not be faithful
 | Container Instances | `registry.k8s.io/pause:3.10` plus your images | Every container of an instance runs as a real container, joined to one pause container's network namespace so they share `localhost` and the VNIC's address |
 | Database with PostgreSQL | `postgres:{major}-alpine` | A real PostgreSQL server per DB system, of the major the DB system asks for, with TLS, a host port from `15432..15531` and a named data volume; backup dumps are kept by the emulator, outside the containers |
 | MySQL HeatWave | `mysql:{version}` | A real MySQL server per DB system, of the version the DB system asks for, with a host port from `13306..13405` and a named data volume |
+| OCI Cache | `valkey/valkey:{version}-alpine`, `redis:{version}-alpine` | A real Valkey or Redis server per cluster, of the software version the cluster asks for, with a host port from `6379..6478` |
 
 Docker-backed services need the Docker socket:
 
@@ -261,7 +264,7 @@ docker run -d --name floci-oci \
 ```
 
 Set `FLOCI_OCI_SERVICES_FUNCTIONS_MOCK=true`, `FLOCI_OCI_SERVICES_OKE_MOCK=true`, `FLOCI_OCI_SERVICES_PSQL_MOCK=true`,
-`FLOCI_OCI_SERVICES_MYSQL_MOCK=true`, `FLOCI_OCI_SERVICES_STREAMING_MOCK=true` or `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK=true`
+`FLOCI_OCI_SERVICES_MYSQL_MOCK=true`, `FLOCI_OCI_SERVICES_REDIS_MOCK=true`, `FLOCI_OCI_SERVICES_STREAMING_MOCK=true` or `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK=true`
 to skip Docker entirely. The management plane stays fully usable and invocations, cluster records, DB systems and container
 instances return synthetic data; streams keep their messages in-process. Streaming needs Docker by default: without a daemon, set `FLOCI_OCI_SERVICES_STREAMING_MOCK=true`. That is the default in
 the test suite, so `./mvnw test` never needs a Docker daemon.
@@ -451,10 +454,10 @@ The [`compatibility-tests`](./compatibility-tests/) directory validates floci-oc
 
 | Module | Language / Tool | SDK / Client | Tests |
 |---|---|---|---:|
-| `sdk-test-java` | Java | oci-java-sdk (incl. OKE integration, Organizations child tenancies, invitations, domains and subscriptions, governance rules, the Functions management plane, and a JDBC connection to a PostgreSQL DB system, custom configurations and an in-place restore, Container Instances with their logs and VNIC) | 47 |
-| `sdk-test-python` | Python 3 | oci (incl. `UploadManager` streaming, Organizations invitations, domains, subscriptions and orders, governance rules, OKE clusters and node pools, PostgreSQL custom configurations, backups and instance patches, Container Instances) | 51 |
-| `sdk-test-go` | Go | oci-go-sdk (Identity, Object Storage incl. multipart, Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, OKE) | 19 |
-| `sdk-test-cli` | Bash / BATS | OCI CLI 3.96.0 (all 10 services, incl. error codes, PAR access, kubectl through the OKE exec kubeconfig, and Container Instances) | 81 |
+| `sdk-test-java` | Java | oci-java-sdk (incl. OKE integration, Organizations child tenancies, invitations, domains and subscriptions, governance rules, the Functions management plane, and a JDBC connection to a PostgreSQL DB system, custom configurations and an in-place restore, Container Instances with their logs and VNIC, OCI Cache clusters over RESP) | 48 |
+| `sdk-test-python` | Python 3 | oci (incl. `UploadManager` streaming, Organizations invitations, domains, subscriptions and orders, governance rules, OKE clusters and node pools, PostgreSQL custom configurations, backups and instance patches, Container Instances, OCI Cache clusters) | 53 |
+| `sdk-test-go` | Go | oci-go-sdk (Identity, Object Storage incl. multipart, Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, OKE, OCI Cache) | 20 |
+| `sdk-test-cli` | Bash / BATS | OCI CLI 3.96.0 (all 10 services, incl. error codes, PAR access, kubectl through the OKE exec kubeconfig, Container Instances and OCI Cache) | 85 |
 | `compat-terraform` | Terraform | oracle/oci provider (14 resources, zero-drift plan) | 6 |
 | `compat-opentofu` | OpenTofu | oracle/oci provider (14 resources, zero-drift plan) | 6 |
 
