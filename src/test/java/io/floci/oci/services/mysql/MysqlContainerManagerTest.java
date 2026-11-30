@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -197,8 +198,22 @@ class MysqlContainerManagerTest {
 
         manager.stop(system);
 
-        verify(lifecycleManager).removeIfExists("floci-oci-mysql-abcdefghijklmnop");
+        verify(lifecycleManager).forceRemove("floci-oci-mysql-abcdefghijklmnop");
         verify(portAllocator).release(13310);
+        verify(lifecycleManager, never()).removeVolume(any());
+    }
+
+    @Test
+    void aRemovalDockerRefusesPropagatesAndKeepsThePortAndTheVolume() {
+        StoredMysqlDbSystem system = system("adminUser");
+        system.setHostPort(13310);
+        when(config.storage().mode()).thenReturn("memory");
+        doThrow(new IllegalStateException("Docker refused"))
+                .when(lifecycleManager).forceRemove("floci-oci-mysql-abcdefghijklmnop");
+
+        assertThrows(IllegalStateException.class, () -> manager.remove(system));
+
+        verify(portAllocator, never()).release(anyInt());
         verify(lifecycleManager, never()).removeVolume(any());
     }
 

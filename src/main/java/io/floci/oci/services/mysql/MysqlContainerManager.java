@@ -160,9 +160,13 @@ public class MysqlContainerManager {
                 PROBE_TIMEOUT).succeeded();
     }
 
-    /** Removes the container and releases its port. The data volume stays. */
+    /**
+     * Removes the container and releases its port. The data volume stays. A container that is
+     * already gone counts as removed. Any other Docker error propagates and the port stays
+     * reserved, since the container may still hold it.
+     */
     public void stop(StoredMysqlDbSystem system) {
-        lifecycleManager.removeIfExists(system.getContainerName());
+        lifecycleManager.forceRemove(system.getContainerName());
         if (system.getHostPort() > 0) {
             portAllocator.release(system.getHostPort());
         }

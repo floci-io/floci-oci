@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -171,9 +172,27 @@ class PsqlContainerManagerTest {
 
         manager.stop(system);
 
-        verify(lifecycleManager, times(2)).removeIfExists("floci-oci-psql-abcdefghijklmnop");
+        verify(lifecycleManager).forceRemove("floci-oci-psql-abcdefghijklmnop");
         verify(portAllocator).release(15440);
         verify(lifecycleManager, never()).removeVolume(any());
+    }
+
+    @Test
+    void aRemovalDockerRefusesPropagatesAndKeepsThePortUntilARetrySucceeds() {
+        StoredDbSystem system = system("16");
+        manager.start(system, PASSWORD);
+        when(config.storage().mode()).thenReturn("memory");
+        doThrow(new IllegalStateException("Docker refused"))
+                .doNothing()
+                .when(lifecycleManager).forceRemove("floci-oci-psql-abcdefghijklmnop");
+
+        assertThrows(IllegalStateException.class, () -> manager.remove(system));
+        verify(portAllocator, never()).release(anyInt());
+        verify(lifecycleManager, never()).removeVolume(any());
+
+        manager.remove(system);
+        verify(portAllocator).release(15440);
+        verify(lifecycleManager).removeVolume("floci-oci-psql-vol-abcdefghijklmnop");
     }
 
     @Test
@@ -198,8 +217,8 @@ class PsqlContainerManagerTest {
     void aStopReleasesThePortEvenWhenTheContainerWasRemovedOutsideFloci() {
         StoredDbSystem system = system("16");
         manager.start(system, PASSWORD);
-        // removeIfExists finds nothing to remove: the reservation is still this system's to release.
-        doNothing().when(lifecycleManager).removeIfExists(any());
+        // forceRemove finds nothing to remove: the reservation is still this system's to release.
+        doNothing().when(lifecycleManager).forceRemove(any());
 
         manager.stop(system);
 
@@ -220,7 +239,7 @@ class PsqlContainerManagerTest {
     void purgeDropsTheVolumeWhateverThePolicy() {
         manager.purge(system("16"));
 
-        verify(lifecycleManager).removeIfExists(any());
+        verify(lifecycleManager).forceRemove(any());
         verify(lifecycleManager).removeVolume("floci-oci-psql-vol-abcdefghijklmnop");
     }
 

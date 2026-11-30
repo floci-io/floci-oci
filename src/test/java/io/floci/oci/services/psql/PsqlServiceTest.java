@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -477,6 +478,76 @@ class PsqlServiceTest {
         assertEquals("ACTIVE", real.getDbSystem(system.getId()).getLifecycleState());
         assertEquals("FAILED", workRequest(reset).getStatus());
         assertTrue(workRequest(reset).getErrors().getFirst().getMessage().contains("rejected the password change"));
+    }
+
+    @Test
+    void aDeleteDockerRefusesNeedsAttentionAndCanBeRetried() {
+        StoredDbSystem system = activeRealSystem();
+        doThrow(new IllegalStateException("Docker refused")).doNothing().when(containers).remove(any());
+
+        String refused = real.deleteDbSystem(system.getId(), null);
+
+        StoredDbSystem failed = real.getDbSystem(system.getId());
+        assertEquals("NEEDS_ATTENTION", failed.getLifecycleState());
+        assertTrue(failed.getLifecycleDetails().contains("Docker refused"));
+        assertEquals("FAILED", failed.getInstances().getFirst().getLifecycleState());
+        assertEquals("FAILED", workRequest(refused).getStatus());
+        assertTrue(workRequest(refused).getErrors().getFirst().getMessage().contains("Docker refused"));
+        // The removal is not retried behind the caller's back: the retry is the next delete.
+        verify(containers, times(1)).stop(any());
+
+        String retried = real.deleteDbSystem(system.getId(), null);
+
+        assertEquals("DELETED", real.getDbSystem(system.getId()).getLifecycleState());
+        assertEquals("SUCCEEDED", workRequest(retried).getStatus());
+        verify(containers, times(2)).remove(any());
+    }
+
+    @Test
+    void aReplicaDeleteDockerRefusesKeepsItsPrimaryAPrimary() {
+        StoredDbSystem primary = activeRealSystem();
+        Map<String, Object> details = createDetails();
+        details.remove("credentials");
+        details.put("source", Map.of("sourceType", "DB_SYSTEM", "primaryDbSystemId", primary.getId()));
+        String replicaId = real.createDbSystem(details).system().getId();
+        real.pollReadiness();
+        doThrow(new IllegalStateException("Docker refused")).doNothing().when(containers).remove(any());
+
+        real.deleteDbSystem(replicaId, null);
+
+        assertEquals("NEEDS_ATTENTION", real.getDbSystem(replicaId).getLifecycleState());
+        assertEquals("PRIMARY_DB_SYSTEM", real.getDbSystem(primary.getId()).getSystemRole());
+        assertEquals("Conflict", assertThrows(OciException.class,
+                () -> real.deleteDbSystem(primary.getId(), null)).getCode(),
+                "the replica the refused delete left behind still holds its primary");
+
+        real.deleteDbSystem(replicaId, null);
+
+        assertEquals("DELETED", real.getDbSystem(replicaId).getLifecycleState());
+        assertEquals("STANDALONE_DB_SYSTEM", real.getDbSystem(primary.getId()).getSystemRole());
+    }
+
+    @Test
+    void aReplicaDeletedWhileAnotherIsStillDeletingKeepsItsPrimaryAPrimary() {
+        StoredDbSystem primary = activeRealSystem();
+        Map<String, Object> details = createDetails();
+        details.remove("credentials");
+        details.put("source", Map.of("sourceType", "DB_SYSTEM", "primaryDbSystemId", primary.getId()));
+        String first = real.createDbSystem(details).system().getId();
+        String second = real.createDbSystem(details).system().getId();
+        real.pollReadiness();
+        // The second replica is deleted while the first one's removal is still under way; that
+        // removal then fails, leaving the first replica attached.
+        doAnswer(invocation -> {
+            real.deleteDbSystem(second, null);
+            throw new IllegalStateException("Docker refused");
+        }).doNothing().when(containers).remove(argThat(system -> system != null && first.equals(system.getId())));
+
+        real.deleteDbSystem(first, null);
+
+        assertEquals("DELETED", real.getDbSystem(second).getLifecycleState());
+        assertEquals("NEEDS_ATTENTION", real.getDbSystem(first).getLifecycleState());
+        assertEquals("PRIMARY_DB_SYSTEM", real.getDbSystem(primary.getId()).getSystemRole());
     }
 
     @Test

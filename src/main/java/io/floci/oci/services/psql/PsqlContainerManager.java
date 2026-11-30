@@ -296,9 +296,13 @@ public class PsqlContainerManager {
         }
     }
 
-    /** Removes the container and releases its port. The data volume stays. */
+    /**
+     * Removes the container and releases its port. The data volume stays. A container that is
+     * already gone counts as removed. Any other Docker error propagates and the port stays
+     * reserved, since the container may still hold it.
+     */
     public void stop(StoredDbSystem system) {
-        lifecycleManager.removeIfExists(system.getContainerName());
+        lifecycleManager.forceRemove(system.getContainerName());
         releaseOwned(system.getHostPort(), system.getId());
     }
 
