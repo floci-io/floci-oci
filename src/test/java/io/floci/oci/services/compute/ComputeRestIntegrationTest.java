@@ -79,6 +79,8 @@ class ComputeRestIntegrationTest {
                 .body("metadata.role", equalTo("web"))
                 .body("metadata.ssh_authorized_keys", equalTo("ssh-ed25519 AAAA it"))
                 .body("faultDomain", equalTo("FAULT-DOMAIN-1"))
+                .body("securityAttributes", equalTo(Map.of()))
+                .body("systemTags", equalTo(Map.of()))
                 .body("timeCreated", notNullValue())
                 .extract().response();
 

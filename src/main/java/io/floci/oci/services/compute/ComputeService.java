@@ -312,6 +312,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         Map<String, Object> extendedMetadata = ComputeRequests.map(d, "extendedMetadata");
         Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
         Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Map<String, Object> securityAttributes = ComputeRequests.map(d, "securityAttributes");
 
         Instant now = clock.instant();
         String realm = ociContext.realm();
@@ -337,6 +338,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         instance.setFreeformTags(freeformTags != null ? freeformTags : new LinkedHashMap<>());
         instance.setDefinedTags(definedTags != null ? definedTags : new LinkedHashMap<>());
         Map<String, Object> a = instance.getAttributes();
+        a.put("securityAttributes", securityAttributes != null ? new LinkedHashMap<>(securityAttributes)
+                : new LinkedHashMap<>());
         a.put("shapeConfig", shapeConfig);
         a.put("sourceDetails", sourceDetails);
         for (String block : ECHOED_BLOCKS) {
@@ -518,6 +521,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         String displayName = ComputeRequests.string(d, "displayName");
         Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
         Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Map<String, Object> securityAttributes = ComputeRequests.map(d, "securityAttributes");
         Map<String, String> metadata = ComputeRequests.stringMap(d, "metadata");
         Map<String, Object> extendedMetadata = ComputeRequests.map(d, "extendedMetadata");
         String faultDomain = ComputeRequests.string(d, "faultDomain");
@@ -553,6 +557,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         if (definedTags != null) {
             instance.setDefinedTags(definedTags);
+        }
+        if (securityAttributes != null) {
+            instance.getAttributes().put("securityAttributes", new LinkedHashMap<>(securityAttributes));
         }
         if (metadata != null) {
             instance.setMetadata(metadata);

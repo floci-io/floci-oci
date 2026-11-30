@@ -234,6 +234,8 @@ public class ComputeController {
         json.put("freeformTags", instance.getFreeformTags());
         json.put("definedTags", instance.getDefinedTags());
         json.put("systemTags", Map.of());
+        // Terraform reads a missing map as a value still to be computed and plans an update.
+        json.put("securityAttributes", instance.getAttributes().getOrDefault("securityAttributes", Map.of()));
         json.put("timeCreated", instance.getTimeCreated());
         return json;
     }
