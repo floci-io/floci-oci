@@ -429,6 +429,25 @@ class RedisServiceTest {
     }
 
     @Test
+    void aDeleteDockerRefusesFailsTheClusterAndCanBeRetried() {
+        StoredRedisCluster cluster = activeRealCluster();
+        doThrow(new IllegalStateException("Docker refused")).doNothing().when(containers).stop(any());
+
+        String refused = real.deleteCluster(cluster.getId(), null);
+
+        StoredRedisCluster failed = real.getCluster(cluster.getId());
+        assertEquals("FAILED", failed.getLifecycleState());
+        assertTrue(failed.getLifecycleDetails().contains("Docker refused"));
+        assertEquals("FAILED", workRequest(refused).getStatus());
+        assertTrue(workRequest(refused).getErrors().getFirst().getMessage().contains("Docker refused"));
+
+        String retried = real.deleteCluster(cluster.getId(), null);
+
+        assertEquals("SUCCEEDED", workRequest(retried).getStatus());
+        assertTrue(clusters.keys().isEmpty());
+    }
+
+    @Test
     void deletingACreatingClusterCancelsItsCreate() {
         RedisService.Created created = real.createCluster(createDetails());
 

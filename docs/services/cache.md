@@ -42,7 +42,9 @@ returns is one an application can connect to with any Redis client. Real OCI ser
 - **No persistence.** The server keeps its data in memory. A version change, a restart of
   floci-oci or a reset empties the cache, as a node replacement would on OCI.
 - **Delete** removes the container and releases its port, then the cluster itself: `GetRedisCluster`
-  answers `404`, which Terraform reads as deleted.
+  answers `404`, which Terraform reads as deleted. When Docker refuses to remove the container,
+  the delete's work request is `FAILED` with the Docker error, the cluster is `FAILED` and keeps
+  its port, and it can be deleted again (inferred).
 - **Mock mode** (`FLOCI_OCI_SERVICES_REDIS_MOCK=true`) starts nothing: clusters become `ACTIVE` at
   once, with endpoints in OCI's documented shape (`<id>-p.redis.<region>.oci.oraclecloud.com`)
   that nothing listens on.

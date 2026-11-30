@@ -457,9 +457,19 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         return workRequestId;
     }
 
+    /**
+     * Queues the removal of the container; the record goes once it is removed. When Docker cannot
+     * remove it the cluster is FAILED with the error instead, keeps its record and port, and can
+     * be deleted again.
+     */
     private void runDelete(StoredRedisCluster cluster) {
         runAsync(cluster, current -> {
-            containers.stop(current);
+            try {
+                containers.stop(current);
+            } catch (RuntimeException e) {
+                return () -> recordDeleteFailure(current,
+                        "The cache container could not be removed: " + e.getMessage());
+            }
             return () -> {
                 TenancyAwareStorageBackend.deleteAllIn(clusters, partition(current.getTenancyId(), current.getRegion()),
                         Set.of(current.getId()));
@@ -711,6 +721,16 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         if (!recorded.get()) {
             LOG.debugv("OCI Cache cluster {0} left pending before its start was settled", cluster.getId());
         }
+    }
+
+    /** Records a refused removal without trying it again: the retry is the caller's next delete. */
+    private void recordDeleteFailure(StoredRedisCluster cluster, String message) {
+        cluster.setLifecycleState("FAILED");
+        cluster.setLifecycleDetails(message);
+        touch(cluster);
+        saveIn(cluster);
+        finishWorkRequest(cluster, "FAILED", message);
+        LOG.warnv("OCI Cache cluster {0} could not be deleted: {1}", cluster.getId(), message);
     }
 
     private void fail(StoredRedisCluster cluster, String message) {

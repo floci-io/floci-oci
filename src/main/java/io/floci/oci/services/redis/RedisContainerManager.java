@@ -142,9 +142,12 @@ public class RedisContainerManager {
         return result.succeeded() && result.stdout() != null && result.stdout().contains("PONG");
     }
 
-    /** Removes the container and releases its port. */
+    /**
+     * Removes the container and releases its port. A container that is already gone counts as
+     * removed; any other Docker error propagates and the port stays reserved.
+     */
     public void stop(StoredRedisCluster cluster) {
-        lifecycleManager.removeIfExists(cluster.getContainerName());
+        lifecycleManager.forceRemove(cluster.getContainerName());
         if (cluster.getHostPort() > 0) {
             portAllocator.release(cluster.getHostPort());
         }
