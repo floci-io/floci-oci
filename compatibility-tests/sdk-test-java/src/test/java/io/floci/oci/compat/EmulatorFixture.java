@@ -42,11 +42,16 @@ import com.oracle.bmc.tenantmanagercontrolplane.SenderInvitationClient;
 import com.oracle.bmc.tenantmanagercontrolplane.SubscriptionClient;
 import com.oracle.bmc.tenantmanagercontrolplane.WorkRequestClient;
 import com.oracle.bmc.vault.VaultsClient;
+import oracle.nosql.driver.NoSQLHandle;
+import oracle.nosql.driver.NoSQLHandleConfig;
+import oracle.nosql.driver.NoSQLHandleFactory;
+import oracle.nosql.driver.iam.SignatureProvider;
 
 import java.io.ByteArrayInputStream;
 import java.io.StringWriter;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
 /**
@@ -187,6 +192,21 @@ public final class EmulatorFixture {
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;
+    }
+
+    /** An Oracle NoSQL driver handle on the native protocol, signing requests like the cloud service expects. */
+    public static NoSQLHandle nosqlDriver() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            NoSQLHandleConfig config = new NoSQLHandleConfig(ENDPOINT);
+            config.setAuthorizationProvider(new SignatureProvider(TENANCY, USER, FINGERPRINT,
+                    toPem(generator.generateKeyPair()), null));
+            config.setRequestTimeout(30_000);
+            return NoSQLHandleFactory.createNoSQLHandle(config);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Failed to generate test key", e);
+        }
     }
 
     public static MonitoringClient monitoring() {

@@ -26,6 +26,7 @@ import io.floci.oci.services.nosql.ddl.NosqlDdlParser.DdlStatement;
 import io.floci.oci.services.nosql.ddl.NosqlDdlParser.DropIndex;
 import io.floci.oci.services.nosql.ddl.NosqlDdlParser.DropTable;
 import io.floci.oci.services.nosql.ddl.NosqlDdlParser.RecordField;
+import io.floci.oci.services.nosql.driver.NosqlDriverController;
 import io.floci.oci.services.nosql.model.StoredNosqlRow;
 import io.floci.oci.services.nosql.model.StoredNosqlTable;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
@@ -48,6 +49,7 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -81,7 +83,6 @@ public class NosqlService implements CompartmentUsage, Resettable {
     static final String API = "/20190828";
     static final String ENTITY_TABLE = "TABLE";
     private static final int ON_DEMAND_STORAGE_GB = 25;
-    private static final long DAY_MILLIS = 86_400_000L;
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,255}");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -122,7 +123,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         serviceRegistry.register(ServiceDescriptor.builder("nosql")
                 .enabled(config.services().nosql().enabled())
                 .storageKey("nosql")
-                .resourceClasses(NosqlController.class, NosqlRowsController.class)
+                .resourceClasses(NosqlController.class, NosqlRowsController.class, NosqlDriverController.class)
                 .build());
     }
 
@@ -493,6 +494,22 @@ public class NosqlService implements CompartmentUsage, Resettable {
     public synchronized PutOutcome putRow(String tableNameOrId, String compartmentId, Map<String, Object> value,
                                           String option, Boolean isGetReturnRow, Integer ttlDays,
                                           Boolean isTtlUseTableDefault, Boolean isExactMatch, String ifMatch) {
+        if (ttlDays != null && ttlDays < 0) {
+            throw OciException.invalidParameter("ttl must not be negative");
+        }
+        return putRowWithTtl(tableNameOrId, compartmentId, value, option, isGetReturnRow,
+                ttlDays == null ? null : Duration.ofDays(ttlDays), isTtlUseTableDefault, isExactMatch, ifMatch);
+    }
+
+    /**
+     * PutRow with the time to live as a duration, which the driver protocol states in hours or days.
+     * A zero {@code ttl} means the row never expires; a null one keeps the existing row's expiry, or
+     * gives a new row the table default.
+     */
+    public synchronized PutOutcome putRowWithTtl(String tableNameOrId, String compartmentId,
+                                                 Map<String, Object> value, String option, Boolean isGetReturnRow,
+                                                 Duration ttl, Boolean isTtlUseTableDefault, Boolean isExactMatch,
+                                                 String ifMatch) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
         if (value == null) {
             throw OciException.missingParameter("value is required");
@@ -500,7 +517,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         if (option != null && !"IF_ABSENT".equals(option) && !"IF_PRESENT".equals(option)) {
             throw OciException.invalidParameter("option must be IF_ABSENT or IF_PRESENT, got " + option);
         }
-        if (ttlDays != null && ttlDays < 0) {
+        if (ttl != null && ttl.isNegative()) {
             throw OciException.invalidParameter("ttl must not be negative");
         }
         Map<String, Object> input = new LinkedHashMap<>();
@@ -570,8 +587,8 @@ public class NosqlService implements CompartmentUsage, Resettable {
         }
         long now = clock.millis();
         Long expiresAt;
-        if (ttlDays != null) {
-            expiresAt = ttlDays == 0 ? null : now + ttlDays * DAY_MILLIS;
+        if (ttl != null) {
+            expiresAt = ttl.isZero() ? null : now + ttl.toMillis();
         } else if (existing == null || Boolean.TRUE.equals(isTtlUseTableDefault)) {
             expiresAt = tableDefaultExpiry(table, now);
         } else {
@@ -589,17 +606,28 @@ public class NosqlService implements CompartmentUsage, Resettable {
         return new PutOutcome(stored.getVersion(), null, null, generated);
     }
 
-    public record RowRead(Map<String, Object> value, String version, Long expiresAt) {
+    public record RowRead(Map<String, Object> value, String version, Long expiresAt, String timeModified) {
     }
 
     /** The row with {@code key}, or empty when there is none (or it has expired). */
     public Optional<RowRead> getRow(String tableNameOrId, String compartmentId, List<String> key) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
-        StoredNosqlRow row = liveRow(table.getId(), canonicalKey(table, parseKey(table, key)));
+        return readRow(table, canonicalKey(table, parseKey(table, key)));
+    }
+
+    /** GetRow with the key as typed column values, as the driver protocol sends it. */
+    public Optional<RowRead> getRowByKey(String tableNameOrId, String compartmentId, Map<String, Object> key) {
+        StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
+        return readRow(table, canonicalKey(table, typedKey(table, key)));
+    }
+
+    private Optional<RowRead> readRow(StoredNosqlTable table, String primaryKey) {
+        StoredNosqlRow row = liveRow(table.getId(), primaryKey);
         if (row == null) {
             return Optional.empty();
         }
-        return Optional.of(new RowRead(project(table, row), row.getVersion(), row.getExpiresAt()));
+        return Optional.of(new RowRead(project(table, row), row.getVersion(), row.getExpiresAt(),
+                row.getTimeModified()));
     }
 
     public record DeleteOutcome(boolean success, String existingVersion, Map<String, Object> existingValue) {
@@ -608,7 +636,19 @@ public class NosqlService implements CompartmentUsage, Resettable {
     public synchronized DeleteOutcome deleteRow(String tableNameOrId, String compartmentId, List<String> key,
                                                 Boolean isGetReturnRow, String ifMatch) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
-        String primaryKey = canonicalKey(table, parseKey(table, key));
+        return deleteRow(table, canonicalKey(table, parseKey(table, key)), isGetReturnRow, ifMatch);
+    }
+
+    /** DeleteRow with the key as typed column values, as the driver protocol sends it. */
+    public synchronized DeleteOutcome deleteRowByKey(String tableNameOrId, String compartmentId,
+                                                     Map<String, Object> key, Boolean isGetReturnRow,
+                                                     String ifMatch) {
+        StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
+        return deleteRow(table, canonicalKey(table, typedKey(table, key)), isGetReturnRow, ifMatch);
+    }
+
+    private DeleteOutcome deleteRow(StoredNosqlTable table, String primaryKey, Boolean isGetReturnRow,
+                                    String ifMatch) {
         StoredNosqlRow existing = liveRow(table.getId(), primaryKey);
         if (existing == null) {
             return new DeleteOutcome(false, null, null);
@@ -1061,6 +1101,27 @@ public class NosqlService implements CompartmentUsage, Resettable {
                         + table.getName());
             }
             values.put(column.getName(), keyValue(column, text));
+        }
+        return values;
+    }
+
+    /** Checks typed key values: every one names a primary key column and holds that column's type. */
+    private static Map<String, Object> typedKey(StoredNosqlTable table, Map<String, Object> key) {
+        if (key == null || key.isEmpty()) {
+            throw OciException.missingParameter("key is required");
+        }
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : key.entrySet()) {
+            String name = entry.getKey();
+            Column column = table.column(name);
+            if (column == null || table.getPrimaryKey().stream().noneMatch(k -> k.equalsIgnoreCase(name))) {
+                throw OciException.invalidParameter(name + " is not a primary key column of table "
+                        + table.getName());
+            }
+            if (entry.getValue() == null) {
+                throw OciException.invalidParameter("The primary key column " + name + " has no value");
+            }
+            values.put(column.getName(), coerce(column, entry.getValue()));
         }
         return values;
     }

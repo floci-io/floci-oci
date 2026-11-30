@@ -14,9 +14,13 @@ the NoSQL SQL dialect queries them. Everything runs in process on port 4599.
 | Query | Query, PrepareStatement, SummarizeStatement |
 | Work requests | GetWorkRequest, ListWorkRequests, ListWorkRequestErrors, ListWorkRequestLogs, DeleteWorkRequest |
 
-Not served: replicas (`/tables/{t}/replicas`), `/configuration` and its KMS key actions, and
-the native driver protocol (`/V2/nosql/data`) that the Java, Python, Go and Node NoSQL drivers
-speak. Only the OCI REST API is emulated, so use the OCI SDKs, the OCI CLI or Terraform.
+The same port also serves the native driver protocol (`POST /V2/nosql/data`) that the Oracle
+NoSQL drivers speak. The Java driver (`oracle.nosql.driver`) is the one tested; the Go, Python
+and Node drivers use the same protocol but have not been run against floci-oci. See
+[Native driver protocol](#native-driver-protocol). Both share one table and row store, so a row
+written through the driver reads back through the REST API and the other way round.
+
+Not served: replicas (`/tables/{t}/replicas`) and `/configuration` with its KMS key actions.
 
 ## Wire notes
 
@@ -113,6 +117,56 @@ SELECT * | expr [AS name], ... FROM table [[AS] alias]
   GROUP BY, functions other than the five aggregates, and mixing aggregates with plain
   expressions.
 
+## Native driver protocol
+
+`POST /V2/nosql/data` speaks serial version 4 of the driver protocol: the body is a 2-byte
+serial version and an NSON (binary, self-describing) map of a header and a payload, and the
+response is an NSON map. Field names, op codes and error codes follow the Java driver's
+`NsonProtocol` and `BinaryProtocol` (nosql-java-sdk 5.4.25), cross-checked against the Go
+driver. Version 4 is every current driver's default. A request with any other serial version
+gets the reply a pre-V4 server gives (the error byte `UNSUPPORTED_PROTOCOL`), so an old driver
+stepping down from V4 to V3 and V2 ends with `UnsupportedProtocolException`: the V3 binary
+protocol is not served.
+
+| Driver operation | Op code | Notes |
+|---|---|---|
+| `tableRequest` | `TABLE_REQUEST` | CREATE TABLE, ALTER TABLE, DROP TABLE, CREATE INDEX, DROP INDEX; a table name with only limits or tags updates them |
+| `getTable` | `GET_TABLE` | |
+| `listTables` | `LIST_TABLES` | names in alphabetical order, with `startIndex` and `limit` |
+| `getIndexes` | `GET_INDEXES` | |
+| `get` | `GET` | |
+| `put` | `PUT`, `PUT_IF_ABSENT`, `PUT_IF_PRESENT`, `PUT_IF_VERSION` | TTL in days or hours, `setUseTableDefaultTTL`, `setExactMatch`, `setReturnRow` |
+| `delete` | `DELETE`, `DELETE_IF_VERSION` | |
+| `prepare`, `query`, `queryIterable` | `PREPARE`, `QUERY` | the SELECT subset below, with bound `$variables` and `setLimit` paging |
+
+Any other operation (`writeMultiple`, `multiDelete`, `getTableUsage`, system requests,
+replicas) is error `OPERATION_NOT_SUPPORTED`, which the driver raises as
+`OperationNotSupportedException`.
+
+- **Endpoint**: `new NoSQLHandleConfig("http://localhost:4599")`.
+- **Authorization**: a cloudsim-style unsigned client
+  (`new StoreAccessTokenProvider()`) works in the default tenancy's root compartment. A
+  `SignatureProvider` signs each request as any OCI client does; the signature is handled like
+  every other floci-oci request (`floci-oci.auth.*`), and the request works in its tenancy.
+- **Compartment**: the `x-nosql-compartment-id` header, which `SignatureProvider` sends from the
+  request's compartment, `NoSQLHandleConfig.setDefaultCompartment`, or else the tenancy OCID.
+  Only compartment OCIDs are understood, not compartment names. An unknown compartment is error
+  `RESOURCE_NOT_FOUND` (`ResourceNotFoundException`).
+- **Errors** are HTTP `200` with an NSON body of error code and message, as the drivers expect:
+  a missing table is `TABLE_NOT_FOUND`, an existing one `TABLE_EXISTS`, an index
+  `INDEX_NOT_FOUND` or `INDEX_EXISTS`, an etag mismatch `ETAG_MISMATCH`, any other rejection
+  `ILLEGAL_ARGUMENT` (`IllegalArgumentException` in Java) with the same message the REST API
+  gives. A body that is not valid NSON is `BAD_PROTOCOL_MESSAGE`.
+- Every response echoes `x-nosql-request-id`; the Java driver discards a response without it.
+- Table operations finish at once: `tableRequest` returns `ACTIVE` (or `DROPPED`), so
+  `waitForCompletion` returns without polling.
+- Values keep their column types: an INTEGER column reads back as an integer, LONG as a long,
+  NUMBER as a number, TIMESTAMP as a timestamp, BINARY as bytes, and a JSON null inside a JSON
+  column as JSON null. The REST API sees the same row with a TIMESTAMP as an ISO 8601 string
+  and a BINARY as base64.
+- Row versions are the same counters the REST API reports, as bytes; a `Version` from the
+  driver matches the REST `etag` of the same write.
+
 ## Quickstart
 
 ```bash
@@ -172,6 +226,23 @@ and may differ from the real service:
 - A PrepareStatement result is the statement text, base64-encoded; `queryPlan` is not
   returned.
 - A table name in a query that does not exist is `404 NotAuthorizedOrNotFound`.
+
+Driver protocol points no source in the local corpus states:
+
+- Every query is answered as a "simple" query: no driver query plan is returned, so the server
+  evaluates ORDER BY, LIMIT, OFFSET and aggregates itself and the driver only pages. The
+  prepared statement is opaque bytes only floci-oci reads back. `PreparedStatement.getQueryPlan()`
+  and `getQuerySchema()` are null.
+- Query pages are taken by `setLimit` alone; `setMaxReadKB` and `setMaxMemoryConsumption` are
+  ignored, and a query without a limit returns every result in one batch. Each page
+  re-evaluates the statement, so writes between pages can shift results.
+- `TableResult.getSchema()` is null: the JSON schema the real service returns is not
+  reproduced. `getDdl()` returns the last DDL statement, as the REST `ddlStatement` does.
+- Consumed capacity is nominal: one read unit and kilobyte per row read, one write kilobyte per
+  row written. Throttling and size limits are never raised.
+- A table created through the driver without limits is ON_DEMAND, as through the REST API.
+- Positional `?` bind variables, the on-premises namespace header and `ns:table` names, and the
+  `lastWriteMetadata` row metadata are not supported.
 
 ## Notes & limitations
 
