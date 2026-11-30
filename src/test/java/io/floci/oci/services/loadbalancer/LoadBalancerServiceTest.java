@@ -82,9 +82,10 @@ class LoadBalancerServiceTest {
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.hostname()).thenReturn(Optional.empty());
+        lenient().when(config.services().loadbalancer().mock()).thenReturn(true);
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
         service = new LoadBalancerService(new InMemoryStorage<>(), config, null, workRequests,
-                OciContext.fromConfig(config), ONE_SUBNET, new MutableClock());
+                OciContext.fromConfig(config), ONE_SUBNET, null, null, new MutableClock());
     }
 
     private static Map<String, Object> createDetails() {

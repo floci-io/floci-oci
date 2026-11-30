@@ -126,6 +126,11 @@ floci-oci:
       enabled: true
     loadbalancer:
       enabled: true
+      mock: false            # true = no listener ports and no health checks; health reads UNKNOWN
+      listener-base-port: 14080  # host ports listeners bind, one per listener
+      listener-max-port: 14179
+      backend-keep-alive: true
+      backend-keep-alive-timeout-seconds: 60
     kms:
       enabled: true
     vault:

@@ -365,6 +365,29 @@ public interface EmulatorConfig {
         interface LoadBalancerServiceConfig {
             @WithDefault("true")
             boolean enabled();
+
+            /**
+             * When true, listeners bind no host port and no health check runs: load balancers are
+             * management-plane only and health reads UNKNOWN. Env: FLOCI_OCI_SERVICES_LOADBALANCER_MOCK.
+             */
+            @WithDefault("false")
+            boolean mock();
+
+            /** First host port a listener binds; each listener gets its own. */
+            @WithDefault("14080")
+            int listenerBasePort();
+
+            /** Last host port a listener binds. */
+            @WithDefault("14179")
+            int listenerMaxPort();
+
+            /** Whether HTTP listeners keep connections to their backends open between requests. */
+            @WithDefault("true")
+            boolean backendKeepAlive();
+
+            /** How long an idle pooled backend connection stays open, in seconds; 0 keeps it open. */
+            @WithDefault("60")
+            int backendKeepAliveTimeoutSeconds();
         }
 
         interface PsqlServiceConfig {

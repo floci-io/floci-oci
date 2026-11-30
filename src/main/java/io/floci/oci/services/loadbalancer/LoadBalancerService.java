@@ -15,6 +15,7 @@ import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
+import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
@@ -26,6 +27,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -35,6 +37,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -43,7 +46,12 @@ import java.util.function.Supplier;
  * Load Balancer management plane, API version {@code 20170115} (oci-go-sdk/loadbalancer
  * LoadBalancerClient, served on the {@code iaas} host). Every mutation completes synchronously and
  * records a work request that has already SUCCEEDED; Terraform takes a new load balancer's id from
- * that work request's {@code loadBalancerId}. No traffic is carried: health reads UNKNOWN.
+ * that work request's {@code loadBalancerId}.
+ *
+ * <p>Unless {@code floci-oci.services.loadbalancer.mock} is set, every stored change is handed to
+ * the {@link LoadBalancerDataPlane}, which binds a host port per listener and forwards to the
+ * backends, and to the {@link LoadBalancerHealthChecker}, whose results the health operations
+ * report. In mock mode nothing listens and health reads UNKNOWN.
  *
  * <p>Certificates, hostnames, path route sets, rule sets, routing policies and SSL cipher suites
  * are not emulated, and neither is TLS on listeners and backend sets: requests that need them
@@ -52,6 +60,7 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class LoadBalancerService implements Resettable, CompartmentUsage, NetworkUsage {
 
+    private static final Logger LOG = Logger.getLogger(LoadBalancerService.class);
     static final String WR_SERVICE = "loadbalancer";
     static final String API_PREFIX = "/20170115";
     private static final String ENTITY_TYPE = "loadbalancer";
@@ -83,28 +92,34 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     private final WorkRequestService workRequests;
     private final OciContext ociContext;
     private final NetworkReferences networkReferences;
+    private final LoadBalancerDataPlane dataPlane;
+    private final LoadBalancerHealthChecker healthChecker;
     private final Clock clock;
 
     @Inject
     public LoadBalancerService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                                WorkRequestService workRequests, OciContext ociContext,
-                               Instance<NetworkReferences> networkReferences) {
+                               Instance<NetworkReferences> networkReferences, LoadBalancerDataPlane dataPlane,
+                               LoadBalancerHealthChecker healthChecker) {
         this(storageFactory.create("loadbalancer", "loadbalancer-loadbalancers.json",
                         new TypeReference<Map<String, StoredLoadBalancer>>() {}),
                 config, serviceRegistry, workRequests, ociContext, NetworkReferences.of(networkReferences),
-                Clock.systemUTC());
+                dataPlane, healthChecker, Clock.systemUTC());
     }
 
-    /** Storage-injecting constructor for tests. */
+    /** Storage-injecting constructor for tests; the data plane and checker may be null in mock mode. */
     LoadBalancerService(StorageBackend<String, StoredLoadBalancer> loadBalancers, EmulatorConfig config,
                         ServiceRegistry serviceRegistry, WorkRequestService workRequests, OciContext ociContext,
-                        NetworkReferences networkReferences, Clock clock) {
+                        NetworkReferences networkReferences, LoadBalancerDataPlane dataPlane,
+                        LoadBalancerHealthChecker healthChecker, Clock clock) {
         this.loadBalancers = loadBalancers;
         this.config = config;
         this.serviceRegistry = serviceRegistry;
         this.workRequests = workRequests;
         this.ociContext = ociContext;
         this.networkReferences = networkReferences;
+        this.dataPlane = dataPlane;
+        this.healthChecker = healthChecker;
         this.clock = clock;
     }
 
@@ -114,10 +129,48 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 .storageKey("loadbalancer")
                 .resourceClasses(LoadBalancerController.class)
                 .build());
+        if (live() && config.services().loadbalancer().enabled()) {
+            restorePersistedListeners();
+        }
+    }
+
+    /** Whether listeners carry traffic and health checks run: everything but mock mode. */
+    private boolean live() {
+        return !config.services().loadbalancer().mock();
+    }
+
+    /** Binds the listeners of every stored load balancer again, on their old host ports when still free. */
+    synchronized void restorePersistedListeners() {
+        for (StoredLoadBalancer lb : TenancyAwareStorageBackend.scanAll(loadBalancers)) {
+            if (!"ACTIVE".equals(lb.getLifecycleState())) {
+                continue;
+            }
+            try {
+                applyDataPlane(lb);
+                TenancyAwareStorageBackend.putIn(loadBalancers,
+                        TenancyAwareStorageBackend.regionalPartition(lb.getTenancyId(), lb.getRegion()), lb.getId(), lb);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not restore the listeners of load balancer {0}: {1}", lb.getId(), e.getMessage());
+            }
+        }
+    }
+
+    private void applyDataPlane(StoredLoadBalancer lb) {
+        if ("DELETED".equals(lb.getLifecycleState())) {
+            dataPlane.remove(lb.getId());
+            healthChecker.remove(lb.getId());
+        } else {
+            dataPlane.publish(lb);
+            healthChecker.sync(lb);
+        }
     }
 
     @Override
     public synchronized void clear() {
+        if (live()) {
+            dataPlane.clear();
+            healthChecker.clear();
+        }
         loadBalancers.clear();
     }
 
@@ -205,6 +258,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         lb.setEtag(Etags.newEtag());
         lb.setTenancyId(ociContext.tenancyId());
         lb.setRegion(ociContext.region());
+        if (live()) {
+            applyDataPlane(lb);
+        }
         loadBalancers.put(lb.getId(), lb);
         return record("CreateLoadBalancer", "CREATED", lb);
     }
@@ -456,33 +512,84 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
 
     public synchronized Map<String, Object> loadBalancerHealth(String loadBalancerId) {
         StoredLoadBalancer lb = active(loadBalancerId);
+        Map<String, String> statuses = new LinkedHashMap<>();
+        for (StoredBackendSet set : lb.getBackendSets().values()) {
+            statuses.put(set.getName(), backendSetStatus(lb, set));
+        }
         Map<String, Object> health = new LinkedHashMap<>();
-        health.put("status", UNKNOWN);
-        health.put("warningStateBackendSetNames", List.of());
-        health.put("criticalStateBackendSetNames", List.of());
-        health.put("unknownStateBackendSetNames", new ArrayList<>(lb.getBackendSets().keySet()));
+        health.put("status", LoadBalancerHealthRules.loadBalancerStatus(statuses.values(),
+                "ACTIVE".equals(lb.getLifecycleState())));
+        health.put("warningStateBackendSetNames", namesIn(statuses, LoadBalancerHealthRules.WARNING));
+        health.put("criticalStateBackendSetNames", namesIn(statuses, LoadBalancerHealthRules.CRITICAL));
+        health.put("unknownStateBackendSetNames", namesIn(statuses, UNKNOWN));
         health.put("totalBackendSetCount", lb.getBackendSets().size());
         return health;
     }
 
     public synchronized Map<String, Object> backendSetHealth(String loadBalancerId, String backendSetName) {
-        StoredBackendSet set = backendSet(active(loadBalancerId), backendSetName);
+        StoredLoadBalancer lb = active(loadBalancerId);
+        StoredBackendSet set = backendSet(lb, backendSetName);
+        Map<String, String> statuses = backendStatuses(lb, set);
         Map<String, Object> health = new LinkedHashMap<>();
-        health.put("status", UNKNOWN);
-        health.put("warningStateBackendNames", List.of());
-        health.put("criticalStateBackendNames", List.of());
-        health.put("unknownStateBackendNames", new ArrayList<>(set.getBackends().keySet()));
+        health.put("status", LoadBalancerHealthRules.backendSetStatus(statuses.values(), hasListener(lb, set)));
+        health.put("warningStateBackendNames", namesIn(statuses, LoadBalancerHealthRules.WARNING));
+        health.put("criticalStateBackendNames", namesIn(statuses, LoadBalancerHealthRules.CRITICAL));
+        health.put("unknownStateBackendNames", namesIn(statuses, UNKNOWN));
         health.put("totalBackendCount", set.getBackends().size());
         return health;
     }
 
     public synchronized Map<String, Object> backendHealth(String loadBalancerId, String backendSetName,
                                                           String backendName) {
-        backend(backendSet(active(loadBalancerId), backendSetName), backendName);
+        StoredLoadBalancer lb = active(loadBalancerId);
+        backend(backendSet(lb, backendSetName), backendName);
+        Optional<LoadBalancerHealthChecker.BackendHealth> checked = checkedHealth(lb, backendSetName, backendName);
         Map<String, Object> health = new LinkedHashMap<>();
-        health.put("status", UNKNOWN);
-        health.put("healthCheckResults", List.of());
+        health.put("status", checked.map(LoadBalancerHealthChecker.BackendHealth::status).orElse(UNKNOWN));
+        List<Map<String, Object>> results = new ArrayList<>();
+        checked.filter(check -> check.timestamp() != null).ifPresent(check -> {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("subnetId", lb.getSubnetIds().isEmpty() ? null : lb.getSubnetIds().getFirst());
+            result.put("sourceIpAddress", LOCAL_ADDRESS);
+            result.put("timestamp", check.timestamp().toString());
+            result.put("healthCheckStatus", check.lastResult());
+            results.add(result);
+        });
+        health.put("healthCheckResults", results);
         return health;
+    }
+
+    /** A backend's checked health; empty in mock mode and before its set is monitored. */
+    private Optional<LoadBalancerHealthChecker.BackendHealth> checkedHealth(StoredLoadBalancer lb,
+                                                                           String backendSetName,
+                                                                           String backendName) {
+        return live() ? healthChecker.health(lb.getId(), backendSetName, backendName) : Optional.empty();
+    }
+
+    private Map<String, String> backendStatuses(StoredLoadBalancer lb, StoredBackendSet set) {
+        Map<String, String> statuses = new LinkedHashMap<>();
+        for (String name : set.getBackends().keySet()) {
+            statuses.put(name, checkedHealth(lb, set.getName(), name)
+                    .map(LoadBalancerHealthChecker.BackendHealth::status).orElse(UNKNOWN));
+        }
+        return statuses;
+    }
+
+    private String backendSetStatus(StoredLoadBalancer lb, StoredBackendSet set) {
+        return LoadBalancerHealthRules.backendSetStatus(backendStatuses(lb, set).values(), hasListener(lb, set));
+    }
+
+    /** A backend set no listener uses reads UNKNOWN (oci-go-sdk backend_set_health.go). */
+    private static boolean hasListener(StoredLoadBalancer lb, StoredBackendSet set) {
+        return lb.getListeners().values().stream()
+                .anyMatch(listener -> set.getName().equals(listener.getDefaultBackendSetName()));
+    }
+
+    private static List<String> namesIn(Map<String, String> statuses, String status) {
+        return statuses.entrySet().stream()
+                .filter(entry -> status.equals(entry.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     public synchronized List<Map<String, Object>> listLoadBalancerHealths(String compartmentId) {
@@ -493,7 +600,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 .map(lb -> {
                     Map<String, Object> summary = new LinkedHashMap<>();
                     summary.put("loadBalancerId", lb.getId());
-                    summary.put("status", UNKNOWN);
+                    summary.put("status", LoadBalancerHealthRules.loadBalancerStatus(
+                            lb.getBackendSets().values().stream().map(set -> backendSetStatus(lb, set)).toList(),
+                            true));
                     return summary;
                 })
                 .toList();
@@ -558,6 +667,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         Etags.checkIfMatch(ifMatch, current.getEtag());
         StoredLoadBalancer updated = new StoredLoadBalancer(current);
         change.accept(updated);
+        if (live()) {
+            applyDataPlane(updated);
+        }
         updated.setEtag(Etags.newEtag());
         loadBalancers.put(updated.getId(), updated);
         return record(type, action, updated);

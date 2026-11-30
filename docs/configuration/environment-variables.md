@@ -45,6 +45,11 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_NOSQL_TTL_SWEEP_INTERVAL_SECONDS` | `60` | Seconds between sweeps that delete rows whose time to live has passed |
 | `FLOCI_OCI_SERVICES_DNS_ENABLED` | `true` | Enable/disable DNS (zones, records, views) |
 | `FLOCI_OCI_SERVICES_LOADBALANCER_ENABLED` | `true` | Enable/disable Load Balancer (load balancers, backend sets, backends, listeners) |
+| `FLOCI_OCI_SERVICES_LOADBALANCER_MOCK` | `false` | Bind no listener port and run no health check; health reads `UNKNOWN` |
+| `FLOCI_OCI_SERVICES_LOADBALANCER_LISTENER_BASE_PORT` | `14080` | First host port a listener binds, one per listener |
+| `FLOCI_OCI_SERVICES_LOADBALANCER_LISTENER_MAX_PORT` | `14179` | Last host port a listener binds |
+| `FLOCI_OCI_SERVICES_LOADBALANCER_BACKEND_KEEP_ALIVE` | `true` | Reuse connections from HTTP listeners to their backends |
+| `FLOCI_OCI_SERVICES_LOADBALANCER_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | How long an idle pooled backend connection stays open; `0` keeps it open |
 | `FLOCI_OCI_SERVICES_MONITORING_ENABLED` | `true` | Enable/disable Monitoring (metrics, alarms, suppressions) |
 | `FLOCI_OCI_SERVICES_MONITORING_ALARM_EVALUATION_INTERVAL_SECONDS` | `60` | Seconds between alarm evaluations (OCI evaluates once a minute) |
 | `FLOCI_OCI_SERVICES_NOTIFICATIONS_ENABLED` | `true` | Enable/disable Notifications (topics, subscriptions, message delivery) |
