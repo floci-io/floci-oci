@@ -84,6 +84,7 @@ nav:
     - Container Engine (OKE): services/containerengine.md
     - Container Registry (OCIR): services/artifacts.md
     - Container Instances: services/container-instances.md
+    - Compute: services/compute.md
     - Database with PostgreSQL: services/psql.md
     - MySQL HeatWave: services/mysql.md
     - Autonomous Database: services/autonomous-database.md

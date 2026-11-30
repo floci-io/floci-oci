@@ -183,6 +183,8 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 // Docker clients speak the registry protocol and never sign OCI requests.
                 || relative.equals("v2") || relative.startsWith("v2/")
                 || relative.equals(OCIR_TOKEN_PATH)
+                // The instance metadata service is called from inside an instance, with "Bearer Oracle".
+                || relative.startsWith("opc/")
                 || ONS_SUBSCRIPTION_LINK.matcher(relative).matches();
     }
 }

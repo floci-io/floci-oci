@@ -25,7 +25,7 @@ import java.util.Set;
 @Produces(MediaType.APPLICATION_JSON)
 public class IaasWorkRequestController {
 
-    private static final Set<String> SERVICES = Set.of("identity", "networking", "database");
+    private static final Set<String> SERVICES = Set.of("identity", "networking", "database", "compute");
 
     private final WorkRequestService workRequests;
     private final ServiceRegistry serviceRegistry;

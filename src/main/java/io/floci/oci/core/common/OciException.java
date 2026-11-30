@@ -47,6 +47,11 @@ public class OciException extends RuntimeException {
         return new OciException("Conflict", message, 409);
     }
 
+    /** The resource is in a lifecycle state that does not allow the operation (409 in Oracle's catalog). */
+    public static OciException incorrectState(String message) {
+        return new OciException("IncorrectState", message, 409);
+    }
+
     public static OciException relatedResourceNotAuthorizedOrNotFound(String message) {
         return new OciException("RelatedResourceNotAuthorizedOrNotFound", message, 400);
     }

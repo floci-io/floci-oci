@@ -1,0 +1,334 @@
+package io.floci.oci.services.compute;
+
+import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciPage;
+import io.floci.oci.services.compute.model.StoredBootVolume;
+import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
+import io.floci.oci.services.compute.model.StoredInstance;
+import io.floci.oci.services.compute.model.StoredVnicAttachment;
+import io.floci.oci.services.identity.CompartmentValidator;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Core Services Compute and the boot volume reads of Block Storage, {@code /20160918}
+ * (oci-go-sdk/core core_compute_client.go and core_blockstorage_client.go, BasePath
+ * {@code 20160918}). LaunchInstance and UpdateInstance answer 200 with the Instance, its
+ * {@code etag} and an {@code opc-work-request-id}; InstanceAction answers 200 with the Instance
+ * and its {@code etag}; TerminateInstance answers 204 with only the work request (the status codes
+ * are not pinned by the SDKs and are inferred). Every list is a bare JSON array with
+ * {@code opc-next-page}.
+ */
+@Path("/20160918")
+@ApplicationScoped
+@Produces(MediaType.APPLICATION_JSON)
+@Consumes(MediaType.APPLICATION_JSON)
+public class ComputeController {
+
+    private static final String WORK_REQUEST_ID = "opc-work-request-id";
+
+    private final ComputeService service;
+    private final CompartmentValidator compartments;
+    private final OciContext ociContext;
+
+    @Inject
+    public ComputeController(ComputeService service, CompartmentValidator compartments, OciContext ociContext) {
+        this.service = service;
+        this.compartments = compartments;
+        this.ociContext = ociContext;
+    }
+
+    // ── Instances ──────────────────────────────────────────────────────────────
+
+    @POST
+    @Path("/instances")
+    public Response launch(Map<String, Object> body) {
+        String compartmentId = ComputeRequests.string(body, "compartmentId");
+        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            ComputeService.Changed launched = service.launch(body);
+            return Response.ok(instanceWire(launched.instance()))
+                    .header("etag", launched.instance().getEtag())
+                    .header(WORK_REQUEST_ID, launched.workRequestId())
+                    .build();
+        }
+    }
+
+    @GET
+    @Path("/instances/{instanceId}")
+    public Response get(@PathParam("instanceId") String instanceId) {
+        StoredInstance instance = service.get(instanceId);
+        return Response.ok(instanceWire(instance)).header("etag", instance.getEtag()).build();
+    }
+
+    @GET
+    @Path("/instances")
+    public Response list(@QueryParam("compartmentId") String compartmentId,
+                         @QueryParam("availabilityDomain") String availabilityDomain,
+                         @QueryParam("displayName") String displayName,
+                         @QueryParam("lifecycleState") String lifecycleState,
+                         @QueryParam("sortBy") String sortBy,
+                         @QueryParam("sortOrder") String sortOrder,
+                         @QueryParam("limit") Integer limit,
+                         @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.list(compartmentId, availabilityDomain, displayName, lifecycleState, sortBy, sortOrder)
+                .stream().map(this::instanceWire).toList(), limit, page);
+    }
+
+    @PUT
+    @Path("/instances/{instanceId}")
+    public Response update(@PathParam("instanceId") String instanceId, @HeaderParam("if-match") String ifMatch,
+                           Map<String, Object> body) {
+        ComputeService.Changed updated = service.update(instanceId, body, ifMatch);
+        return Response.ok(instanceWire(updated.instance()))
+                .header("etag", updated.instance().getEtag())
+                .header(WORK_REQUEST_ID, updated.workRequestId())
+                .build();
+    }
+
+    @POST
+    @Path("/instances/{instanceId}")
+    @Consumes(MediaType.WILDCARD)
+    public Response action(@PathParam("instanceId") String instanceId, @QueryParam("action") String action,
+                           @HeaderParam("if-match") String ifMatch) {
+        StoredInstance instance = service.action(instanceId, action, ifMatch);
+        return Response.ok(instanceWire(instance)).header("etag", instance.getEtag()).build();
+    }
+
+    @DELETE
+    @Path("/instances/{instanceId}")
+    public Response terminate(@PathParam("instanceId") String instanceId, @HeaderParam("if-match") String ifMatch,
+                              @QueryParam("preserveBootVolume") Boolean preserveBootVolume) {
+        return Response.noContent().header(WORK_REQUEST_ID, service.terminate(instanceId, ifMatch, preserveBootVolume))
+                .build();
+    }
+
+    // ── Attachments and boot volumes ───────────────────────────────────────────
+
+    @GET
+    @Path("/vnicAttachments/{vnicAttachmentId}")
+    public Response getVnicAttachment(@PathParam("vnicAttachmentId") String id) {
+        return Response.ok(vnicAttachmentWire(service.getVnicAttachment(id))).build();
+    }
+
+    @GET
+    @Path("/vnicAttachments")
+    public Response listVnicAttachments(@QueryParam("compartmentId") String compartmentId,
+                                        @QueryParam("availabilityDomain") String availabilityDomain,
+                                        @QueryParam("instanceId") String instanceId,
+                                        @QueryParam("vnicId") String vnicId,
+                                        @QueryParam("limit") Integer limit,
+                                        @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listVnicAttachments(compartmentId, availabilityDomain, instanceId, vnicId).stream()
+                .map(ComputeController::vnicAttachmentWire).toList(), limit, page);
+    }
+
+    @GET
+    @Path("/bootVolumeAttachments/{bootVolumeAttachmentId}")
+    public Response getBootVolumeAttachment(@PathParam("bootVolumeAttachmentId") String id) {
+        return Response.ok(bootVolumeAttachmentWire(service.getBootVolumeAttachment(id))).build();
+    }
+
+    @GET
+    @Path("/bootVolumeAttachments")
+    public Response listBootVolumeAttachments(@QueryParam("availabilityDomain") String availabilityDomain,
+                                              @QueryParam("compartmentId") String compartmentId,
+                                              @QueryParam("instanceId") String instanceId,
+                                              @QueryParam("bootVolumeId") String bootVolumeId,
+                                              @QueryParam("limit") Integer limit,
+                                              @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listBootVolumeAttachments(availabilityDomain, compartmentId, instanceId, bootVolumeId)
+                .stream().map(ComputeController::bootVolumeAttachmentWire).toList(), limit, page);
+    }
+
+    @GET
+    @Path("/bootVolumes/{bootVolumeId}")
+    public Response getBootVolume(@PathParam("bootVolumeId") String id) {
+        return Response.ok(bootVolumeWire(service.getBootVolume(id))).build();
+    }
+
+    // ── Images and shapes ──────────────────────────────────────────────────────
+
+    @GET
+    @Path("/images/{imageId}")
+    public Response getImage(@PathParam("imageId") String imageId) {
+        return Response.ok(imageWire(service.getImage(imageId))).build();
+    }
+
+    @GET
+    @Path("/images")
+    public Response listImages(@QueryParam("compartmentId") String compartmentId,
+                               @QueryParam("displayName") String displayName,
+                               @QueryParam("operatingSystem") String operatingSystem,
+                               @QueryParam("operatingSystemVersion") String operatingSystemVersion,
+                               @QueryParam("shape") String shape,
+                               @QueryParam("lifecycleState") String lifecycleState,
+                               @QueryParam("sortBy") String sortBy,
+                               @QueryParam("sortOrder") String sortOrder,
+                               @QueryParam("limit") Integer limit,
+                               @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listImages(compartmentId, displayName, operatingSystem, operatingSystemVersion, shape,
+                lifecycleState, sortBy, sortOrder).stream().map(this::imageWire).toList(), limit, page);
+    }
+
+    @GET
+    @Path("/shapes")
+    public Response listShapes(@QueryParam("compartmentId") String compartmentId,
+                               @QueryParam("availabilityDomain") String availabilityDomain,
+                               @QueryParam("imageId") String imageId,
+                               @QueryParam("shape") String shape,
+                               @QueryParam("limit") Integer limit,
+                               @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listShapes(compartmentId, imageId, shape).stream()
+                .map(ComputeCatalog.Shape::toWire).toList(), limit, page);
+    }
+
+    // ── Wire projection ────────────────────────────────────────────────────────
+
+    /**
+     * Instance (instance.go). {@code region} is the short code for us-phoenix-1 and us-ashburn-1
+     * and the full name otherwise, as the field's documentation says.
+     */
+    Map<String, Object> instanceWire(StoredInstance instance) {
+        Map<String, Object> a = instance.getAttributes();
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", instance.getId());
+        json.put("availabilityDomain", instance.getAvailabilityDomain());
+        json.put("compartmentId", instance.getCompartmentId());
+        json.put("displayName", instance.getDisplayName());
+        json.put("faultDomain", instance.getFaultDomain());
+        json.put("lifecycleState", instance.getLifecycleState());
+        json.put("region", wireRegion(instance.getRegion()));
+        json.put("shape", instance.getShape());
+        json.put("shapeConfig", a.get("shapeConfig"));
+        json.put("sourceDetails", a.get("sourceDetails"));
+        json.put("imageId", instance.getImageId());
+        json.put("launchMode", "PARAVIRTUALIZED");
+        for (String block : ComputeService.ECHOED_BLOCKS) {
+            if (a.get(block) != null) {
+                json.put(block, a.get(block));
+            }
+        }
+        json.put("metadata", instance.getMetadata());
+        json.put("extendedMetadata", instance.getExtendedMetadata());
+        json.put("freeformTags", instance.getFreeformTags());
+        json.put("definedTags", instance.getDefinedTags());
+        json.put("systemTags", Map.of());
+        json.put("timeCreated", instance.getTimeCreated());
+        return json;
+    }
+
+    static String wireRegion(String region) {
+        return switch (region) {
+            case "us-phoenix-1" -> "phx";
+            case "us-ashburn-1" -> "iad";
+            default -> region;
+        };
+    }
+
+    /** VnicAttachment (vnic_attachment.go). */
+    static Map<String, Object> vnicAttachmentWire(StoredVnicAttachment attachment) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", attachment.id());
+        json.put("availabilityDomain", attachment.availabilityDomain());
+        json.put("compartmentId", attachment.compartmentId());
+        if (attachment.displayName() != null) {
+            json.put("displayName", attachment.displayName());
+        }
+        json.put("instanceId", attachment.instanceId());
+        json.put("lifecycleState", attachment.lifecycleState());
+        json.put("nicIndex", attachment.nicIndex());
+        json.put("subnetId", attachment.subnetId());
+        json.put("vnicId", attachment.vnicId());
+        json.put("timeCreated", attachment.timeCreated());
+        return json;
+    }
+
+    /** BootVolumeAttachment (boot_volume_attachment.go). */
+    static Map<String, Object> bootVolumeAttachmentWire(StoredBootVolumeAttachment attachment) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", attachment.id());
+        json.put("availabilityDomain", attachment.availabilityDomain());
+        json.put("bootVolumeId", attachment.bootVolumeId());
+        json.put("compartmentId", attachment.compartmentId());
+        json.put("displayName", attachment.displayName());
+        json.put("instanceId", attachment.instanceId());
+        json.put("lifecycleState", attachment.lifecycleState());
+        json.put("isPvEncryptionInTransitEnabled", false);
+        json.put("timeCreated", attachment.timeCreated());
+        json.put("timeUpdated", attachment.timeUpdated());
+        return json;
+    }
+
+    /** BootVolume (boot_volume.go). */
+    static Map<String, Object> bootVolumeWire(StoredBootVolume volume) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", volume.id());
+        json.put("availabilityDomain", volume.availabilityDomain());
+        json.put("compartmentId", volume.compartmentId());
+        json.put("displayName", volume.displayName());
+        json.put("imageId", volume.imageId());
+        json.put("isHydrated", true);
+        json.put("lifecycleState", volume.lifecycleState());
+        json.put("sizeInGBs", volume.sizeInGBs());
+        json.put("sizeInMBs", volume.sizeInGBs() * 1024);
+        json.put("vpusPerGB", volume.vpusPerGB());
+        json.put("freeformTags", volume.freeformTags());
+        json.put("definedTags", volume.definedTags());
+        json.put("systemTags", Map.of());
+        json.put("timeCreated", volume.timeCreated());
+        return json;
+    }
+
+    /**
+     * Image (image.go). A platform image carries no {@code compartmentId}: the Terraform provider
+     * guards that field because "the service doesn't return it for official images".
+     */
+    Map<String, Object> imageWire(ComputeCatalog.Image image) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", image.id(ociContext.realm(), ociContext.regionCode()));
+        json.put("displayName", image.displayName());
+        json.put("operatingSystem", image.operatingSystem());
+        json.put("operatingSystemVersion", image.operatingSystemVersion());
+        json.put("createImageAllowed", true);
+        json.put("lifecycleState", "AVAILABLE");
+        json.put("launchMode", "NATIVE");
+        json.put("listingType", "NONE");
+        json.put("sizeInMBs", image.sizeInMBs());
+        json.put("billableSizeInGBs", 0);
+        json.put("agentFeatures", Map.of("isMonitoringSupported", true, "isManagementSupported", true));
+        json.put("freeformTags", Map.of());
+        json.put("definedTags", Map.of());
+        json.put("timeCreated", image.timeCreated());
+        return json;
+    }
+
+    private static <T> Response paged(List<T> all, Integer limit, String page) {
+        OciPage.Page<T> result = OciPage.paginate(all, limit, page);
+        Response.ResponseBuilder builder = Response.ok(result.items());
+        if (result.hasNextPage()) {
+            builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
+        }
+        return builder.build();
+    }
+}

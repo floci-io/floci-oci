@@ -1,0 +1,242 @@
+package io.floci.oci.services.compute;
+
+import io.floci.oci.testing.TestCompartments;
+import io.floci.oci.testing.TestNetworks;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Real-container lane: flips {@code mock=false}, so an instance is an {@code oraclelinux:9}
+ * container with sshd, the {@code opc} user and the metadata relay. Skips cleanly when no Docker
+ * engine answers. The profile pins the HTTP port so the relay inside the container reaches this
+ * test's server.
+ */
+@QuarkusTest
+@TestProfile(ComputeDockerTest.RealComputeProfile.class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class ComputeDockerTest {
+
+    private static final String AD = "Floc:US-ASHBURN-AD-1";
+    private static final String LABEL = "io.floci.resource-id";
+    private static final int PORT = freePort();
+
+    private String compartment;
+    private TestNetworks.Network network;
+    private Path key;
+    private String instanceId;
+    private String vnicId;
+
+    @BeforeAll
+    void requireDocker() throws Exception {
+        boolean dockerAvailable = false;
+        try {
+            Process ping = new ProcessBuilder("docker", "info").redirectErrorStream(true).start();
+            dockerAvailable = ping.waitFor(5, TimeUnit.SECONDS) && ping.exitValue() == 0;
+        } catch (Exception ignored) {
+            // No docker CLI or engine: dockerAvailable stays false and the class is skipped.
+        }
+        assumeTrue(dockerAvailable, "Docker engine not responding: skipping real compute instance tests");
+    }
+
+    @BeforeEach
+    void createNetwork() {
+        if (compartment == null) {
+            compartment = TestCompartments.create("computeDocker");
+            network = TestNetworks.create(compartment);
+        }
+    }
+
+    @Test
+    @Order(1)
+    void launchRunsTheContainerAndTheInstanceBecomesRunning() throws Exception {
+        String publicKey = sshKey();
+        String userData = "#!/bin/sh\necho from-user-data > /tmp/floci-marker\n";
+        String imageId = given().queryParam("compartmentId", compartment)
+                .queryParam("operatingSystem", "Oracle Linux").queryParam("operatingSystemVersion", "9")
+            .when().get("/20160918/images").then().statusCode(200).extract().path("[0].id");
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId(), "hostnameLabel", "dockervm"));
+        details.put("metadata", Map.of("ssh_authorized_keys", publicKey,
+                "user_data", Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8))));
+
+        Response launched = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances")
+            .then().statusCode(200).body("lifecycleState", equalTo("PROVISIONING")).extract().response();
+        instanceId = launched.path("id");
+
+        awaitState("RUNNING", 600);
+        assertFalse(container().isBlank(), "the instance container runs");
+        vnicId = given().queryParam("compartmentId", compartment).queryParam("instanceId", instanceId)
+            .when().get("/20160918/vnicAttachments").then().statusCode(200).extract().path("[0].vnicId");
+        String privateIp = given().when().get("/20160918/vnics/" + vnicId)
+            .then().statusCode(200).extract().path("privateIp");
+        String containerIp = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                container()).trim();
+        assertEquals(containerIp, privateIp, "the VNIC has the container's address");
+        String limits = docker("inspect", "-f", "{{.HostConfig.Memory}}", container()).trim();
+        assertEquals(String.valueOf(2L * 1024 * 1024 * 1024), limits);
+    }
+
+    @Test
+    @Order(2)
+    void sshAsOpcFindsTheUserDataMarker() throws Exception {
+        String hostPort = docker("port", container(), "22/tcp").lines().findFirst().orElse("")
+                .replaceFirst(".*:", "").trim();
+        assertFalse(hostPort.isBlank(), "port 22 is published");
+        assumeTrue(commandExists("ssh"), "no ssh client on this host");
+        String marker = "";
+        for (int i = 0; i < 60 && !marker.contains("from-user-data"); i++) {
+            marker = run("ssh", "-i", key.toString(), "-p", hostPort, "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                    "opc@127.0.0.1", "cat /tmp/floci-marker; sudo -n true && echo sudo-ok");
+            if (!marker.contains("from-user-data")) {
+                Thread.sleep(2000);
+            }
+        }
+        assertTrue(marker.contains("from-user-data"), "ssh as opc reads the marker: " + marker);
+        assertTrue(marker.contains("sudo-ok"), "opc has passwordless sudo: " + marker);
+    }
+
+    @Test
+    @Order(3)
+    void theMetadataServiceAnswersTheInstance() throws Exception {
+        String direct = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
+                "http://host.docker.internal:" + RestAssured.port + "/opc/v2/instance/id");
+        assertEquals(instanceId, direct.trim(), "the metadata service knows its caller by address");
+        assertTrue(docker("exec", container(), "ip", "addr", "show", "dev", "lo").contains("169.254.169.254"));
+        if (RestAssured.port == PORT) {
+            String relayed = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
+                    "http://169.254.169.254/opc/v2/instance/region");
+            assertEquals("iad", relayed.trim(), "169.254.169.254 relays to floci-oci");
+        }
+    }
+
+    @Test
+    @Order(4)
+    void stopAndStartTheContainer() throws Exception {
+        given().when().post("/20160918/instances/" + instanceId + "?action=STOP").then().statusCode(200);
+        awaitState("STOPPED", 120);
+        assertTrue(docker("ps", "-q", "--filter", "label=" + LABEL + "=" + instanceId).isBlank());
+        given().when().post("/20160918/instances/" + instanceId + "?action=START").then().statusCode(200);
+        awaitState("RUNNING", 120);
+        assertFalse(container().isBlank());
+    }
+
+    @Test
+    @Order(5)
+    void terminateRemovesTheContainerAndTheVnic() throws Exception {
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+        assertTrue(docker("ps", "-aq", "--filter", "label=" + LABEL + "=" + instanceId).isBlank());
+        given().when().get("/20160918/vnics/" + vnicId).then().statusCode(404);
+    }
+
+    @Test
+    @Order(6)
+    void cleanUp() throws Exception {
+        for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {
+            docker("rm", "-f", id);
+        }
+    }
+
+    private String container() throws Exception {
+        return docker("ps", "-q", "--filter", "label=" + LABEL + "=" + instanceId).trim();
+    }
+
+    private void awaitState(String state, int seconds) throws InterruptedException {
+        String current = "";
+        for (int i = 0; i < seconds; i++) {
+            current = given().when().get("/20160918/instances/" + instanceId)
+                .then().statusCode(200).extract().path("lifecycleState");
+            if (state.equals(current)) {
+                return;
+            }
+            Thread.sleep(1000);
+        }
+        fail("instance " + instanceId + " is " + current + ", not " + state);
+    }
+
+    private String sshKey() throws Exception {
+        Path dir = Files.createTempDirectory("compute-docker");
+        key = dir.resolve("id_ed25519");
+        if (commandExists("ssh-keygen")) {
+            run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.toString());
+            return Files.readString(dir.resolve("id_ed25519.pub")).trim();
+        }
+        return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHf1oCi6xaRyEY4sgbTVdgDkPVYvpOOUW4Ne4QGbVD5l floci-test";
+    }
+
+    private static boolean commandExists(String command) {
+        try {
+            Process process = new ProcessBuilder("sh", "-c", "command -v " + command).start();
+            return process.waitFor(5, TimeUnit.SECONDS) && process.exitValue() == 0;
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
+    }
+
+    private static String docker(String... args) throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add("docker");
+        command.addAll(List.of(args));
+        return run(command.toArray(new String[0]));
+    }
+
+    private static String run(String... command) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        process.waitFor(120, TimeUnit.SECONDS);
+        return output;
+    }
+
+    private static int freePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (IOException e) {
+            throw new IllegalStateException("No free port", e);
+        }
+    }
+
+    public static class RealComputeProfile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci-oci.services.compute.mock", "false",
+                    "quarkus.http.test-port", String.valueOf(PORT),
+                    "floci-oci.base-url", "http://localhost:" + PORT);
+        }
+    }
+}

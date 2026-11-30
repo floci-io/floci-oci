@@ -172,6 +172,16 @@ floci-oci:
       enabled: true
       mock: false            # true = no Docker; container instances are management-plane only
       pause-image: "registry.k8s.io/pause:3.10"  # holds each instance's network namespace
+    compute:
+      enabled: true
+      mock: false            # true = no Docker; instances are management-plane only
+      oracle-linux-image: "oraclelinux:{version}"  # {version} is the image's major version, e.g. 9
+      ubuntu-image: "ubuntu:{version}"             # {version} is the release, e.g. 24.04
+      ssh-base-port: 12200   # host ports published for each instance's SSH port 22
+      ssh-max-port: 12299
+      metadata-proxy: true   # 169.254.169.254 inside each instance (runs it privileged)
+      user-data-timeout-seconds: 600
+      terminated-retention-seconds: 3600  # TERMINATED instances stay readable this long
     psql:
       enabled: true
       mock: false            # true = no Docker; DB systems are management-plane only

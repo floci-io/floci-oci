@@ -1,0 +1,360 @@
+package io.floci.oci.services.compute;
+
+import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.NetworkReferences;
+import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.storage.InMemoryStorage;
+import io.floci.oci.core.workrequest.StoredWorkRequest;
+import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.compute.model.StoredBootVolume;
+import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
+import io.floci.oci.services.compute.model.StoredInstance;
+import io.floci.oci.services.compute.model.StoredVnicAttachment;
+import io.floci.oci.testing.MutableClock;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+class ComputeServiceTest {
+
+    private static final String TENANCY = "ocid1.tenancy.oc1..unittesttenancy";
+    private static final String COMPARTMENT = "ocid1.compartment.oc1..unittestcompartment";
+    private static final String AD = "Floc:US-ASHBURN-AD-1";
+    private static final String SUBNET = "ocid1.subnet.oc1.iad.unittestsubnet";
+    private static final String VNIC = "ocid1.vnic.oc1.iad.unittestvnic";
+    private static final String IMAGE = ComputeCatalog.IMAGES.get(0).id("oc1", "iad");
+
+    private EmulatorConfig config;
+    private WorkRequestService workRequests;
+    private NetworkReferences network;
+    private ComputeInstanceManager manager;
+    private MutableClock clock;
+    private InMemoryStorage<String, StoredInstance> instances;
+    private InMemoryStorage<String, StoredVnicAttachment> vnicAttachments;
+    private InMemoryStorage<String, StoredBootVolume> bootVolumes;
+    private InMemoryStorage<String, StoredBootVolumeAttachment> bootAttachments;
+    private ComputeService mock;
+    private ComputeService real;
+
+    @BeforeEach
+    void setUp() {
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
+        lenient().when(config.defaultRealm()).thenReturn("oc1");
+        lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
+        lenient().when(config.hostname()).thenReturn(Optional.empty());
+        lenient().when(config.services().compute().mock()).thenReturn(false);
+        lenient().when(config.services().compute().terminatedRetentionSeconds()).thenReturn(3600L);
+        workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
+        network = mock(NetworkReferences.class);
+        lenient().when(network.attachVnic(any())).thenReturn(VNIC);
+        manager = mock(ComputeInstanceManager.class);
+        lenient().when(manager.start(any(), any(), anyMap()))
+                .thenReturn(new ComputeInstanceManager.Started("172.18.0.9", 12200));
+        lenient().when(manager.containerName(any())).thenReturn("floci-oci-compute-x");
+        clock = new MutableClock();
+        instances = new InMemoryStorage<>();
+        vnicAttachments = new InMemoryStorage<>();
+        bootVolumes = new InMemoryStorage<>();
+        bootAttachments = new InMemoryStorage<>();
+        mock = service(null);
+        real = service(manager);
+    }
+
+    private ComputeService service(ComputeInstanceManager withManager) {
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config, null,
+                workRequests, withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, Runnable::run);
+    }
+
+    private static Map<String, Object> details() {
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", COMPARTMENT);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "web");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 2, "memoryInGBs", 8));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", IMAGE));
+        details.put("createVnicDetails", Map.of("subnetId", SUBNET, "hostnameLabel", "web"));
+        details.put("metadata", Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test"));
+        return details;
+    }
+
+    private StoredWorkRequest workRequest(String id) {
+        return workRequests.get(ComputeService.WR_SERVICE, id);
+    }
+
+    @Test
+    void mockModeLaunchesARunningInstanceWithItsAttachmentsAndBootVolume() {
+        ComputeService.Changed launched = mock.launch(details());
+
+        StoredInstance instance = launched.instance();
+        assertEquals("RUNNING", instance.getLifecycleState());
+        assertTrue(instance.getId().startsWith("ocid1.instance.oc1.iad."));
+        assertEquals(VNIC, instance.getVnicId());
+        assertEquals("10.0.1.2", instance.getPrivateIp());
+        assertEquals("FAULT-DOMAIN-1", instance.getFaultDomain());
+        assertEquals(Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test"), instance.getMetadata());
+
+        StoredVnicAttachment vnic = mock.getVnicAttachment(instance.getVnicAttachmentId());
+        assertEquals("ATTACHED", vnic.lifecycleState());
+        assertEquals(VNIC, vnic.vnicId());
+        assertEquals(SUBNET, vnic.subnetId());
+        StoredBootVolume volume = mock.getBootVolume(instance.getBootVolumeId());
+        assertEquals("AVAILABLE", volume.lifecycleState());
+        assertEquals(ComputeCatalog.DEFAULT_BOOT_VOLUME_GBS, volume.sizeInGBs());
+        assertEquals(List.of(mock.getBootVolumeAttachment(instance.getBootVolumeAttachmentId())),
+                mock.listBootVolumeAttachments(AD, COMPARTMENT, instance.getId(), null));
+
+        StoredWorkRequest wr = workRequest(launched.workRequestId());
+        assertEquals("SUCCEEDED", wr.getStatus());
+        assertEquals("instance", wr.getResources().get(0).getEntityType());
+        assertEquals("CREATED", wr.getResources().get(0).getActionType());
+
+        ArgumentCaptor<NetworkReferences.VnicRequest> request = ArgumentCaptor.forClass(NetworkReferences.VnicRequest.class);
+        verify(network).attachVnic(request.capture());
+        assertEquals("web", request.getValue().hostnameLabel());
+        assertTrue(request.getValue().allocatePrivateIp(), "mock mode takes an address from the subnet");
+    }
+
+    @Test
+    void theShapeConfigIsResolvedFromTheShape() {
+        Map<String, Object> shapeConfig = asMap(mock.launch(details()).instance().getAttributes().get("shapeConfig"));
+        assertEquals(2.0, shapeConfig.get("ocpus"));
+        assertEquals(8.0, shapeConfig.get("memoryInGBs"));
+        assertEquals(4, shapeConfig.get("vcpus"));
+        assertNotNull(shapeConfig.get("processorDescription"));
+    }
+
+    @Test
+    void launchRefusesWhatItCannotRun() {
+        Map<String, Object> unknownImage = details();
+        unknownImage.put("sourceDetails", Map.of("sourceType", "image", "imageId", "ocid1.image.oc1.iad.nope"));
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound",
+                assertThrows(OciException.class, () -> mock.launch(unknownImage)).getCode());
+
+        Map<String, Object> bootVolume = details();
+        bootVolume.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", "ocid1.bootvolume.oc1.iad.x"));
+        assertEquals(501, assertThrows(OciException.class, () -> mock.launch(bootVolume)).getHttpStatus());
+
+        Map<String, Object> badShape = details();
+        badShape.put("shape", "VM.Nope");
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.launch(badShape)).getCode());
+
+        Map<String, Object> fixed = details();
+        fixed.put("shape", "VM.Standard.E2.1.Micro");
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.launch(fixed)).getCode());
+
+        Map<String, Object> noSubnet = details();
+        noSubnet.remove("createVnicDetails");
+        assertEquals("MissingParameter", assertThrows(OciException.class, () -> mock.launch(noSubnet)).getCode());
+
+        Map<String, Object> badAd = details();
+        badAd.put("availabilityDomain", "Floc:NOPE-AD-1");
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.launch(badAd)).getCode());
+    }
+
+    @Test
+    void mockModeActionsMoveStraightToTheirState() {
+        String id = mock.launch(details()).instance().getId();
+
+        assertEquals("STOPPED", mock.action(id, "STOP", null).getLifecycleState());
+        assertEquals("STOPPED", mock.action(id, "SOFTSTOP", null).getLifecycleState(), "a repeated stop is a no-op");
+        OciException reset = assertThrows(OciException.class, () -> mock.action(id, "RESET", null));
+        assertEquals(409, reset.getHttpStatus());
+        assertEquals("IncorrectState", reset.getCode());
+        assertEquals("RUNNING", mock.action(id, "START", null).getLifecycleState());
+        assertEquals("RUNNING", mock.action(id, "SOFTRESET", null).getLifecycleState());
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.action(id, "NAP", null)).getCode());
+        assertEquals(501, assertThrows(OciException.class,
+                () -> mock.action(id, "SENDDIAGNOSTICINTERRUPT", null)).getHttpStatus());
+    }
+
+    @Test
+    void ifMatchGuardsActionsAndUpdates() {
+        StoredInstance instance = mock.launch(details()).instance();
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> mock.action(instance.getId(), "STOP", "stale")).getCode());
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> mock.update(instance.getId(), Map.of("displayName", "x"), "stale")).getCode());
+    }
+
+    @Test
+    void updateChangesNamesTagsMetadataAndTheShape() {
+        String id = mock.launch(details()).instance().getId();
+        ComputeService.Changed updated = mock.update(id, Map.of("displayName", "api",
+                "freeformTags", Map.of("env", "dev"), "metadata", Map.of("role", "api"),
+                "shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
+
+        assertEquals("api", updated.instance().getDisplayName());
+        assertEquals(Map.of("env", "dev"), updated.instance().getFreeformTags());
+        assertEquals(Map.of("role", "api"), updated.instance().getMetadata());
+        assertEquals(4.0, asMap(updated.instance().getAttributes().get("shapeConfig")).get("ocpus"));
+        StoredWorkRequest wr = workRequest(updated.workRequestId());
+        assertEquals("SUCCEEDED", wr.getStatus());
+        assertEquals("UPDATED", wr.getResources().get(0).getActionType());
+        assertEquals(id, wr.getResources().get(0).getIdentifier());
+    }
+
+    @Test
+    void terminateDetachesTheVnicAndKeepsTheRecordForTheRetention() {
+        StoredInstance instance = mock.launch(details()).instance();
+        mock.terminate(instance.getId(), null, null);
+
+        StoredInstance terminated = mock.get(instance.getId());
+        assertEquals("TERMINATED", terminated.getLifecycleState());
+        verify(network).detachVnic(VNIC);
+        assertEquals("DETACHED", mock.getVnicAttachment(instance.getVnicAttachmentId()).lifecycleState());
+        assertEquals("TERMINATED", mock.getBootVolume(instance.getBootVolumeId()).lifecycleState());
+        assertEquals(409, assertThrows(OciException.class,
+                () -> mock.action(instance.getId(), "START", null)).getHttpStatus());
+        assertDoesNotThrow(() -> mock.terminate(instance.getId(), null, null), "a second terminate is a no-op");
+        assertEquals(List.of(), mock.resourcesIn(TENANCY, COMPARTMENT));
+
+        clock.advance(Duration.ofSeconds(3601));
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> mock.get(instance.getId())).getCode());
+    }
+
+    @Test
+    void preserveBootVolumeKeepsItAvailable() {
+        StoredInstance instance = mock.launch(details()).instance();
+        mock.terminate(instance.getId(), null, true);
+        assertEquals("AVAILABLE", mock.getBootVolume(instance.getBootVolumeId()).lifecycleState());
+        assertEquals(List.of("boot volume " + instance.getBootVolumeId()), mock.resourcesIn(TENANCY, COMPARTMENT));
+    }
+
+    @Test
+    void realModeStartsTheContainerProvisionsAndRunsTheUserData() {
+        Map<String, Object> details = details();
+        String script = "#!/bin/sh\necho hi > /tmp/marker\n";
+        details.put("metadata", Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test",
+                "user_data", Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_8))));
+        ComputeService.Changed launched = real.launch(details);
+
+        StoredInstance instance = real.get(launched.instance().getId());
+        assertEquals("RUNNING", instance.getLifecycleState());
+        assertEquals(12200, instance.getSshHostPort());
+        assertEquals("SUCCEEDED", workRequest(launched.workRequestId()).getStatus());
+        InOrder order = inOrder(manager, network);
+        order.verify(manager).start(any(), eq(ComputeCatalog.IMAGES.get(0)), anyMap());
+        order.verify(network).setVnicPrivateIp(VNIC, "172.18.0.9");
+        order.verify(manager).provision(any(), eq("opc"), eq("ssh-ed25519 AAAA test"));
+        order.verify(manager).runUserData(any(), eq(script));
+        assertEquals("172.18.0.9", instance.getPrivateIp());
+        assertEquals(Optional.of(instance.getId()), real.instanceAt("172.18.0.9").map(StoredInstance::getId));
+
+        ArgumentCaptor<NetworkReferences.VnicRequest> request = ArgumentCaptor.forClass(NetworkReferences.VnicRequest.class);
+        verify(network).attachVnic(request.capture());
+        assertFalse(request.getValue().allocatePrivateIp(), "real mode takes the container's address");
+    }
+
+    @Test
+    void realModeLaunchFailureTerminatesTheInstanceAndFailsTheWorkRequest() {
+        when(manager.start(any(), any(), anyMap())).thenThrow(new IllegalStateException("pull failed"));
+        ComputeService.Changed launched = real.launch(details());
+
+        assertEquals("TERMINATED", real.get(launched.instance().getId()).getLifecycleState());
+        assertEquals("FAILED", workRequest(launched.workRequestId()).getStatus());
+        verify(network).detachVnic(VNIC);
+        verify(manager).remove(any());
+    }
+
+    @Test
+    void realModeStopStartResetAndTerminateDriveTheContainer() {
+        String id = real.launch(details()).instance().getId();
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+        when(manager.restart(any())).thenReturn("172.18.0.10");
+
+        assertEquals("STOPPED", afterAction(id, "STOP"));
+        verify(manager).stop(any());
+        assertEquals("RUNNING", afterAction(id, "START"));
+        verify(manager).resume(any());
+        assertEquals("RUNNING", afterAction(id, "RESET"));
+        verify(manager).restart(any());
+
+        String workRequestId = real.terminate(id, null, null);
+        assertEquals("TERMINATED", real.get(id).getLifecycleState());
+        assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
+        verify(manager).remove(any());
+    }
+
+    @Test
+    void startRecreatesAContainerThatIsGone() {
+        String id = real.launch(details()).instance().getId();
+        afterAction(id, "STOP");
+        when(manager.resume(any())).thenReturn(Optional.empty());
+
+        assertEquals("RUNNING", afterAction(id, "START"));
+        verify(manager, times(2)).start(any(), any(), anyMap());
+    }
+
+    @Test
+    void listsFilterAndSort() {
+        String first = mock.launch(details()).instance().getId();
+        clock.advance(Duration.ofSeconds(1));
+        Map<String, Object> other = details();
+        other.put("displayName", "api");
+        String second = mock.launch(other).instance().getId();
+
+        assertEquals(List.of(second, first), ids(mock.list(COMPARTMENT, null, null, null, null, null)));
+        assertEquals(List.of(second, first), ids(mock.list(COMPARTMENT, null, null, null, "DISPLAYNAME", null)));
+        assertEquals(List.of(first), ids(mock.list(COMPARTMENT, null, "web", null, null, null)));
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> mock.list(COMPARTMENT, null, null, null, "name", null)).getCode());
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> mock.listBootVolumeAttachments(null, COMPARTMENT, null, null)).getCode());
+        assertEquals(2, mock.listVnicAttachments(COMPARTMENT, null, null, null).size());
+        assertEquals(1, mock.listImages(COMPARTMENT, null, "Oracle Linux", "9", null, null, null, null).size());
+        assertEquals(0, mock.listImages(COMPARTMENT, null, null, null, "VM.Nope", null, null, null).size());
+        assertEquals(List.of("VM.Standard.A1.Flex"), mock.listShapes(COMPARTMENT, null, "VM.Standard.A1.Flex")
+                .stream().map(ComputeCatalog.Shape::name).toList());
+    }
+
+    @Test
+    void networkUsageCountsTheSubnetAndNsgsOfLiveInstances() {
+        Map<String, Object> details = details();
+        details.put("createVnicDetails", Map.of("subnetId", SUBNET, "nsgIds", List.of("ocid1.nsg.oc1.iad.x")));
+        String id = mock.launch(details).instance().getId();
+        assertEquals(List.of("instance " + id), mock.resourcesUsing(SUBNET));
+        assertEquals(List.of("instance " + id), mock.resourcesUsing("ocid1.nsg.oc1.iad.x"));
+        mock.terminate(id, null, null);
+        assertEquals(List.of(), mock.resourcesUsing(SUBNET));
+    }
+
+    @Test
+    void userDataIsDecodedFromBase64() {
+        assertEquals("#!/bin/sh\n", ComputeService.decodeUserData("IyEvYmluL3NoCg=="));
+        assertEquals("#!/bin/sh", ComputeService.decodeUserData("#!/bin/sh"), "a value that is not base64 is kept");
+    }
+
+    private String afterAction(String id, String action) {
+        real.action(id, action, null);
+        return real.get(id).getLifecycleState();
+    }
+
+    private static List<String> ids(List<StoredInstance> instances) {
+        return instances.stream().map(StoredInstance::getId).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return (Map<String, Object>) value;
+    }
+}

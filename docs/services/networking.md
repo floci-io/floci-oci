@@ -15,7 +15,7 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
 | Route tables | Create, Get, List, Update, Delete, ChangeCompartment |
 | Security lists | Create, Get, List, Update, Delete, ChangeCompartment |
 | Network security groups | Create, Get, List, Update, Delete, ChangeCompartment; AddNetworkSecurityGroupSecurityRules, UpdateNetworkSecurityGroupSecurityRules, RemoveNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupVnics |
-| VNICs | GetVnic, UpdateVnic (VNICs are created by the services that attach them) |
+| VNICs | GetVnic, UpdateVnic (VNICs are created by the services that attach them: Container Instances, and Compute, whose VNIC attachments are on [Compute](compute.md)) |
 | DHCP options | Create, Get, List, Update, Delete, ChangeCompartment |
 
 ## Wire notes
@@ -62,7 +62,7 @@ resolver the first time the association is read; with DNS disabled the associati
 | Unknown `vcnId`, route table, security list, DHCP options, gateway or service in a body | `400 RelatedResourceNotAuthorizedOrNotFound` |
 | Delete a VCN that still has subnets, gateways or non-default resources | `409 Conflict` |
 | Delete a route table, security list or DHCP options a subnet uses, or a gateway a route rule targets | `409 Conflict` |
-| Delete a VCN, subnet or network security group another service's resource still uses (an OKE cluster or node pool, a function application, a PostgreSQL or MySQL DB system, an Autonomous Database, a container instance's VNIC) | `409 Conflict` |
+| Delete a VCN, subnet or network security group another service's resource still uses (an OKE cluster or node pool, a function application, a PostgreSQL or MySQL DB system, an Autonomous Database, a container instance's VNIC, a Compute instance) | `409 Conflict` |
 
 A resource that another service holds a reference to stays until that resource is deleted: the
 `409 Conflict` names each one (`application ocid1.fnapp...`). A deleted resource no longer
@@ -93,11 +93,12 @@ provider block.
 ## VNICs
 
 A VNIC is created by the service that places something on a subnet, today
-[Container Instances](container-instances.md), and deleted with it; there is no CreateVnic.
+[Container Instances](container-instances.md) and [Compute](compute.md), and deleted with it;
+there is no CreateVnic.
 `GetVnic` returns the `Vnic` shape of oci-go-sdk/core/vnic.go: `subnetId`, `availabilityDomain`,
 `privateIp`, `hostnameLabel`, `nsgIds`, `skipSourceDestCheck`, `isPrimary: true`, a synthetic
 `macAddress`, and `publicIp` only when one was asked for. The private IP is the one requested, the
-address the workload really got (a container instance in real mode), or else the next free one in
+address the workload really got (a container instance or a Compute instance in real mode), or else the next free one in
 the subnet, skipping the first two and the last address, which OCI keeps for the network, the
 virtual router and the broadcast. A requested address outside the subnet, or one of those three
 reserved addresses, is `400 InvalidParameter`, one already in use `409 Conflict`. Oracle's VCN

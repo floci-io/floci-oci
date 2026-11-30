@@ -31,6 +31,8 @@ floci-oci:
       mock: true
     loadbalancer:
       mock: true
+    compute:
+      mock: true
   init-hooks:
     shell-executable: /bin/sh
     timeout-seconds: 5
