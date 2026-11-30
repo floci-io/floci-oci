@@ -86,13 +86,15 @@ class NosqlDriverHandlerTest {
 
     /** {@code levels} arrays each holding the next, built without recursion. */
     static byte[] nestedArrays(int levels) {
-        byte[] inner = {(byte) Nson.TYPE_NULL};
-        for (int i = 0; i < levels; i++) {
-            ByteBuffer outer = ByteBuffer.allocate(inner.length + 9);
-            outer.put((byte) Nson.TYPE_ARRAY).putInt(inner.length + 4).putInt(1).put(inner);
-            inner = outer.array();
+        // Each array is a type byte, its length (count plus content) and a count of one; the
+        // innermost holds a null. Written outermost first into one buffer.
+        ByteBuffer buffer = ByteBuffer.allocate(levels * 9 + 1);
+        for (int level = 0; level < levels; level++) {
+            int contentLength = (levels - level - 1) * 9 + 1;
+            buffer.put((byte) Nson.TYPE_ARRAY).putInt(contentLength + 4).putInt(1);
         }
-        return inner;
+        buffer.put((byte) Nson.TYPE_NULL);
+        return buffer.array();
     }
 
     private Map<?, ?> respond(byte[] body) {

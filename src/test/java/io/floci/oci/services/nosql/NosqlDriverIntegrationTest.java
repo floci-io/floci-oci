@@ -325,6 +325,25 @@ class NosqlDriverIntegrationTest {
     }
 
     @Test
+    void minAndMaxOverAColumnKeepItsType() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_minmax_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + " (id INTEGER, ts TIMESTAMP(3), PRIMARY KEY (id))");
+        handle.put(new PutRequest().setTableName(name).setValue(new MapValue().put("id", 1)
+                .put("ts", new TimestampValue("2026-01-01T00:00:00.000Z"))));
+        handle.put(new PutRequest().setTableName(name).setValue(new MapValue().put("id", 2)
+                .put("ts", new TimestampValue("2026-06-01T00:00:00.000Z"))));
+
+        MapValue result = handle.query(new QueryRequest().setStatement(
+                "SELECT MIN(ts) AS ts, MAX(ts) AS latest, MAX(id) AS top FROM " + name)).getResults().getFirst();
+
+        assertEquals(FieldValue.Type.TIMESTAMP, result.get("ts").getType());
+        assertEquals(FieldValue.Type.TIMESTAMP, result.get("latest").getType());
+        assertEquals(FieldValue.Type.INTEGER, result.get("top").getType());
+        assertEquals(2, result.getInt("top"));
+    }
+
+    @Test
     void driverAndRestShareRows() {
         NoSQLHandle handle = unsignedHandle();
         String name = "drv_shared_" + System.nanoTime();

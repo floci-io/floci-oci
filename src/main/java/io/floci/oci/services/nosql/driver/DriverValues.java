@@ -6,6 +6,8 @@ import io.floci.oci.services.nosql.ddl.NosqlDdlParser.RecordField;
 import io.floci.oci.services.nosql.model.StoredNosqlTable;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
 import io.floci.oci.services.nosql.query.NosqlQueryEvaluator;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Aggregate;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Expr;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.PathExpr;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectItem;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
@@ -104,9 +106,17 @@ final class DriverValues {
         return columns;
     }
 
-    /** The column a {@code col} or {@code t.col} path reads, as the evaluator resolves it. */
+    /**
+     * The column whose value a projection returns unchanged: a {@code col} or {@code t.col} path, as
+     * the evaluator resolves it, or MIN or MAX over one, which return a stored value as it is.
+     */
     private static Column plainColumn(StoredNosqlTable table, SelectQuery query, SelectItem item) {
-        if (!(item.expr() instanceof PathExpr path)) {
+        Expr expr = item.expr();
+        if (expr instanceof Aggregate aggregate
+                && ("MIN".equalsIgnoreCase(aggregate.function()) || "MAX".equalsIgnoreCase(aggregate.function()))) {
+            expr = aggregate.argument();
+        }
+        if (!(expr instanceof PathExpr path)) {
             return null;
         }
         List<String> steps = path.steps();
