@@ -5,6 +5,10 @@ import io.floci.oci.services.nosql.ddl.NosqlDdlParser.ColumnType;
 import io.floci.oci.services.nosql.ddl.NosqlDdlParser.RecordField;
 import io.floci.oci.services.nosql.model.StoredNosqlTable;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
+import io.floci.oci.services.nosql.query.NosqlQueryEvaluator;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.PathExpr;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectItem;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
 
 import java.math.BigDecimal;
@@ -57,7 +61,7 @@ final class DriverValues {
         return (Map<String, Object>) toStore(value);
     }
 
-    /** A row or query result for the wire: fields named like a column take that column's NSON type. */
+    /** A stored row for the wire: fields named like a column take that column's NSON type. */
     static Map<String, Object> toWire(StoredNosqlTable table, Map<String, Object> row) {
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : row.entrySet()) {
@@ -66,6 +70,53 @@ final class DriverValues {
                     : typed(columnType(column), entry.getValue(), false));
         }
         return out;
+    }
+
+    /**
+     * A query result for the wire. Only a field whose projection is a plain read of a table column
+     * takes that column's NSON type; any other expression, even one aliased to a column's name,
+     * keeps the type of its evaluated value.
+     */
+    static Map<String, Object> toWire(StoredNosqlTable table, SelectQuery query, Map<String, Object> result) {
+        Map<String, Column> columns = projectedColumns(table, query);
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : result.entrySet()) {
+            Column column = columns.get(entry.getKey());
+            out.put(entry.getKey(), column == null ? untyped(entry.getValue(), false)
+                    : typed(columnType(column), entry.getValue(), false));
+        }
+        return out;
+    }
+
+    /** Each output name mapped to the column it plainly reads, or to null for any other expression. */
+    static Map<String, Column> projectedColumns(StoredNosqlTable table, SelectQuery query) {
+        Map<String, Column> columns = new LinkedHashMap<>();
+        if (query.items() == null) {
+            for (Column column : table.getColumns()) {
+                columns.put(column.getName(), column);
+            }
+            return columns;
+        }
+        for (int i = 0; i < query.items().size(); i++) {
+            SelectItem item = query.items().get(i);
+            columns.put(NosqlQueryEvaluator.itemName(item, i), plainColumn(table, query, item));
+        }
+        return columns;
+    }
+
+    /** The column a {@code col} or {@code t.col} path reads, as the evaluator resolves it. */
+    private static Column plainColumn(StoredNosqlTable table, SelectQuery query, SelectItem item) {
+        if (!(item.expr() instanceof PathExpr path)) {
+            return null;
+        }
+        List<String> steps = path.steps();
+        if (steps.size() == 1) {
+            return table.column(steps.getFirst());
+        }
+        if (steps.size() == 2 && NosqlQueryEvaluator.namesTable(query, steps.getFirst())) {
+            return table.column(steps.get(1));
+        }
+        return null;
     }
 
     /** A single column value, such as a generated identity, for the wire. */

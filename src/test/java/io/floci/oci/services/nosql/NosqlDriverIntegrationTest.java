@@ -33,6 +33,7 @@ import oracle.nosql.driver.ops.QueryResult;
 import oracle.nosql.driver.ops.TableLimits;
 import oracle.nosql.driver.ops.TableRequest;
 import oracle.nosql.driver.ops.TableResult;
+import oracle.nosql.driver.values.FieldValue;
 import oracle.nosql.driver.values.IntegerValue;
 import oracle.nosql.driver.values.MapValue;
 import oracle.nosql.driver.values.TimestampValue;
@@ -297,6 +298,30 @@ class NosqlDriverIntegrationTest {
                 () -> handle.query(new QueryRequest().setStatement("SELEC nonsense")));
         assertThrows(TableNotFoundException.class,
                 () -> handle.query(new QueryRequest().setStatement("SELECT * FROM missing_" + System.nanoTime())));
+    }
+
+    @Test
+    void queryExpressionsKeepTheirOwnTypeWhateverTheirName() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_exprtype_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + " (id INTEGER, name STRING, PRIMARY KEY (id))");
+        put(handle, name, user(3, "three"));
+
+        MapValue plain = handle.query(new QueryRequest().setStatement(
+                "SELECT id, t.id AS tid FROM " + name + " t")).getResults().getFirst();
+        assertEquals(FieldValue.Type.INTEGER, plain.get("id").getType());
+        assertEquals(FieldValue.Type.INTEGER, plain.get("tid").getType());
+
+        MapValue divided = handle.query(new QueryRequest().setStatement(
+                "SELECT id / 2 AS id FROM " + name)).getResults().getFirst();
+        assertEquals(FieldValue.Type.DOUBLE, divided.get("id").getType());
+        assertEquals(1.5, divided.getDouble("id"));
+
+        MapValue large = handle.query(new QueryRequest().setStatement(
+                "SELECT id * 10000000000 AS id, name AS id2 FROM " + name)).getResults().getFirst();
+        assertEquals(FieldValue.Type.LONG, large.get("id").getType());
+        assertEquals(30_000_000_000L, large.getLong("id"));
+        assertEquals("three", large.getString("id2"));
     }
 
     @Test

@@ -114,6 +114,25 @@ class NsonTest {
     }
 
     @Test
+    void nestingIsBoundedForMapsAndArraysAlike() {
+        assertDoesNotThrow(() -> new Nson.Reader(NosqlDriverHandlerTest.nestedArrays(Nson.MAX_DEPTH), 0).readValue());
+        IllegalArgumentException tooDeep = assertThrows(IllegalArgumentException.class,
+                () -> new Nson.Reader(NosqlDriverHandlerTest.nestedArrays(Nson.MAX_DEPTH + 1), 0).readValue());
+        assertTrue(tooDeep.getMessage().contains("nest deeper than " + Nson.MAX_DEPTH));
+
+        Object value = null;
+        for (int i = 0; i < Nson.MAX_DEPTH; i++) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("k", i % 2 == 0 ? value : List.of(value == null ? "leaf" : value));
+            value = map;
+        }
+        byte[] mixed = Nson.encode(value);
+        assertThrows(IllegalArgumentException.class, () -> new Nson.Reader(mixed, 0).readValue());
+        assertThrows(IllegalArgumentException.class,
+                () -> new Nson.Reader(NosqlDriverHandlerTest.nestedArrays(100_000), 0).readValue());
+    }
+
+    @Test
     void ttlStringsFromTheDriver() {
         assertEquals(Duration.ofDays(5), NosqlDriverHandler.ttl("5 DAYS"));
         assertEquals(Duration.ofHours(3), NosqlDriverHandler.ttl("3 HOURS"));

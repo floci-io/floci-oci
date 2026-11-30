@@ -55,10 +55,17 @@ public final class Nson {
 
     // ── Decoding ─────────────────────────────────────────────────────────────────
 
+    /**
+     * How deeply maps and arrays may nest in a decoded value, counting the request map itself. The
+     * drivers set no bound, so this one only keeps a hostile body from exhausting the stack.
+     */
+    static final int MAX_DEPTH = 64;
+
     /** Reads NSON values from a byte array; malformed input is an {@link IllegalArgumentException}. */
     public static final class Reader {
 
         private final ByteBuffer buffer;
+        private int depth;
 
         public Reader(byte[] bytes, int offset) {
             this.buffer = ByteBuffer.wrap(bytes);
@@ -99,6 +106,7 @@ public final class Nson {
         }
 
         private Map<String, Object> readMap() {
+            enter();
             int length = readInt();
             int end = checkedEnd(length);
             int count = readInt();
@@ -113,10 +121,12 @@ public final class Nson {
             if (buffer.position() != end) {
                 throw new IllegalArgumentException("NSON map length " + length + " does not match its content");
             }
+            depth--;
             return map;
         }
 
         private List<Object> readArray() {
+            enter();
             int length = readInt();
             int end = checkedEnd(length);
             int count = readInt();
@@ -127,7 +137,14 @@ public final class Nson {
             if (buffer.position() != end) {
                 throw new IllegalArgumentException("NSON array length " + length + " does not match its content");
             }
+            depth--;
             return list;
+        }
+
+        private void enter() {
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("NSON maps and arrays nest deeper than " + MAX_DEPTH + " levels");
+            }
         }
 
         private int checkedEnd(int length) {

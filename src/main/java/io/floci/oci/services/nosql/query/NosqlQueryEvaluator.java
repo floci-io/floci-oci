@@ -121,7 +121,7 @@ public final class NosqlQueryEvaluator {
     }
 
     /** A named item keeps its alias; a path keeps its last field name; anything else is Column_N. */
-    static String itemName(SelectItem item, int index) {
+    public static String itemName(SelectItem item, int index) {
         if (item.alias() != null) {
             return item.alias();
         }
@@ -314,6 +314,11 @@ public final class NosqlQueryEvaluator {
     }
 
     private boolean matchesTable(String step) {
+        return namesTable(query, step);
+    }
+
+    /** Whether a leading path step is the query's table name or alias, which a path read skips. */
+    public static boolean namesTable(SelectQuery query, String step) {
         if (query.alias() != null && step.equalsIgnoreCase(query.alias())) {
             return true;
         }

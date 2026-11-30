@@ -20,6 +20,7 @@ import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Index;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.IndexKey;
 import io.floci.oci.services.nosql.query.NosqlQueryParser;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -86,13 +87,12 @@ public class NosqlDriverHandler {
             header = asMap(request.get(DriverProtocol.HEADER), DriverProtocol.HEADER);
             payload = request.get(DriverProtocol.PAYLOAD) == null ? Map.of()
                     : asMap(request.get(DriverProtocol.PAYLOAD), DriverProtocol.PAYLOAD);
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             return error(DriverProtocol.BAD_PROTOCOL_MESSAGE, "Malformed request: " + e.getMessage());
         }
         try {
             if (!compartments.isKnown(compartmentId)) {
-                throw new DriverException(DriverProtocol.RESOURCE_NOT_FOUND,
-                        "Authorization failed or requested resource not found: compartment " + compartmentId);
+                throw new DriverException(DriverProtocol.RESOURCE_NOT_FOUND, unknownCompartment(compartmentId));
             }
             int opCode = integer(header.get(DriverProtocol.OP_CODE), DriverProtocol.OP_CODE);
             String tableName = string(header.get(DriverProtocol.TABLE_NAME));
@@ -156,9 +156,12 @@ public class NosqlDriverHandler {
         }
         return switch (ddl) {
             case CreateTable create -> {
-                WorkRequestOutcome outcome = call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
-                        () -> service.createTable(create.tableName(), compartmentId, statement, limits, null,
-                                freeformTags, definedTags));
+                WorkRequestOutcome outcome;
+                try (CompartmentValidator.Use ignored = useCompartment(compartmentId)) {
+                    outcome = call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
+                            () -> service.createTable(create.tableName(), compartmentId, statement, limits, null,
+                                    freeformTags, definedTags));
+                }
                 yield tableResult(service.getTable(outcome.tableId(), compartmentId), DriverProtocol.STATE_ACTIVE,
                         outcome.workRequestId());
             }
@@ -419,7 +422,8 @@ public class NosqlDriverHandler {
         boolean prepared = bool(payload.get(DriverProtocol.IS_PREPARED));
         String statement = prepared ? decodePrepared(payload.get(DriverProtocol.PREPARED_QUERY))
                 : requireString(payload.get(DriverProtocol.STATEMENT), "statement");
-        String tableName = queryTable(statement);
+        SelectQuery select = parseQuery(statement);
+        String tableName = select.tableName();
         Map<String, Object> variables = new LinkedHashMap<>();
         if (payload.get(DriverProtocol.BIND_VARIABLES) instanceof List<?> bound) {
             for (Object item : bound) {
@@ -438,7 +442,7 @@ public class NosqlDriverHandler {
         int to = limit == 0 ? items.size() : Math.min(items.size(), from + limit);
         List<Object> results = new ArrayList<>();
         for (Map<String, Object> item : items.subList(from, to)) {
-            results.add(DriverValues.toWire(table, item));
+            results.add(DriverValues.toWire(table, select, item));
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put(DriverProtocol.ERROR_CODE, 0);
@@ -483,14 +487,37 @@ public class NosqlDriverHandler {
     }
 
     private static String queryTable(String statement) {
+        return parseQuery(statement).tableName();
+    }
+
+    private static SelectQuery parseQuery(String statement) {
         try {
-            return NosqlQueryParser.parse(statement).tableName();
+            return NosqlQueryParser.parse(statement);
         } catch (NosqlSyntaxException e) {
             throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "Invalid query statement: " + e.getMessage());
         }
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /**
+     * Holds the compartment against deletion while a table is created in it, as the REST
+     * CreateTable does with {@link CompartmentValidator#useInBody}.
+     */
+    private CompartmentValidator.Use useCompartment(String compartmentId) {
+        try {
+            return compartments.useInBody(compartmentId);
+        } catch (OciException e) {
+            if (!"RelatedResourceNotAuthorizedOrNotFound".equals(e.getCode())) {
+                throw e;
+            }
+            throw new DriverException(DriverProtocol.RESOURCE_NOT_FOUND, unknownCompartment(compartmentId), e);
+        }
+    }
+
+    private static String unknownCompartment(String compartmentId) {
+        return "Authorization failed or requested resource not found: compartment " + compartmentId;
+    }
 
     private StoredNosqlTable requireTable(String tableName, String compartmentId) {
         if (tableName == null || tableName.isBlank()) {
