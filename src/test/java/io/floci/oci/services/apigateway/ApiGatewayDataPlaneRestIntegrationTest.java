@@ -1,5 +1,6 @@
 package io.floci.oci.services.apigateway;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
@@ -31,6 +32,7 @@ class ApiGatewayDataPlaneRestIntegrationTest {
     }
 
     private static final AtomicReference<Seen> SEEN = new AtomicReference<>();
+    private static final AtomicReference<Headers> SEEN_HEADERS = new AtomicReference<>();
     private static HttpServer backend;
 
     private static String compartment;
@@ -49,6 +51,11 @@ class ApiGatewayDataPlaneRestIntegrationTest {
                     exchange.getRequestHeaders().getFirst("X-Tenant"),
                     exchange.getRequestHeaders().getFirst("Proxy-Authorization"),
                     new String(requestBody, StandardCharsets.UTF_8)));
+            SEEN_HEADERS.set(exchange.getRequestHeaders());
+            if (exchange.getRequestURI().getRawPath().startsWith("/conn")) {
+                exchange.getResponseHeaders().add("Connection", "X-Backend-Private");
+                exchange.getResponseHeaders().add("X-Backend-Private", "hidden");
+            }
             byte[] answer = "from backend".getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("X-Backend", "stub");
             exchange.getResponseHeaders().add("Content-Type", "text/plain");
@@ -99,6 +106,19 @@ class ApiGatewayDataPlaneRestIntegrationTest {
                                 "backend", Map.of("type", "DYNAMIC_ROUTING_BACKEND",
                                         "selectionSource", Map.of("type", "SINGLE", "selector", "x"),
                                         "routingBackends", List.of())))));
+        deploy("/v3", Map.of("routes", List.of(
+                Map.of("path", "/thing", "methods", List.of("GET"),
+                        "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200, "body", "get"),
+                        "requestPolicies", Map.of("cors", Map.of("allowedOrigins", List.of("https://get.example"),
+                                "allowedMethods", List.of("GET")))),
+                Map.of("path", "/thing", "methods", List.of("DELETE"),
+                        "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200, "body", "delete"),
+                        "requestPolicies", Map.of("cors", Map.of("allowedOrigins", List.of("https://delete.example"),
+                                "allowedMethods", List.of("DELETE")))),
+                Map.of("path", "/echo", "methods", List.of("DELETE"),
+                        "backend", Map.of("type", "HTTP_BACKEND", "url", backendUrl + "/echo")),
+                Map.of("path", "/conn", "methods", List.of("GET"),
+                        "backend", Map.of("type", "HTTP_BACKEND", "url", backendUrl + "/conn")))));
         deploy("/v2", Map.of("routes", List.of(Map.of("path", "/hello",
                 "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200, "body", "not ocir")))));
     }
@@ -200,6 +220,69 @@ class ApiGatewayDataPlaneRestIntegrationTest {
             .then()
                 .statusCode(204)
                 .header("Access-Control-Allow-Origin", nullValue());
+    }
+
+    @Test
+    void aCorsPreflightTakesThePolicyOfTheRouteServingTheRequestedMethod() {
+        given().header("Host", host)
+                .header("Origin", "https://delete.example")
+                .header("Access-Control-Request-Method", "DELETE")
+            .when().options("/v3/thing")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", "https://delete.example")
+                .header("Access-Control-Allow-Methods", "DELETE");
+        given().header("Host", host)
+                .header("Origin", "https://get.example")
+                .header("Access-Control-Request-Method", "DELETE")
+            .when().options("/v3/thing")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", nullValue());
+        given().header("Host", host)
+                .header("Origin", "https://get.example")
+                .header("Access-Control-Request-Method", "GET")
+            .when().options("/v3/thing")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", "https://get.example")
+                .header("Access-Control-Allow-Methods", "GET");
+    }
+
+    @Test
+    void aDeleteForwardsItsBodyAndWorksWithoutOne() {
+        given().header("Host", host)
+                .contentType("application/json")
+                .body("{\"reason\":\"gone\"}")
+            .when().delete("/v3/echo")
+            .then().statusCode(201).body(equalTo("from backend"));
+        assertEquals("DELETE", SEEN.get().method());
+        assertEquals("{\"reason\":\"gone\"}", SEEN.get().body());
+
+        given().header("Host", host)
+            .when().delete("/v3/echo")
+            .then().statusCode(201).body(equalTo("from backend"));
+        assertEquals("DELETE", SEEN.get().method());
+        assertEquals("", SEEN.get().body());
+    }
+
+    @Test
+    void headersTheConnectionHeaderNamesAreDroppedBothWays() {
+        given().header("Host", host)
+                .header("Connection", "keep-alive, X-Client-Private")
+                .header("X-Client-Private", "hidden")
+                .header("X-Other-Private", "hidden")
+                .header("X-Tenant", "acme")
+                .header("Connection", "x-other-private")
+            .when().get("/v3/conn")
+            .then()
+                .statusCode(201)
+                .header("X-Backend", "stub")
+                .header("X-Backend-Private", nullValue());
+        Headers seen = SEEN_HEADERS.get();
+        assertNull(seen.getFirst("X-Client-Private"), "named by Connection");
+        assertNull(seen.getFirst("X-Other-Private"), "named by a second Connection header");
+        assertEquals("acme", seen.getFirst("X-Tenant"));
     }
 
     @Test

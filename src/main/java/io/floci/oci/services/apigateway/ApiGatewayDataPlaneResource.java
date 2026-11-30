@@ -97,8 +97,10 @@ public class ApiGatewayDataPlaneResource {
 
     @DELETE
     @Path("{path: .*}")
-    public Response delete(@PathParam("label") String label, @Context UriInfo uri, @Context HttpHeaders headers) {
-        return handle(label, "DELETE", uri, headers, new byte[0]);
+    @Consumes(MediaType.WILDCARD)
+    public Response delete(@PathParam("label") String label, @Context UriInfo uri, @Context HttpHeaders headers,
+                           byte[] body) {
+        return handle(label, "DELETE", uri, headers, body);
     }
 
     @POST
@@ -125,7 +127,8 @@ public class ApiGatewayDataPlaneResource {
         return handle(label, "PATCH", uri, headers, body);
     }
 
-    private Response handle(String label, String method, UriInfo uri, HttpHeaders headers, byte[] body) {
+    private Response handle(String label, String method, UriInfo uri, HttpHeaders headers, byte[] requestBody) {
+        byte[] body = requestBody != null ? requestBody : new byte[0];
         Optional<StoredGateway> found = service.gatewayByLabel(label);
         if (found.isEmpty()) {
             return error(404, "Not Found");
@@ -147,10 +150,11 @@ public class ApiGatewayDataPlaneResource {
         DeploymentSpec spec = DeploymentSpec.parse(deployment.get().getSpecification());
         String origin = headers.getHeaderString(ORIGIN);
 
-        if ("OPTIONS".equals(method) && origin != null
-                && headers.getHeaderString("Access-Control-Request-Method") != null) {
-            Optional<DeploymentSpec.Match> any = spec.matchPath(routePath);
-            Map<String, Object> cors = spec.corsFor(any.map(DeploymentSpec.Match::route).orElse(null));
+        String requestedMethod = headers.getHeaderString("Access-Control-Request-Method");
+        if ("OPTIONS".equals(method) && origin != null && requestedMethod != null) {
+            Optional<DeploymentSpec.Match> target = spec.match(routePath,
+                    requestedMethod.trim().toUpperCase(Locale.ROOT));
+            Map<String, Object> cors = spec.corsFor(target.map(DeploymentSpec.Match::route).orElse(null));
             if (cors != null) {
                 return preflight(cors, origin, headers);
             }
@@ -235,11 +239,8 @@ public class ApiGatewayDataPlaneResource {
 
     private static Response.ResponseBuilder relay(int status, Map<String, List<String>> headers, byte[] body) {
         Response.ResponseBuilder response = Response.status(status);
-        headers.forEach((name, values) -> {
-            if (!ApiGatewayHttpBackend.HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
-                values.forEach(value -> response.header(name, value));
-            }
-        });
+        ApiGatewayHttpBackend.endToEnd(headers)
+                .forEach((name, values) -> values.forEach(value -> response.header(name, value)));
         if (body.length > 0) {
             response.entity(body);
         }
@@ -295,13 +296,7 @@ public class ApiGatewayDataPlaneResource {
     }
 
     private static Map<String, List<String>> forwardable(HttpHeaders headers) {
-        Map<String, List<String>> forwarded = new LinkedHashMap<>();
-        headers.getRequestHeaders().forEach((name, values) -> {
-            if (!ApiGatewayHttpBackend.HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
-                forwarded.put(name, values);
-            }
-        });
-        return forwarded;
+        return ApiGatewayHttpBackend.endToEnd(headers.getRequestHeaders());
     }
 
     private static Response preflight(Map<String, Object> cors, String origin, HttpHeaders headers) {

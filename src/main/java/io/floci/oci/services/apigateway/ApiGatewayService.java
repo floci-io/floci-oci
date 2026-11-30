@@ -245,13 +245,17 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         StoredGateway gateway = liveGateway(gatewayId);
         Etags.checkIfMatch(ifMatch, gateway.getEtag());
         ResourceLocks.checkUpdate(gateway.getLocks(), lockOverride, "API gateway " + gatewayId);
+        List<String> nsgIds = null;
         if (details.containsKey("networkSecurityGroupIds")) {
-            List<String> nsgIds = NetworkReferences.ids(details.get("networkSecurityGroupIds"),
-                    "networkSecurityGroupIds");
+            nsgIds = NetworkReferences.ids(details.get("networkSecurityGroupIds"), "networkSecurityGroupIds");
             networkReferences.requireNsgs(nsgIds);
-            gateway.setNetworkSecurityGroupIds(new ArrayList<>(nsgIds));
         }
         String displayName = ApiGatewayRequests.string(details, "displayName");
+        Map<String, String> freeformTags = ApiGatewayRequests.freeformTags(details);
+        Map<String, Map<String, Object>> definedTags = ApiGatewayRequests.definedTags(details);
+        if (nsgIds != null) {
+            gateway.setNetworkSecurityGroupIds(new ArrayList<>(nsgIds));
+        }
         if (displayName != null) {
             gateway.setDisplayName(displayName);
         }
@@ -260,11 +264,9 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
                 gateway.getSettings().put(key, details.get(key));
             }
         }
-        Map<String, String> freeformTags = ApiGatewayRequests.freeformTags(details);
         if (freeformTags != null) {
             gateway.setFreeformTags(freeformTags);
         }
-        Map<String, Map<String, Object>> definedTags = ApiGatewayRequests.definedTags(details);
         if (definedTags != null) {
             gateway.setDefinedTags(definedTags);
         }
@@ -384,23 +386,26 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         StoredDeployment deployment = liveDeployment(deploymentId);
         Etags.checkIfMatch(ifMatch, deployment.getEtag());
         ResourceLocks.checkUpdate(deployment.getLocks(), lockOverride, "API deployment " + deploymentId);
+        Map<String, Object> specification = null;
+        DeploymentSpec spec = null;
         if (details.get("specification") != null) {
-            Map<String, Object> specification = ApiGatewayRequests.object(details.get("specification"),
-                    "specification");
-            DeploymentSpec spec = DeploymentSpec.parse(specification);
+            specification = ApiGatewayRequests.object(details.get("specification"), "specification");
+            spec = DeploymentSpec.parse(specification);
+        }
+        String displayName = ApiGatewayRequests.string(details, "displayName");
+        Map<String, String> freeformTags = ApiGatewayRequests.freeformTags(details);
+        Map<String, Map<String, Object>> definedTags = ApiGatewayRequests.definedTags(details);
+        if (specification != null) {
             deployment.setSpecification(specification);
             warnedDeployments.remove(deploymentId);
             warnUnenforced(deployment, spec);
         }
-        String displayName = ApiGatewayRequests.string(details, "displayName");
         if (displayName != null) {
             deployment.setDisplayName(displayName);
         }
-        Map<String, String> freeformTags = ApiGatewayRequests.freeformTags(details);
         if (freeformTags != null) {
             deployment.setFreeformTags(freeformTags);
         }
-        Map<String, Map<String, Object>> definedTags = ApiGatewayRequests.definedTags(details);
         if (definedTags != null) {
             deployment.setDefinedTags(definedTags);
         }

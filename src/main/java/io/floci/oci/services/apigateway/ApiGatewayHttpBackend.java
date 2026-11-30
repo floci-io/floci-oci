@@ -18,6 +18,7 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -28,7 +29,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Calls an HTTP_BACKEND (oci-go-sdk/apigateway HttpBackend) for the data plane: the request's
  * method, headers and body go to the backend URL, and the backend's status, headers and body come
- * back. Hop-by-hop headers (RFC 7230 section 6.1) are dropped both ways. {@code isSslVerifyDisabled}
+ * back. Hop-by-hop headers (RFC 7230 section 6.1), the fixed list and every header the Connection
+ * header names, are dropped both ways. {@code isSslVerifyDisabled}
  * accepts any certificate. A backend that cannot be reached is 502 Bad Gateway and one that does not
  * answer in time is 504 Gateway Timeout (inferred).
  *
@@ -74,9 +76,8 @@ public class ApiGatewayHttpBackend {
             LOG.warnv("API Gateway HTTP backend URL {0} is not valid: {1}", url, e.getMessage());
             return error(502);
         }
-        for (Map.Entry<String, List<String>> header : headers.entrySet()) {
-            String name = header.getKey().toLowerCase(Locale.ROOT);
-            if (HOP_BY_HOP.contains(name) || RESTRICTED.contains(name)) {
+        for (Map.Entry<String, List<String>> header : endToEnd(headers).entrySet()) {
+            if (RESTRICTED.contains(header.getKey().toLowerCase(Locale.ROOT))) {
                 continue;
             }
             for (String value : header.getValue()) {
@@ -92,13 +93,7 @@ public class ApiGatewayHttpBackend {
         try {
             HttpResponse<byte[]> response = client(connect, insecure)
                     .send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-            Map<String, List<String>> answered = new LinkedHashMap<>();
-            response.headers().map().forEach((name, values) -> {
-                if (!HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT)) && !name.startsWith(":")) {
-                    answered.put(name, values);
-                }
-            });
-            return new Outcome(response.statusCode(), answered, response.body());
+            return new Outcome(response.statusCode(), endToEnd(response.headers().map()), response.body());
         } catch (HttpTimeoutException e) {
             LOG.warnv("API Gateway HTTP backend {0} timed out: {1}", url, e.getMessage());
             return error(504);
@@ -109,6 +104,34 @@ public class ApiGatewayHttpBackend {
             Thread.currentThread().interrupt();
             return error(502);
         }
+    }
+
+    /**
+     * The end-to-end headers of a message: without the fixed hop-by-hop headers, the headers the
+     * Connection header's comma-separated tokens name (RFC 7230 section 6.1, matched without regard
+     * to case, across every Connection header), and HTTP/2 pseudo-headers.
+     */
+    static Map<String, List<String>> endToEnd(Map<String, List<String>> headers) {
+        Set<String> dropped = new HashSet<>(HOP_BY_HOP);
+        headers.forEach((name, values) -> {
+            if ("connection".equalsIgnoreCase(name)) {
+                for (String value : values) {
+                    for (String token : value.split(",")) {
+                        String trimmed = token.trim().toLowerCase(Locale.ROOT);
+                        if (!trimmed.isEmpty()) {
+                            dropped.add(trimmed);
+                        }
+                    }
+                }
+            }
+        });
+        Map<String, List<String>> kept = new LinkedHashMap<>();
+        headers.forEach((name, values) -> {
+            if (!dropped.contains(name.toLowerCase(Locale.ROOT)) && !name.startsWith(":")) {
+                kept.put(name, values);
+            }
+        });
+        return kept;
     }
 
     private static Outcome error(int status) {

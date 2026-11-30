@@ -309,6 +309,43 @@ class ApiGatewayServiceTest {
     }
 
     @Test
+    void aRejectedUpdateChangesNothing() {
+        StoredGateway gateway = gateway();
+        String gatewayEtag = service.getGateway(gateway.getId()).getEtag();
+        String gatewayName = service.getGateway(gateway.getId()).getDisplayName();
+        Map<String, Object> gatewayUpdate = new HashMap<>();
+        gatewayUpdate.put("displayName", "renamed");
+        gatewayUpdate.put("networkSecurityGroupIds", List.of("ocid1.networksecuritygroup.oc1.iad.nsg1"));
+        gatewayUpdate.put("freeformTags", "not an object");
+        assertThrows(OciException.class, () -> service.updateGateway(gateway.getId(), gatewayUpdate, null, null));
+        StoredGateway unchangedGateway = service.getGateway(gateway.getId());
+        assertEquals(gatewayName, unchangedGateway.getDisplayName());
+        assertEquals(gatewayEtag, unchangedGateway.getEtag());
+        assertTrue(unchangedGateway.getNetworkSecurityGroupIds().isEmpty());
+
+        StoredDeployment deployment = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))).resource();
+        String deploymentEtag = service.getDeployment(deployment.getId()).getEtag();
+        Map<String, Object> deploymentUpdate = new HashMap<>();
+        deploymentUpdate.put("specification", stockSpec(201, "b"));
+        deploymentUpdate.put("displayName", 123);
+        assertThrows(OciException.class,
+                () -> service.updateDeployment(deployment.getId(), deploymentUpdate, null, null));
+        StoredDeployment unchangedDeployment = service.getDeployment(deployment.getId());
+        assertEquals(stockSpec(200, "a"), unchangedDeployment.getSpecification());
+        assertEquals(deploymentEtag, unchangedDeployment.getEtag());
+
+        service.addDeploymentLock(deployment.getId(), Map.of("type", "DELETE", "message", "keep"), null);
+        String lockedEtag = service.getDeployment(deployment.getId()).getEtag();
+        assertThrows(OciException.class, () -> service.addDeploymentLock(deployment.getId(),
+                Map.of("type", "DELETE", "message", 123), null));
+        StoredDeployment stillLocked = service.getDeployment(deployment.getId());
+        assertEquals(1, stillLocked.getLocks().size());
+        assertEquals("keep", stillLocked.getLocks().getFirst().get("message"));
+        assertEquals(lockedEtag, stillLocked.getEtag());
+    }
+
+    @Test
     void labelsAreStableBase32() {
         assertEquals(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"),
                 ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"));

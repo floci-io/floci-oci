@@ -54,6 +54,8 @@ APIs, SDKs, certificates, usage plans and subscribers are not implemented.
   `400 MissingParameter`.
 - **Locks.** A `FULL` lock refuses every change and the delete, a `DELETE` lock only the delete,
   with `409 ResourceLocked`, unless the request sets `isLockOverride=true`.
+- **Validation.** An update or lock request is checked in full before anything changes: a `400`
+  leaves the resource, its specification and its etag as they were.
 - **Conflicts.** A second deployment with the same `pathPrefix` on one gateway, and deleting a
   gateway that still has deployments, are `409 Conflict`.
 
@@ -80,7 +82,7 @@ method, as does `ANY`. No match is `404` and a path that matches only with anoth
 | Backend | What floci-oci does |
 |---|---|
 | `STOCK_RESPONSE_BACKEND` | Answers with the stored `status`, `headers` and `body` |
-| `HTTP_BACKEND` | Forwards the method, headers and body to `url`, after substituting `${request.path[...]}`, `${request.query[...]}` and `${request.headers[...]}`; the request's query string is passed on. Hop-by-hop headers are dropped both ways. `connectTimeoutInSeconds`, `sendTimeoutInSeconds`, `readTimeoutInSeconds` and `isSslVerifyDisabled` apply. An unreachable backend is `502`, a timeout `504` |
+| `HTTP_BACKEND` | Forwards the method, headers and body to `url`, after substituting `${request.path[...]}`, `${request.query[...]}` and `${request.headers[...]}`; the request's query string is passed on. Hop-by-hop headers, the fixed RFC 7230 list and any header a `Connection` header names, are dropped both ways. A `DELETE` forwards its body like `POST`, `PUT` and `PATCH`. `connectTimeoutInSeconds`, `sendTimeoutInSeconds`, `readTimeoutInSeconds` and `isSslVerifyDisabled` apply. An unreachable backend is `502`, a timeout `504` |
 | `ORACLE_FUNCTIONS_BACKEND` | Invokes the function with the request in Fn's HTTP trigger encoding (`Fn-Http-Method`, `Fn-Http-Request-Url`, `Fn-Http-H-*`); the function's `Fn-Http-Status` and `Fn-Http-H-*` set the status and headers of the answer. A missing function, a failed invocation or a disabled Functions service is `502`. In Functions mock mode the answer is the synthetic `{"message": "mock invocation of <name>"}` |
 | `DYNAMIC_ROUTING_BACKEND`, `OAUTH2_LOGIN_BACKEND`, `OAUTH2_LOGOUT_BACKEND` | Stored, but the route answers `501` |
 
@@ -91,8 +93,9 @@ substituted as they arrived. `request.auth`, `request.cert`, `request.host`, `re
 `request.usage_plan` and `request.body` are not filled and always substitute the empty string.
 
 **CORS** policies are enforced: a route's `requestPolicies.cors` replaces the deployment's. A
-preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) to an allowed origin
-answers `204` with `Access-Control-Allow-Origin`, `-Allow-Methods`, `-Allow-Headers`, `-Max-Age`
+preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) takes the policy of the
+route a request with the requested method would reach, or the deployment's when no route serves
+that method; to an allowed origin it answers `204` with `Access-Control-Allow-Origin`, `-Allow-Methods`, `-Allow-Headers`, `-Max-Age`
 and `-Allow-Credentials` from the policy; an origin the policy does not allow gets a `204` with no
 CORS headers. Other responses to an allowed origin carry `Access-Control-Allow-Origin`,
 `-Expose-Headers` and `-Allow-Credentials`. floci-oci's own `EXTRA_CORS_ALLOWED_ORIGINS` never

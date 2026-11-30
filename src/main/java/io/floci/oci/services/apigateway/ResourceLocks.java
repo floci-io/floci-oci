@@ -38,10 +38,10 @@ final class ResourceLocks {
     /** Adds the lock AddResourceLockDetails describes, replacing one of the same type. */
     static void add(List<Map<String, Object>> locks, Map<String, Object> details, Instant now) {
         String type = type(details);
+        String message = ApiGatewayRequests.string(details, "message");
         locks.removeIf(lock -> type.equals(lock.get("type")));
         Map<String, Object> lock = new LinkedHashMap<>();
         lock.put("type", type);
-        String message = ApiGatewayRequests.string(details, "message");
         if (message != null) {
             lock.put("message", message);
         }
