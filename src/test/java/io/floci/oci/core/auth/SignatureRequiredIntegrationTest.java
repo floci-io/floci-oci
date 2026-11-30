@@ -68,6 +68,16 @@ class SignatureRequiredIntegrationTest {
     }
 
     @Test
+    void anApiGatewayHostnameAnswersUnsigned() {
+        given().header("Host", "aaaaaaaaaaaaaaaaaaaaaaaaaa.apigateway.us-ashburn-1.oci.localhost.floci.io")
+            .when().get("/v1/hello")
+            .then()
+                .statusCode(404)
+                .body("code", equalTo(404))
+                .body("message", equalTo("Not Found"));
+    }
+
+    @Test
     void theControlPlaneAnswersUnsigned() {
         given()
             .when().get("/_floci-oci/health")

@@ -38,6 +38,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_ORGANIZATIONS_ENABLED` | `true` | Enable/disable Organizations (child tenancies, organizations, links) |
 | `FLOCI_OCI_SERVICES_GOVERNANCERULES_ENABLED` | `true` | Enable/disable Governance Rules (rules, inclusion criteria, tenancy attachments) |
 | `FLOCI_OCI_SERVICES_FUNCTIONS_ENABLED` | `true` | Enable/disable Functions |
+| `FLOCI_OCI_SERVICES_APIGATEWAY_ENABLED` | `true` | Enable/disable API Gateway (gateways, deployments and the data plane on gateway hostnames) |
 | `FLOCI_OCI_SERVICES_EVENTS_ENABLED` | `true` | Enable/disable Events (rules, event delivery to Functions, Streaming and Notifications) |
 | `FLOCI_OCI_SERVICES_LOGGING_ENABLED` | `true` | Enable/disable Logging (log groups, logs, ingestion, search) |
 | `FLOCI_OCI_SERVICES_NOSQL_ENABLED` | `true` | Enable/disable NoSQL Database (tables, indexes, rows, queries) |

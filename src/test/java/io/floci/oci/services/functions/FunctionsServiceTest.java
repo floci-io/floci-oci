@@ -1,6 +1,7 @@
 package io.floci.oci.services.functions;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.FunctionInvoker;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.functions.model.StoredApplication;
@@ -22,19 +23,20 @@ class FunctionsServiceTest {
 
     private FunctionsService service;
     private FnServerManager fnServer;
+    private EmulatorConfig.ServicesConfig.FunctionsServiceConfig functions;
 
     @BeforeEach
     void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.ServicesConfig.FunctionsServiceConfig functions =
-                mock(EmulatorConfig.ServicesConfig.FunctionsServiceConfig.class);
+        functions = mock(EmulatorConfig.ServicesConfig.FunctionsServiceConfig.class);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.functions()).thenReturn(functions);
         lenient().when(functions.mock()).thenReturn(true);
+        lenient().when(functions.enabled()).thenReturn(true);
         fnServer = mock(FnServerManager.class);
         service = new FunctionsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 config, fnServer);
@@ -196,6 +198,42 @@ class FunctionsServiceTest {
                 "{}".getBytes(StandardCharsets.UTF_8), "application/json");
         assertTrue(new String(result.body()).contains("mock invocation of mocked"));
         verifyNoInteractions(fnServer);
+    }
+
+    @Test
+    void mockHttpInvocationAnswers200WithTheSyntheticBody() {
+        StoredApplication app = app("mock-http-app");
+        StoredFunction fn = service.createFunction(app.getId(), "fronted", "img:1", 128L,
+                null, null, null, null);
+
+        FunctionInvoker.HttpResult result = service.invokeHttp(fn.getId(), "GET",
+                "http://gw.apigateway.us-ashburn-1.oci.localhost.floci.io:4599/v1/hello",
+                Map.of("X-Trace", List.of("1")), new byte[0]);
+
+        assertEquals(200, result.status());
+        assertEquals(List.of("application/json"), result.headers().get("Content-Type"));
+        assertTrue(new String(result.body(), StandardCharsets.UTF_8).contains("mock invocation of fronted"));
+        verifyNoInteractions(fnServer);
+    }
+
+    @Test
+    void httpInvocationIsRefusedWhileFunctionsIsDisabled() {
+        StoredApplication app = app("disabled-http-app");
+        StoredFunction fn = service.createFunction(app.getId(), "off", "img:1", 128L, null, null, null, null);
+        when(functions.enabled()).thenReturn(false);
+
+        OciException e = assertThrows(OciException.class,
+                () -> service.invokeHttp(fn.getId(), "GET", "http://gw/x", Map.of(), new byte[0]));
+
+        assertEquals(503, e.getHttpStatus());
+        assertEquals("ServiceUnavailable", e.getCode());
+    }
+
+    @Test
+    void httpInvocationOfAMissingFunctionIsNotFound() {
+        OciException e = assertThrows(OciException.class, () -> service.invokeHttp(
+                "ocid1.fnfunc.oc1.iad.missing", "GET", "http://gw/x", Map.of(), new byte[0]));
+        assertEquals(404, e.getHttpStatus());
     }
 
     @Test

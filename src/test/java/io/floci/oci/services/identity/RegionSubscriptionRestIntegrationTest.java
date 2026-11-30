@@ -61,6 +61,15 @@ class RegionSubscriptionRestIntegrationTest {
     }
 
     @Test
+    void apiGatewayTrafficIsNotCheckedAgainstTheCallersSubscriptions() {
+        // An API client sends no signature, so the caller would be the default tenancy; the gateway's
+        // owner is resolved by the data plane, which answers 404 for a label no gateway has.
+        given().header("Host", "aaaaaaaaaaaaaaaaaaaaaaaaaa.apigateway.sa-saopaulo-1.oci.localhost.floci.io")
+            .when().get("/anything")
+            .then().statusCode(404);
+    }
+
+    @Test
     void corsPreflightToAnUnsubscribedRegionIsNotRejected() {
         given().header("Host", "messaging.eu-zurich-1.oci.oraclecloud.com")
                 .header("Origin", "http://localhost:3000")

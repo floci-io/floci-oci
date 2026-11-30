@@ -122,6 +122,8 @@ floci-oci:
       alarm-evaluation-interval-seconds: 60
     networking:
       enabled: true
+    apigateway:
+      enabled: true
     kms:
       enabled: true
     vault:

@@ -252,6 +252,8 @@ public interface EmulatorConfig {
 
         ContainerInstancesServiceConfig containerinstances();
 
+        ApiGatewayServiceConfig apigateway();
+
         interface IdentityServiceConfig {
             @WithDefault("true")
             boolean enabled();
@@ -310,6 +312,11 @@ public interface EmulatorConfig {
         }
 
         interface NetworkingServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+        }
+
+        interface ApiGatewayServiceConfig {
             @WithDefault("true")
             boolean enabled();
         }
