@@ -15,6 +15,7 @@ import com.oracle.bmc.identity.IdentityClient;
 import com.oracle.bmc.keymanagement.KmsCryptoClient;
 import com.oracle.bmc.keymanagement.KmsManagementClient;
 import com.oracle.bmc.keymanagement.KmsVaultClient;
+import com.oracle.bmc.loadbalancer.LoadBalancerClient;
 import com.oracle.bmc.logging.LoggingManagementClient;
 import com.oracle.bmc.loggingingestion.LoggingClient;
 import com.oracle.bmc.loggingsearch.LogSearchClient;
@@ -226,6 +227,13 @@ public final class EmulatorFixture {
 
     public static KmsVaultClient kmsVault() {
         KmsVaultClient client = KmsVaultClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static LoadBalancerClient loadBalancer() {
+        LoadBalancerClient client = LoadBalancerClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;
