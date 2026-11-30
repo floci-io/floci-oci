@@ -27,6 +27,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Load Balancer management plane, API version {@code 20170115} (oci-go-sdk/loadbalancer
@@ -208,6 +210,16 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     }
 
     /** Throws 404 unless the load balancer exists and has not been deleted. */
+    /** A read and the load balancer's etag, taken together so neither can change in between. */
+    public record Versioned<T>(T body, String etag) {
+    }
+
+    /** Runs {@code read} and takes the load balancer's etag under the same lock. */
+    public synchronized <T> Versioned<T> withEtag(String loadBalancerId, Supplier<T> read) {
+        T body = read.get();
+        return new Versioned<>(body, getLoadBalancer(loadBalancerId).getEtag());
+    }
+
     public synchronized void requireLoadBalancer(String loadBalancerId) {
         active(loadBalancerId);
     }
@@ -850,8 +862,13 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         if (value == null) {
             return null;
         }
-        if (value instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue())) {
-            return number.intValue();
+        if (value instanceof Number number) {
+            try {
+                return new BigDecimal(number.toString()).intValueExact();
+            } catch (ArithmeticException | NumberFormatException e) {
+                throw OciException.invalidParameter("Invalid " + key + ": expected a whole number from "
+                        + Integer.MIN_VALUE + " to " + Integer.MAX_VALUE);
+            }
         }
         throw OciException.invalidParameter("Invalid " + key + ": expected a whole number");
     }

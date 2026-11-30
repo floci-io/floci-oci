@@ -77,8 +77,7 @@ public class LoadBalancerController {
     @GET
     @Path("/loadBalancers/{loadBalancerId}")
     public Response getLoadBalancer(@PathParam("loadBalancerId") String loadBalancerId) {
-        StoredLoadBalancer lb = service.getLoadBalancer(loadBalancerId);
-        return Response.ok(lb.toWire()).header("etag", lb.getEtag()).build();
+        return versioned(service.withEtag(loadBalancerId, () -> service.getLoadBalancer(loadBalancerId).toWire()));
     }
 
     @PUT
@@ -125,9 +124,8 @@ public class LoadBalancerController {
     @GET
     @Path("/loadBalancers/{loadBalancerId}/backendSets")
     public Response listBackendSets(@PathParam("loadBalancerId") String loadBalancerId) {
-        List<Map<String, Object>> sets = service.listBackendSets(loadBalancerId).stream()
-                .map(StoredBackendSet::toWire).toList();
-        return Response.ok(sets).header("etag", etag(loadBalancerId)).build();
+        return versioned(service.withEtag(loadBalancerId, () -> service.listBackendSets(loadBalancerId).stream()
+                .map(StoredBackendSet::toWire).toList()));
     }
 
     @POST
@@ -141,8 +139,8 @@ public class LoadBalancerController {
     @Path("/loadBalancers/{loadBalancerId}/backendSets/{backendSetName}")
     public Response getBackendSet(@PathParam("loadBalancerId") String loadBalancerId,
                                   @PathParam("backendSetName") String backendSetName) {
-        StoredBackendSet set = service.getBackendSet(loadBalancerId, backendSetName);
-        return Response.ok(set.toWire()).header("etag", etag(loadBalancerId)).build();
+        return versioned(service.withEtag(loadBalancerId,
+                () -> service.getBackendSet(loadBalancerId, backendSetName).toWire()));
     }
 
     @PUT
@@ -165,8 +163,8 @@ public class LoadBalancerController {
     @Path("/loadBalancers/{loadBalancerId}/backendSets/{backendSetName}/healthChecker")
     public Response getHealthChecker(@PathParam("loadBalancerId") String loadBalancerId,
                                      @PathParam("backendSetName") String backendSetName) {
-        return Response.ok(service.getHealthChecker(loadBalancerId, backendSetName))
-                .header("etag", etag(loadBalancerId)).build();
+        return versioned(service.withEtag(loadBalancerId,
+                () -> service.getHealthChecker(loadBalancerId, backendSetName)));
     }
 
     @PUT
@@ -183,9 +181,8 @@ public class LoadBalancerController {
     @Path("/loadBalancers/{loadBalancerId}/backendSets/{backendSetName}/backends")
     public Response listBackends(@PathParam("loadBalancerId") String loadBalancerId,
                                  @PathParam("backendSetName") String backendSetName) {
-        List<Map<String, Object>> backends = service.listBackends(loadBalancerId, backendSetName).stream()
-                .map(StoredBackend::toWire).toList();
-        return Response.ok(backends).header("etag", etag(loadBalancerId)).build();
+        return versioned(service.withEtag(loadBalancerId, () -> service.listBackends(loadBalancerId, backendSetName)
+                .stream().map(StoredBackend::toWire).toList()));
     }
 
     @POST
@@ -201,8 +198,8 @@ public class LoadBalancerController {
     public Response getBackend(@PathParam("loadBalancerId") String loadBalancerId,
                                @PathParam("backendSetName") String backendSetName,
                                @PathParam("backendName") String backendName) {
-        StoredBackend backend = service.getBackend(loadBalancerId, backendSetName, backendName);
-        return Response.ok(backend.toWire()).header("etag", etag(loadBalancerId)).build();
+        return versioned(service.withEtag(loadBalancerId,
+                () -> service.getBackend(loadBalancerId, backendSetName, backendName).toWire()));
     }
 
     @PUT
@@ -366,8 +363,8 @@ public class LoadBalancerController {
         return OciException.notImplemented("Load balancer " + kind + " are not emulated by floci-oci");
     }
 
-    private String etag(String loadBalancerId) {
-        return service.getLoadBalancer(loadBalancerId).getEtag();
+    private static Response versioned(LoadBalancerService.Versioned<?> read) {
+        return Response.ok(read.body()).header("etag", read.etag()).build();
     }
 
     private void requireCompartment(String compartmentId) {

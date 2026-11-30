@@ -199,6 +199,34 @@ class LoadBalancerServiceTest {
     }
 
     @Test
+    void aPortBeyondTheIntegerRangeIsRejectedNotWrapped() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("bs"), null);
+
+        // 4294967376 is 2^32 + 80: a plain intValue() would save it as port 80.
+        OciException e = assertThrows(OciException.class,
+                () -> service.createBackend(id, "bs", Map.of("ipAddress", "10.0.0.3", "port", 4294967376L), null));
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(List.of(), service.listBackends(id, "bs"));
+        assertEquals(Integer.MAX_VALUE, LoadBalancerService.integer(Map.of("n", (long) Integer.MAX_VALUE), "n"));
+        assertEquals(80, LoadBalancerService.integer(Map.of("n", 80.0), "n"));
+        assertThrows(OciException.class, () -> LoadBalancerService.integer(Map.of("n", Integer.MAX_VALUE + 1L), "n"));
+        assertThrows(OciException.class, () -> LoadBalancerService.integer(Map.of("n", 1.5), "n"));
+    }
+
+    @Test
+    void aReadAndItsEtagComeFromTheSameVersion() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("bs"), null);
+
+        LoadBalancerService.Versioned<Map<String, Object>> read = service.withEtag(id,
+                () -> service.getBackendSet(id, "bs").toWire());
+
+        assertEquals("bs", read.body().get("name"));
+        assertEquals(service.getLoadBalancer(id).getEtag(), read.etag());
+    }
+
+    @Test
     void duplicateBackendIsAConflict() {
         String id = createLoadBalancer();
         service.createBackendSet(id, backendSetDetails("bs"), null);
