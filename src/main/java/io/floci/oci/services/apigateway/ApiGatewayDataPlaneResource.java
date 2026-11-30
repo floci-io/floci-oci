@@ -62,6 +62,9 @@ public class ApiGatewayDataPlaneResource {
 
     private static final Pattern CONTEXT_VARIABLE = Pattern.compile("\\$\\{(request\\.[a-z_]+)\\[([^\\]]*)\\]\\}");
     private static final String ORIGIN = "Origin";
+    private static final List<String> BACKEND_CORS_HEADERS = List.of("Access-Control-Allow-Origin",
+            "Access-Control-Allow-Credentials", "Access-Control-Expose-Headers", "Access-Control-Allow-Methods",
+            "Access-Control-Allow-Headers", "Access-Control-Max-Age");
 
     private final ApiGatewayService service;
     private final ApiGatewayHttpBackend httpBackend;
@@ -165,6 +168,12 @@ public class ApiGatewayDataPlaneResource {
         }
         Response.ResponseBuilder response = dispatch(match.get(), method, uri, headers, body);
         Map<String, Object> cors = spec.corsFor(match.get().route());
+        if (cors != null) {
+            // The gateway's policy decides CORS: the backend's own headers would bypass or contradict it.
+            for (String name : BACKEND_CORS_HEADERS) {
+                response.header(name, null);
+            }
+        }
         if (cors != null && origin != null && allowsOrigin(cors, origin)) {
             response.header("Access-Control-Allow-Origin", allowOrigin(cors, origin));
             String exposed = joined(cors.get("exposedHeaders"));

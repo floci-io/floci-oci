@@ -1,6 +1,7 @@
 package io.floci.oci.services.identity;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.auth.SignatureAuthFilter;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.RequestContext;
 import jakarta.annotation.Priority;
@@ -23,8 +24,9 @@ import java.util.regex.Pattern;
  * home region is always subscribed; CreateRegionSubscription adds another.
  *
  * <p>Runs after {@code SignatureAuthFilter}, which has already set the tenancy and region.
- * Emulator endpoints, pre-authenticated requests, CreateRegionSubscription and CORS preflights are
- * exempt: a browser sends the preflight without {@code Authorization}, so it would be checked
+ * Emulator endpoints, pre-authenticated requests, API Gateway traffic (it runs as the gateway's
+ * owner, which only the data plane resolves, and that owner was subscribed to create the gateway),
+ * CreateRegionSubscription and CORS preflights are exempt: a browser sends the preflight without {@code Authorization}, so it would be checked
  * against the default tenancy rather than the caller, and the signed request is checked anyway. With
  * Identity disabled nothing could subscribe a region, so nothing is checked.
  */
@@ -70,6 +72,7 @@ public class RegionSubscriptionFilter implements ContainerRequestFilter {
         }
         return path.equals("health") || path.equals("_floci") || path.startsWith("_floci/")
                 || path.startsWith("_floci-oci") || path.startsWith("p/")
+                || path.startsWith(SignatureAuthFilter.API_GATEWAY_ROOT)
                 || (HttpMethod.POST.equals(ctx.getMethod()) && CREATE_SUBSCRIPTION.matcher(path).matches())
                 || (HttpMethod.OPTIONS.equals(ctx.getMethod()) && ctx.getHeaderString(CORS_REQUEST_METHOD) != null);
     }

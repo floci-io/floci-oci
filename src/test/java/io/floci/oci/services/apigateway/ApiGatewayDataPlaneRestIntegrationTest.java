@@ -52,6 +52,10 @@ class ApiGatewayDataPlaneRestIntegrationTest {
                     exchange.getRequestHeaders().getFirst("Proxy-Authorization"),
                     new String(requestBody, StandardCharsets.UTF_8)));
             SEEN_HEADERS.set(exchange.getRequestHeaders());
+            if (exchange.getRequestURI().getRawPath().startsWith("/cors")) {
+                exchange.getResponseHeaders().add("Access-Control-Allow-Origin", "*");
+                exchange.getResponseHeaders().add("Access-Control-Allow-Credentials", "true");
+            }
             if (exchange.getRequestURI().getRawPath().startsWith("/conn")) {
                 exchange.getResponseHeaders().add("Connection", "X-Backend-Private");
                 exchange.getResponseHeaders().add("X-Backend-Private", "hidden");
@@ -99,6 +103,8 @@ class ApiGatewayDataPlaneRestIntegrationTest {
                                 "backend", Map.of("type", "HTTP_BACKEND", "url", backendUrl
                                         + "/items/${request.path[id]}/${request.query[state]}"
                                         + "/${request.headers[X-Tenant]}")),
+                        Map.of("path", "/cors", "methods", List.of("GET"),
+                                "backend", Map.of("type", "HTTP_BACKEND", "url", backendUrl + "/cors")),
                         Map.of("path", "/down", "methods", List.of("GET"),
                                 "backend", Map.of("type", "HTTP_BACKEND", "url", "http://127.0.0.1:1/down",
                                         "connectTimeoutInSeconds", 2)),
@@ -283,6 +289,21 @@ class ApiGatewayDataPlaneRestIntegrationTest {
         assertNull(seen.getFirst("X-Client-Private"), "named by Connection");
         assertNull(seen.getFirst("X-Other-Private"), "named by a second Connection header");
         assertEquals("acme", seen.getFirst("X-Tenant"));
+    }
+
+    @Test
+    void theGatewayCorsPolicyReplacesTheBackendsCorsHeaders() {
+        given().header("Host", host).header("Origin", "https://other.example")
+            .when().get("/v1/cors")
+            .then().statusCode(201)
+                .header("Access-Control-Allow-Origin", nullValue())
+                .header("Access-Control-Allow-Credentials", nullValue());
+
+        Response allowed = given().header("Host", host).header("Origin", "https://app.example")
+            .when().get("/v1/cors")
+            .then().statusCode(201).extract().response();
+        assertEquals(List.of("https://app.example"), allowed.headers().getValues("Access-Control-Allow-Origin"));
+        assertNull(allowed.header("Access-Control-Allow-Credentials"));
     }
 
     @Test
