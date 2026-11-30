@@ -82,7 +82,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             "SENDDIAGNOSTICINTERRUPT", "DIAGNOSTICREBOOT", "REBOOTMIGRATE");
     private static final Set<String> FAULT_DOMAINS = Set.of("FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3");
     private static final Set<String> GONE = Set.of("TERMINATING", "TERMINATED");
-    private static final Set<String> NO_CONTAINER_ADDRESS = Set.of("STOPPING", "STOPPED", "TERMINATING", "TERMINATED");
+    // STOPPING keeps its address: a refused stop returns the instance to RUNNING with the container
+    // still up. The metadata service answers RUNNING instances only, so it is never served meanwhile.
+    private static final Set<String> NO_CONTAINER_ADDRESS = Set.of("STOPPED", "TERMINATING", "TERMINATED");
     static final List<String> ECHOED_BLOCKS = List.of("launchOptions", "agentConfig", "availabilityConfig",
             "instanceOptions", "platformConfig", "preemptibleInstanceConfig");
     private static final DateTimeFormatter NAME_STAMP =
@@ -827,8 +829,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     instance.setLifecycleDetails(null);
                     transition(instance, done);
                 } else {
+                    // A refused stop leaves the container running, so the instance is RUNNING again and
+                    // the next STOP retries; a failed start leaves it STOPPED.
                     instance.setLifecycleDetails(Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
-                    transition(instance, "STOPPED");
+                    transition(instance, "STOPPING".equals(pending) ? "RUNNING" : "STOPPED");
                 }
                 return;
             }

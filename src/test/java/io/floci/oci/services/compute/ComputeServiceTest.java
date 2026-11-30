@@ -298,6 +298,20 @@ class ComputeServiceTest {
     }
 
     @Test
+    void aRefusedStopKeepsTheInstanceRunningAndRetryable() {
+        String id = real.launch(details()).instance().getId();
+        doThrow(new IllegalStateException("Docker refused to stop")).doNothing().when(manager).stop(any());
+
+        assertEquals("RUNNING", afterAction(id, "STOP"));
+        assertTrue(real.get(id).getLifecycleDetails().contains("Docker refused to stop"));
+        assertEquals(Optional.of(id), real.instanceAt("172.18.0.9").map(StoredInstance::getId),
+                "the container still runs, so the metadata service still answers it");
+
+        assertEquals("STOPPED", afterAction(id, "STOP"));
+        verify(manager, times(2)).stop(any());
+    }
+
+    @Test
     void startRecreatesAContainerThatIsGone() {
         String id = real.launch(details()).instance().getId();
         afterAction(id, "STOP");
