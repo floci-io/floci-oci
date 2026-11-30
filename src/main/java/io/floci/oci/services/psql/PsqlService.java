@@ -888,7 +888,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
 
     private void standAloneIfNoReplicas(String tenancyId, String primaryId) {
         TenancyAwareStorageBackend.findInTenancy(systems, tenancyId, primaryId)
-                .filter(primary -> PRIMARY.equals(primary.getSystemRole()) && replicas(primary).isEmpty())
+                .filter(primary -> PRIMARY.equals(primary.getSystemRole()) && !hasAttachedReplicas(primary))
                 .ifPresent(primary -> {
                     primary.setSystemRole(STANDALONE);
                     touch(primary);
