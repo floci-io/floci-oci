@@ -45,6 +45,26 @@ class StreamingServiceTest {
         service = new StreamingService(streams, pools, config, workRequests);
     }
 
+    @Test
+    void listStreams_fractionWidthsDiffer_ordersByInstantNotText() {
+        streams.put("later", storedStream("later", "2026-01-01T00:00:00.001Z"));
+        streams.put("earlier", storedStream("earlier", "2026-01-01T00:00:00Z"));
+
+        List<String> ids = service.listStreams(COMPARTMENT, null, null).stream().map(StoredStream::getId).toList();
+
+        assertEquals(List.of("earlier", "later"), ids);
+    }
+
+    private static StoredStream storedStream(String id, String timeCreated) {
+        StoredStream stream = new StoredStream();
+        stream.setId(id);
+        stream.setName(id);
+        stream.setCompartmentId(COMPARTMENT);
+        stream.setLifecycleState("ACTIVE");
+        stream.setTimeCreated(timeCreated);
+        return stream;
+    }
+
     private static String b64(String value) {
         return Base64.getEncoder().encodeToString(value.getBytes());
     }

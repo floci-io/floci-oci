@@ -12,6 +12,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.net.Cidr4;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -188,7 +189,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             order = Comparator.comparing(r -> Objects.toString(r.getDisplayName(), ""),
                     String.CASE_INSENSITIVE_ORDER);
         } else {
-            order = Comparator.comparing(StoredNetworkResource::getTimeCreated);
+            order = Timestamps.byTime(StoredNetworkResource::getTimeCreated);
         }
         // TIMECREATED sorts descending and DISPLAYNAME ascending unless sortOrder says otherwise.
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
@@ -1152,7 +1153,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         return resources.scan(k -> true).stream()
                 .filter(r -> r.getKind() == NetworkKind.VNIC)
                 .filter(r -> stringList(r.getAttributes().get("nsgIds")).contains(nsgId))
-                .sorted(Comparator.comparing(StoredNetworkResource::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredNetworkResource::getTimeCreated))
                 .toList();
     }
 

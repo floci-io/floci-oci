@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.services.kms.model.StoredKey;
@@ -39,7 +40,6 @@ import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -140,7 +140,7 @@ public class KmsService implements CompartmentUsage {
         require(compartmentId, "compartmentId");
         return vaults.scan(k -> true).stream()
                 .filter(v -> compartmentId.equals(v.getCompartmentId()))
-                .sorted(Comparator.comparing(StoredVault::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredVault::getTimeCreated))
                 .toList();
     }
 
@@ -219,7 +219,7 @@ public class KmsService implements CompartmentUsage {
         return vaults.scan(k -> true).stream()
                 .filter(v -> compartmentId.equals(v.getCompartmentId()))
                 .filter(v -> "ACTIVE".equals(v.getLifecycleState()))
-                .max(Comparator.comparing(StoredVault::getTimeCreated))
+                .max(Timestamps.byTime(StoredVault::getTimeCreated))
                 .map(StoredVault::getId)
                 .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
                         "No active vault in compartment " + compartmentId
@@ -273,7 +273,7 @@ public class KmsService implements CompartmentUsage {
         return keys.scan(k -> true).stream()
                 .filter(key -> vaultId == null || key.getVaultId().equals(vaultId))
                 .filter(key -> compartmentId.equals(key.getCompartmentId()))
-                .sorted(Comparator.comparing(StoredKey::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredKey::getTimeCreated))
                 .toList();
     }
 
@@ -378,7 +378,7 @@ public class KmsService implements CompartmentUsage {
     public StoredVault wrappingKeyVault() {
         return vaults.scan(k -> true).stream()
                 .filter(v -> "ACTIVE".equals(v.getLifecycleState()))
-                .max(Comparator.comparing(StoredVault::getTimeCreated))
+                .max(Timestamps.byTime(StoredVault::getTimeCreated))
                 .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
                         "No active vault: create a vault before requesting its wrapping key."));
     }

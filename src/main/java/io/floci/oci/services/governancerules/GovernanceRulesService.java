@@ -11,6 +11,7 @@ import io.floci.oci.core.common.RegionRestriction;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -355,7 +356,7 @@ public class GovernanceRulesService implements RegionRestriction, OrganizationMe
         requireEnum(sortOrder, SORT_ORDERS, "sortOrder");
         Comparator<Map<String, Object>> order = "displayName".equals(sortBy)
                 ? Comparator.comparing(m -> (String) m.get("governanceRuleDisplayName"))
-                : Comparator.comparing(m -> (String) m.get("timeCreated"));
+                : Timestamps.byTime(m -> (String) m.get("timeCreated"));
         order = order.thenComparing(m -> (String) m.get("id"));
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();
@@ -504,8 +505,7 @@ public class GovernanceRulesService implements RegionRestriction, OrganizationMe
         wire.put("template", rule.getTemplate());
         wire.put("lifecycleState", "ACTIVE");
         wire.put("timeCreated", attachment.getTimeCreated());
-        wire.put("timeUpdated", rule.getTimeUpdated().compareTo(attachment.getTimeUpdated()) > 0
-                ? rule.getTimeUpdated() : attachment.getTimeUpdated());
+        wire.put("timeUpdated", Timestamps.latest(attachment.getTimeUpdated(), rule.getTimeUpdated()));
         return wire;
     }
 
@@ -619,7 +619,7 @@ public class GovernanceRulesService implements RegionRestriction, OrganizationMe
         requireEnum(sortOrder, SORT_ORDERS, "sortOrder");
         Comparator<T> order = "displayName".equals(sortBy)
                 ? Comparator.comparing(displayName)
-                : Comparator.comparing(timeCreated);
+                : Timestamps.byTime(timeCreated);
         order = order.thenComparing(id);
         return "DESC".equals(sortOrder) ? order.reversed() : order;
     }

@@ -20,6 +20,7 @@ import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
@@ -34,6 +35,7 @@ class KmsServiceTest {
     private static final String COMPARTMENT = "ocid1.compartment.oc1..kmstestcompartment";
 
     private KmsService service;
+    private InMemoryStorage<String, StoredVault> vaultStore;
 
     @BeforeEach
     void setUp() {
@@ -41,8 +43,24 @@ class KmsServiceTest {
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
-        service = new KmsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                config);
+        vaultStore = new InMemoryStorage<>();
+        service = new KmsService(vaultStore, new InMemoryStorage<>(), new InMemoryStorage<>(), config);
+    }
+
+    @Test
+    void listVaults_ordersByInstantNotText() {
+        vaultStore.put("later", storedVault("later", "2026-01-01T00:00:00.001Z"));
+        vaultStore.put("earlier", storedVault("earlier", "2026-01-01T00:00:00Z"));
+        assertEquals(List.of("earlier", "later"),
+                service.listVaults(COMPARTMENT).stream().map(StoredVault::getId).toList());
+    }
+
+    private static StoredVault storedVault(String id, String timeCreated) {
+        StoredVault vault = new StoredVault();
+        vault.setId(id);
+        vault.setCompartmentId(COMPARTMENT);
+        vault.setTimeCreated(timeCreated);
+        return vault;
     }
 
     private StoredVault vault() {

@@ -75,6 +75,19 @@ class EventsServiceTest {
     }
 
     @Test
+    void listRules_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        StoredRule later = service.createRule(ruleBody("{}", true));
+        StoredRule earlier = service.createRule(ruleBody("{}", true));
+        later.setTimeCreated("2026-01-01T00:00:00.001Z");
+        earlier.setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listRules(COMPARTMENT, null, null, null, null).stream()
+                .map(StoredRule::getId).toList();
+
+        assertEquals(List.of(earlier.getId(), later.getId()), ids);
+    }
+
+    @Test
     void disabledRuleIsInactive() {
         assertEquals("INACTIVE", service.createRule(ruleBody("{}", false)).getLifecycleState());
     }

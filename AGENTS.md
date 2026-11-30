@@ -206,6 +206,9 @@ predate them; a violation you find in the tree is a straggler, not a precedent.
   must not be introduced. A `Date` survives only at a third-party boundary that forces one, such
   as the BouncyCastle certificate builder in `CertificateGenerator`. Convert at that boundary with
   `Date.from(instant)` and keep `java.time` on floci-oci's side of it.
+- Stored times are `Instant.toString()` text, whose fraction width varies (`00Z`, `00.001Z`,
+  `00.123456Z`), so text order is not time order. Sort, compare or pick the latest of them
+  through `core/common/Timestamps` (`byTime`, `compare`, `latest`), never with `String` ordering.
 - Constructor injection in `src/main`. Field injection is fine in tests, and `Instance<T>` field
   injection is a legitimate CDI pattern.
 - `Optional` as a return type, and never as a field. It reaches a parameter only where a Quarkus

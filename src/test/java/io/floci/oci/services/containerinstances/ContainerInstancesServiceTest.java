@@ -94,6 +94,28 @@ class ContainerInstancesServiceTest {
         return details;
     }
 
+    @Test
+    void list_timeCreatedWithMixedFractionWidths_ordersByInstantNotText() {
+        instances.put("later", seededInstance("later", "2026-01-01T00:00:00.001Z"));
+        instances.put("earlier", seededInstance("earlier", "2026-01-01T00:00:00Z"));
+
+        assertEquals(List.of("later", "earlier"), mock.list(COMPARTMENT, null, null, null, null, null).stream()
+                .map(StoredContainerInstance::getId).toList());
+        assertEquals(List.of("earlier", "later"), mock.list(COMPARTMENT, null, null, null, null, "ASC").stream()
+                .map(StoredContainerInstance::getId).toList());
+    }
+
+    private static StoredContainerInstance seededInstance(String id, String timeCreated) {
+        StoredContainerInstance instance = new StoredContainerInstance();
+        instance.setId(id);
+        instance.setCompartmentId(COMPARTMENT);
+        instance.setDisplayName(id);
+        instance.setAvailabilityDomain(AD);
+        instance.setLifecycleState("ACTIVE");
+        instance.setTimeCreated(timeCreated);
+        return instance;
+    }
+
     private StoredWorkRequest workRequest(String id) {
         return workRequests.get(ContainerInstancesService.WR_SERVICE, id);
     }

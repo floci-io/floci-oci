@@ -51,6 +51,19 @@ class NotificationsServiceTest {
                 dispatcher, new ObjectMapper());
     }
 
+    @Test
+    void listTopics_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        StoredTopic later = topic("later");
+        StoredTopic earlier = topic("earlier");
+        later.setTimeCreated("2026-01-01T00:00:00.001Z");
+        earlier.setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listTopics(COMPARTMENT, null, null, null, null, null).stream()
+                .map(StoredTopic::getTopicId).toList();
+
+        assertEquals(List.of(later.getTopicId(), earlier.getTopicId()), ids);
+    }
+
     private StoredTopic topic(String name) {
         return service.createTopic(Map.of("name", name, "compartmentId", COMPARTMENT));
     }

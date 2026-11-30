@@ -2,6 +2,7 @@ package io.floci.oci.services.psql;
 
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -307,7 +308,7 @@ public class PsqlController {
                                      @QueryParam("sortOrder") String sortOrder) {
         compartments.requireInQuery(compartmentId);
         requireSortOrder(sortOrder);
-        Comparator<StoredWorkRequest> order = Comparator.comparing(StoredWorkRequest::getTimeAccepted)
+        Comparator<StoredWorkRequest> order = Timestamps.byTime(StoredWorkRequest::getTimeAccepted)
                 .thenComparing(StoredWorkRequest::getId);
         if (!"ASC".equals(sortOrder)) {
             order = order.reversed();

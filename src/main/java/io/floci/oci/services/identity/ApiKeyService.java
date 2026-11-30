@@ -5,6 +5,7 @@ import io.floci.oci.core.auth.PublicKeys;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -19,7 +20,6 @@ import org.bouncycastle.openssl.PEMParser;
 import java.io.IOException;
 import java.io.StringReader;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -84,7 +84,7 @@ public class ApiKeyService {
         identity.getUser(userId);
         String prefix = userId + "/";
         return keys.scan(k -> k.startsWith(prefix)).stream()
-                .sorted(Comparator.comparing(StoredApiKey::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredApiKey::getTimeCreated))
                 .toList();
     }
 

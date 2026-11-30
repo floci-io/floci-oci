@@ -1,6 +1,7 @@
 package io.floci.oci.services.mysql;
 
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -20,7 +21,6 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-import java.time.Instant;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -192,9 +192,9 @@ public class MysqlController {
             case "ID" -> keyed(StoredWorkRequest::getId, descending);
             case "OPERATION_TYPE" -> keyed(StoredWorkRequest::getOperationType, descending);
             case "STATUS" -> keyed(StoredWorkRequest::getStatus, descending);
-            case "TIME_STARTED" -> keyed(workRequest -> instant(workRequest.getTimeStarted()), descending);
-            case "TIME_FINISHED" -> keyed(workRequest -> instant(workRequest.getTimeFinished()), descending);
-            default -> keyed(workRequest -> instant(workRequest.getTimeAccepted()), descending);
+            case "TIME_STARTED" -> keyed(workRequest -> Timestamps.parse(workRequest.getTimeStarted()), descending);
+            case "TIME_FINISHED" -> keyed(workRequest -> Timestamps.parse(workRequest.getTimeFinished()), descending);
+            default -> keyed(workRequest -> Timestamps.parse(workRequest.getTimeAccepted()), descending);
         };
         return order.thenComparing(keyed(StoredWorkRequest::getId, descending));
     }
@@ -203,10 +203,6 @@ public class MysqlController {
             Function<StoredWorkRequest, T> key, boolean descending) {
         Comparator<T> direction = descending ? Comparator.reverseOrder() : Comparator.naturalOrder();
         return Comparator.comparing(key, Comparator.nullsLast(direction));
-    }
-
-    private static Instant instant(String time) {
-        return time != null ? Instant.parse(time) : null;
     }
 
     @GET

@@ -13,6 +13,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.services.events.model.StoredRule;
@@ -147,7 +148,7 @@ public class EventsService implements OciEvents, CompartmentUsage {
         Comparator<StoredRule> order = switch (sortBy == null ? "TIME_CREATED" : sortBy) {
             case "ID" -> Comparator.comparing(StoredRule::getId);
             case "DISPLAY_NAME" -> Comparator.comparing(StoredRule::getDisplayName, String.CASE_INSENSITIVE_ORDER);
-            default -> Comparator.comparing(StoredRule::getTimeCreated);
+            default -> Timestamps.byTime(StoredRule::getTimeCreated);
         };
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

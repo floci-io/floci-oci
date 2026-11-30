@@ -36,6 +36,19 @@ class VaultSecretsServiceTest {
                 "content", Base64.getEncoder().encodeToString(value.getBytes()));
     }
 
+    @Test
+    void listSecrets_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        StoredVaultSecret later = create("later", "a");
+        StoredVaultSecret earlier = create("earlier", "b");
+        later.setTimeCreated("2026-01-01T00:00:00.001Z");
+        earlier.setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listSecrets(COMPARTMENT, null, null).stream()
+                .map(StoredVaultSecret::getId).toList();
+
+        assertEquals(List.of(earlier.getId(), later.getId()), ids);
+    }
+
     private StoredVaultSecret create(String name, String value) {
         return service.createSecret(COMPARTMENT, VAULT, KEY, name, "d", content(value),
                 null, null, null);

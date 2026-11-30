@@ -40,6 +40,19 @@ class DnsServiceTest {
                 null, null);
     }
 
+    @Test
+    void listZones_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        StoredZone later = globalZone("later.example.com");
+        StoredZone earlier = globalZone("earlier.example.com");
+        later.setTimeCreated("2026-01-01T00:00:00.001Z");
+        earlier.setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listZones(COMPARTMENT, null, null, null, null, null, null, null, null, null, null)
+                .stream().map(StoredZone::getId).toList();
+
+        assertEquals(List.of(earlier.getId(), later.getId()), ids);
+    }
+
     private StoredZone globalZone(String name) {
         return service.createZone(Map.of("name", name, "compartmentId", COMPARTMENT), null, null, null);
     }

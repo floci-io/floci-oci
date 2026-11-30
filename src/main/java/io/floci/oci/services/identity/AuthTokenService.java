@@ -7,6 +7,7 @@ import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -20,7 +21,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -99,7 +99,7 @@ public class AuthTokenService implements AuthTokenResolver {
         identity.getUser(userId);
         return tokens.scan(k -> true).stream()
                 .filter(t -> userId.equals(t.getUserId()))
-                .sorted(Comparator.comparing(StoredAuthToken::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredAuthToken::getTimeCreated))
                 .toList();
     }
 

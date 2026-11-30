@@ -126,6 +126,27 @@ class MysqlServiceTest {
         real = service(containers);
     }
 
+    @Test
+    void listDbSystems_fractionWidthsDiffer_ordersByInstantNotText() {
+        systems.put("earlier", storedDbSystem("earlier", "2026-01-01T00:00:00Z"));
+        systems.put("later", storedDbSystem("later", "2026-01-01T00:00:00.001Z"));
+
+        List<String> ids = mock.listDbSystems(COMPARTMENT, null, null, null, null, null, null, List.of(), null, null)
+                .stream().map(StoredMysqlDbSystem::getId).toList();
+
+        assertEquals(List.of("later", "earlier"), ids);
+    }
+
+    private static StoredMysqlDbSystem storedDbSystem(String id, String timeCreated) {
+        StoredMysqlDbSystem system = new StoredMysqlDbSystem();
+        system.setId(id);
+        system.setCompartmentId(COMPARTMENT);
+        system.setDisplayName(id);
+        system.setLifecycleState("ACTIVE");
+        system.setTimeCreated(timeCreated);
+        return system;
+    }
+
     private MysqlService service(MysqlContainerManager manager) {
         return new MysqlService(systems, config, null, workRequests, manager, configurations,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, Runnable::run);

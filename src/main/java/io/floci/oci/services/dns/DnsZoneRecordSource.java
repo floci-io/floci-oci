@@ -1,6 +1,7 @@
 package io.floci.oci.services.dns;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.dns.DnsAnswer;
 import io.floci.oci.core.common.dns.DnsRecord;
 import io.floci.oci.core.common.dns.DnsRecordSource;
@@ -11,7 +12,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -55,7 +55,7 @@ public class DnsZoneRecordSource implements DnsRecordSource {
             return Optional.empty();
         }
         List<StoredZone> zones = service.allActiveZones().stream()
-                .sorted(Comparator.comparing(StoredZone::getTimeCreated)).toList();
+                .sorted(Timestamps.byTime(StoredZone::getTimeCreated)).toList();
         String qname = DnsService.trimDot(name);
         Optional<StoredZone> zone = covering(zones, qname);
         if (zone.isEmpty()) {

@@ -1,6 +1,7 @@
 package io.floci.oci.services.functions;
 
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -56,7 +57,7 @@ public class FunctionsWorkRequestController {
         FunctionsRequests.requireEnum(status, STATUSES, "status");
         FunctionsRequests.requireEnum(sortBy, Set.of("timeAccepted"), "sortBy");
         FunctionsRequests.requireEnum(sortOrder, SORT_ORDERS, "sortOrder");
-        Comparator<StoredWorkRequest> order = Comparator.comparing(StoredWorkRequest::getTimeAccepted)
+        Comparator<StoredWorkRequest> order = Timestamps.byTime(StoredWorkRequest::getTimeAccepted)
                 .thenComparing(StoredWorkRequest::getId);
         List<Map<String, Object>> items = workRequests.list(FunctionsService.WR_SERVICE, compartmentId).stream()
                 .filter(wr -> workRequestId == null || workRequestId.equals(wr.getId()))

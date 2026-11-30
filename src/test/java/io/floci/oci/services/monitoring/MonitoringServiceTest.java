@@ -618,6 +618,28 @@ class MonitoringServiceTest {
     }
 
     @Test
+    void listAlarmSuppressions_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
+        StoredAlarmSuppression later = suppression(alarm, "2026-01-01T00:00:00.001Z");
+        StoredAlarmSuppression earlier = suppression(alarm, "2026-01-01T00:00:00Z");
+        later.setTimeCreated("2026-01-01T00:00:00.001Z");
+        earlier.setTimeCreated("2026-01-01T00:00:00Z");
+        List<String> expected = List.of(earlier.getId(), later.getId());
+
+        assertEquals(expected, service.listAlarmSuppressions(alarm.getId(), null, null, null, null, null, null,
+                null, null, null).stream().map(StoredAlarmSuppression::getId).toList());
+        assertEquals(expected, service.listAlarmSuppressions(alarm.getId(), null, null, null, null, null, null,
+                null, "timeSuppressFrom", null).stream().map(StoredAlarmSuppression::getId).toList());
+    }
+
+    private StoredAlarmSuppression suppression(StoredAlarm alarm, String from) {
+        return service.createAlarmSuppression(Map.of(
+                "alarmSuppressionTarget", Map.of("targetType", "ALARM", "alarmId", alarm.getId()),
+                "level", "ALARM", "displayName", "window",
+                "timeSuppressFrom", from, "timeSuppressUntil", "2026-01-02T00:00:00Z"));
+    }
+
+    @Test
     void dimensionSuppressionsNeedDimensions() {
         StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
         assertThrows(OciException.class, () -> service.createAlarmSuppression(Map.of(

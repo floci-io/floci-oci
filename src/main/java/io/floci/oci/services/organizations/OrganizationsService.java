@@ -10,6 +10,7 @@ import io.floci.oci.core.common.OrganizationMembershipListener;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -268,7 +269,7 @@ public class OrganizationsService {
         StoredOrganization organization = getOrganization(organizationId);
         return TenancyAwareStorageBackend.scanTenancy(organizationTenancies, ownerPartition()).stream()
                 .filter(t -> organization.getId().equals(t.getOrganizationId()))
-                .sorted(Comparator.comparing(StoredOrganizationTenancy::getTimeJoined))
+                .sorted(Timestamps.byTime(StoredOrganizationTenancy::getTimeJoined))
                 .toList();
     }
 
@@ -450,7 +451,7 @@ public class OrganizationsService {
         if (lifecycleState != null && !LINK_LIFECYCLE_STATES.contains(lifecycleState)) {
             throw OciException.invalidParameter("Invalid lifecycleState: " + lifecycleState);
         }
-        Comparator<StoredLink> order = Comparator.comparing(StoredLink::getTimeCreated)
+        Comparator<StoredLink> order = Timestamps.byTime(StoredLink::getTimeCreated)
                 .thenComparing(StoredLink::getId);
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

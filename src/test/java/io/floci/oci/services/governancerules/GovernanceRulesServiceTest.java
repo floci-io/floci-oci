@@ -39,6 +39,7 @@ class GovernanceRulesServiceTest {
     private boolean enabled = true;
     private WorkRequestService workRequests;
     private GovernanceRulesService service;
+    private TenancyAwareStorageBackend<StoredGovernanceRule> rules;
 
     @BeforeEach
     void setUp() {
@@ -54,9 +55,29 @@ class GovernanceRulesServiceTest {
                 .thenAnswer(invocation -> Optional.ofNullable(parents.get(invocation.<String>getArgument(0))));
 
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
-        service = new GovernanceRulesService(partitioned(new InMemoryStorage<>()),
+        rules = partitioned(new InMemoryStorage<>());
+        service = new GovernanceRulesService(rules,
                 partitioned(new InMemoryStorage<>()), partitioned(new InMemoryStorage<>()),
                 organizations, workRequests, context, () -> enabled);
+    }
+
+    @Test
+    void listGovernanceRules_fractionWidthsDiffer_ordersByInstantNotText() {
+        rules.put("later", storedRule("later", "2026-01-01T00:00:00.001Z"));
+        rules.put("earlier", storedRule("earlier", "2026-01-01T00:00:00Z"));
+
+        List<String> ids = service.listGovernanceRules(PARENT, null, null, null, null, null, null).stream()
+                .map(StoredGovernanceRule::getId).toList();
+
+        assertEquals(List.of("earlier", "later"), ids);
+    }
+
+    private static StoredGovernanceRule storedRule(String id, String timeCreated) {
+        StoredGovernanceRule rule = new StoredGovernanceRule();
+        rule.setId(id);
+        rule.setDisplayName(id);
+        rule.setTimeCreated(timeCreated);
+        return rule;
     }
 
     private <V> TenancyAwareStorageBackend<V> partitioned(StorageBackend<String, V> raw) {

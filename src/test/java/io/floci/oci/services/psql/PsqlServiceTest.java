@@ -108,6 +108,27 @@ class PsqlServiceTest {
         real = service(containers);
     }
 
+    @Test
+    void listDbSystems_fractionWidthsDiffer_ordersByInstantNotText() {
+        systems.put("earlier", storedDbSystem("earlier", "2026-01-01T00:00:00Z"));
+        systems.put("later", storedDbSystem("later", "2026-01-01T00:00:00.001Z"));
+
+        List<String> ids = mock.listDbSystems(COMPARTMENT, null, null, null, null, null, null).stream()
+                .map(StoredDbSystem::getId).toList();
+
+        assertEquals(List.of("later", "earlier"), ids);
+    }
+
+    private static StoredDbSystem storedDbSystem(String id, String timeCreated) {
+        StoredDbSystem system = new StoredDbSystem();
+        system.setId(id);
+        system.setCompartmentId(COMPARTMENT);
+        system.setDisplayName(id);
+        system.setLifecycleState("ACTIVE");
+        system.setTimeCreated(timeCreated);
+        return system;
+    }
+
     private PsqlService service(PsqlContainerManager manager) {
         return new PsqlService(systems, config, null, workRequests, manager, OciContext.fromConfig(config),
                 certificates, vaultSecrets, configurations, backups, clock, Runnable::run);

@@ -47,6 +47,19 @@ class LoggingServiceTest {
         return wr.getResources().get(0).getIdentifier();
     }
 
+    @Test
+    void listLogGroups_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        String later = group("later");
+        String earlier = group("earlier");
+        service.getLogGroup(later).setTimeCreated("2026-01-01T00:00:00.001Z");
+        service.getLogGroup(earlier).setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listLogGroups(COMPARTMENT, null, null, null, null).stream()
+                .map(StoredLoggingResource::getId).toList();
+
+        assertEquals(List.of(earlier, later), ids);
+    }
+
     private String group(String name) {
         return created(service.createLogGroup(Map.of("compartmentId", COMPARTMENT, "displayName", name)));
     }

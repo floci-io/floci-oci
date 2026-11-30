@@ -7,6 +7,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.OrganizationMembershipListener;
 import io.floci.oci.core.common.Regions;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -156,7 +157,7 @@ public class SubscriptionsService implements OrganizationMembershipListener {
         boolean byName = "displayName".equals(sortBy);
         Comparator<Map<String, Object>> byId = Comparator.comparing(s -> (String) s.get("id"));
         Comparator<Map<String, Object>> order = byName ? byId
-                : Comparator.<Map<String, Object>, Instant>comparing(s -> Instant.parse((String) s.get("timeCreated")))
+                : Timestamps.<Map<String, Object>>byTime(s -> (String) s.get("timeCreated"))
                         .thenComparing(byId);
         boolean descending = sortOrder != null ? "DESC".equals(sortOrder) : !byName;
         return descending ? order.reversed() : order;
@@ -236,7 +237,7 @@ public class SubscriptionsService implements OrganizationMembershipListener {
         requireNonBlank(subscriptionId, "subscriptionId");
         requireEnum(lifecycleState, MAPPING_STATES, "lifecycleState");
         requireSort(sortBy, sortOrder);
-        Comparator<StoredSubscriptionMapping> order = Comparator.comparing(StoredSubscriptionMapping::getTimeCreated)
+        Comparator<StoredSubscriptionMapping> order = Timestamps.byTime(StoredSubscriptionMapping::getTimeCreated)
                 .thenComparing(StoredSubscriptionMapping::getId);
         if (!"ASC".equals(sortOrder)) {
             order = order.reversed();

@@ -2,6 +2,7 @@ package io.floci.oci.services.governancerules;
 
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.governancerules.model.StoredGovernanceRule;
@@ -243,7 +244,7 @@ public class GovernanceRulesController {
                                      @QueryParam("page") String page) {
         GovernanceRulesService.requireEnum(status, WORK_REQUEST_STATUSES, "status");
         requireWorkRequestSort(sortBy, sortOrder);
-        Comparator<StoredWorkRequest> order = Comparator.comparing(StoredWorkRequest::getTimeAccepted)
+        Comparator<StoredWorkRequest> order = Timestamps.byTime(StoredWorkRequest::getTimeAccepted)
                 .thenComparing(StoredWorkRequest::getId);
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

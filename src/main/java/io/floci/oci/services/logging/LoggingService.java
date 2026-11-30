@@ -11,6 +11,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -556,7 +557,7 @@ public class LoggingService implements CompartmentUsage {
                                                       String sortOrder) {
         Comparator<StoredLoggingResource> order = "displayName".equals(sortBy)
                 ? Comparator.comparing(r -> String.valueOf(r.getSpec().getOrDefault("displayName", r.getSpec().get("name"))))
-                : Comparator.comparing(StoredLoggingResource::getTimeCreated);
+                : Timestamps.byTime(StoredLoggingResource::getTimeCreated);
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();
         }

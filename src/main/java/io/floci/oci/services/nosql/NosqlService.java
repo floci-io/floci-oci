@@ -12,6 +12,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -242,7 +243,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                                              String sortBy, String sortOrder) {
         Comparator<StoredNosqlTable> order = "name".equals(sortBy)
                 ? Comparator.comparing(t -> t.getName().toLowerCase(Locale.ROOT))
-                : Comparator.comparing(StoredNosqlTable::getTimeCreated);
+                : Timestamps.byTime(StoredNosqlTable::getTimeCreated);
         boolean descending = sortOrder == null ? !"name".equals(sortBy) : "DESC".equalsIgnoreCase(sortOrder);
         if (descending) {
             order = order.reversed();
@@ -453,7 +454,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     public List<Index> listIndexes(StoredNosqlTable table, String name, String lifecycleState, String sortBy,
                                    String sortOrder) {
         Comparator<Index> order = "timeCreated".equals(sortBy)
-                ? Comparator.comparing(Index::getTimeCreated)
+                ? Timestamps.byTime(Index::getTimeCreated)
                 : Comparator.comparing(i -> i.getName().toLowerCase(Locale.ROOT));
         if ("DESC".equalsIgnoreCase(sortOrder)) {
             order = order.reversed();

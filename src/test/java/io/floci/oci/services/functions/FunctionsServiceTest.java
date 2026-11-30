@@ -24,6 +24,7 @@ class FunctionsServiceTest {
     private FunctionsService service;
     private FnServerManager fnServer;
     private EmulatorConfig.ServicesConfig.FunctionsServiceConfig functions;
+    private InMemoryStorage<String, StoredApplication> applications;
 
     @BeforeEach
     void setUp() {
@@ -38,8 +39,30 @@ class FunctionsServiceTest {
         lenient().when(functions.mock()).thenReturn(true);
         lenient().when(functions.enabled()).thenReturn(true);
         fnServer = mock(FnServerManager.class);
-        service = new FunctionsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+        applications = new InMemoryStorage<>();
+        service = new FunctionsService(applications, new InMemoryStorage<>(),
                 config, fnServer);
+    }
+
+    @Test
+    void listApplications_fractionWidthsDiffer_ordersByInstantNotText() {
+        applications.put("later", storedApplication("later", "2026-01-01T00:00:00.001Z"));
+        applications.put("earlier", storedApplication("earlier", "2026-01-01T00:00:00Z"));
+
+        List<String> ids = service.listApplications(COMPARTMENT, null, null).stream()
+                .map(StoredApplication::getId).toList();
+
+        assertEquals(List.of("earlier", "later"), ids);
+    }
+
+    private static StoredApplication storedApplication(String id, String timeCreated) {
+        StoredApplication application = new StoredApplication();
+        application.setId(id);
+        application.setCompartmentId(COMPARTMENT);
+        application.setDisplayName(id);
+        application.setLifecycleState("ACTIVE");
+        application.setTimeCreated(timeCreated);
+        return application;
     }
 
     private StoredApplication app(String name) {

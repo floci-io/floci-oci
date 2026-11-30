@@ -38,6 +38,7 @@ class InvitationsServiceTest {
     private WorkRequestService workRequests;
     private OrganizationsService organizations;
     private InvitationsService service;
+    private TenancyAwareStorageBackend<StoredSenderInvitation> senderStore;
 
     @BeforeEach
     void setUp() {
@@ -55,12 +56,36 @@ class InvitationsServiceTest {
         organizations = new OrganizationsService(partitioned(new InMemoryStorage<>()),
                 partitioned(new InMemoryStorage<>()), partitioned(new InMemoryStorage<>()),
                 tenancies, identity, workRequests, context);
-        service = new InvitationsService(partitioned(new InMemoryStorage<>()), partitioned(new InMemoryStorage<>()),
+        senderStore = partitioned(new InMemoryStorage<>());
+        service = new InvitationsService(senderStore, partitioned(new InMemoryStorage<>()),
                 organizations, tenancies, workRequests, context);
     }
 
     private <V> TenancyAwareStorageBackend<V> partitioned(StorageBackend<String, V> raw) {
         return new TenancyAwareStorageBackend<>(raw, caller::get);
+    }
+
+    @Test
+    void listSenderInvitations_ordersByInstantNotText() {
+        senderStore.put("later", senderInvitation("later", "2026-01-01T00:00:00.001Z"));
+        senderStore.put("earlier", senderInvitation("earlier", "2026-01-01T00:00:00Z"));
+        assertEquals(List.of("later", "earlier"),
+                service.listSenderInvitations(SENDER, null, null, null, null, null, null).stream()
+                        .map(StoredSenderInvitation::getId).toList());
+        assertEquals(List.of("earlier", "later"),
+                service.listSenderInvitations(SENDER, null, null, null, null, null, "ASC").stream()
+                        .map(StoredSenderInvitation::getId).toList());
+    }
+
+    private static StoredSenderInvitation senderInvitation(String id, String timeCreated) {
+        StoredSenderInvitation invitation = new StoredSenderInvitation();
+        invitation.setId(id);
+        invitation.setCompartmentId(SENDER);
+        invitation.setRecipientTenancyId(RECIPIENT);
+        invitation.setLifecycleState("ACTIVE");
+        invitation.setStatus("PENDING");
+        invitation.setTimeCreated(timeCreated);
+        return invitation;
     }
 
     private StoredSenderInvitation invite(List<String> features) {

@@ -5,6 +5,7 @@ import io.floci.oci.core.auth.AccessKeyResolver;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -15,7 +16,6 @@ import jakarta.inject.Inject;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +72,7 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
         identity.getUser(userId);
         return keys.scan(k -> true).stream()
                 .filter(k -> userId.equals(k.getUserId()))
-                .sorted(Comparator.comparing(StoredCustomerSecretKey::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredCustomerSecretKey::getTimeCreated))
                 .toList();
     }
 
