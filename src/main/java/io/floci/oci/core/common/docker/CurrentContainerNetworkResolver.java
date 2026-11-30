@@ -45,6 +45,11 @@ public class CurrentContainerNetworkResolver {
         return resolve().map(CurrentContainerNetwork::ipAddress);
     }
 
+    /** The full Docker id of floci-oci's own container; empty when it does not run in one. */
+    public Optional<String> resolveContainerId() {
+        return resolve().map(CurrentContainerNetwork::containerId).filter(id -> !id.isBlank());
+    }
+
     Optional<CurrentContainerNetwork> resolve() {
         Optional<CurrentContainerNetwork> cached = cachedNetwork;
         if (cached != null) {
@@ -72,7 +77,7 @@ public class CurrentContainerNetworkResolver {
                 return Optional.empty();
             }
 
-            Optional<CurrentContainerNetwork> selected = selectNetwork(networks);
+            Optional<CurrentContainerNetwork> selected = selectNetwork(inspect.getId(), networks);
             selected.ifPresent(network -> LOG.infov(
                     "Detected current Docker network for spawned containers: {0} ({1})",
                     network.name(), network.ipAddress()));
@@ -83,7 +88,7 @@ public class CurrentContainerNetworkResolver {
         }
     }
 
-    private Optional<CurrentContainerNetwork> selectNetwork(Map<String, ContainerNetwork> networks) {
+    private Optional<CurrentContainerNetwork> selectNetwork(String id, Map<String, ContainerNetwork> networks) {
         return networks.entrySet().stream()
                 .filter(entry -> isUsable(entry.getValue()))
                 .filter(entry -> isUserDefinedNetwork(entry.getKey()))
@@ -91,7 +96,8 @@ public class CurrentContainerNetworkResolver {
                 .or(() -> networks.entrySet().stream()
                         .filter(entry -> isUsable(entry.getValue()))
                         .findFirst())
-                .map(entry -> new CurrentContainerNetwork(entry.getKey(), entry.getValue().getIpAddress()));
+                .map(entry -> new CurrentContainerNetwork(entry.getKey(), entry.getValue().getIpAddress(),
+                        id != null ? id : ""));
     }
 
     private boolean isUsable(ContainerNetwork network) {
@@ -111,6 +117,6 @@ public class CurrentContainerNetworkResolver {
         }
     }
 
-    record CurrentContainerNetwork(String name, String ipAddress) {
+    record CurrentContainerNetwork(String name, String ipAddress, String containerId) {
     }
 }

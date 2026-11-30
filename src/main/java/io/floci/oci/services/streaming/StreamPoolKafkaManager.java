@@ -1,6 +1,8 @@
 package io.floci.oci.services.streaming;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.config.EmulatorConfig.DockerEndpointMode;
+import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -10,19 +12,25 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.streaming.model.StoredStream.StoredEntry;
 import io.floci.oci.services.streaming.model.StoredStreamPool;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Runs one Redpanda broker per stream pool. It owns only the mechanics: it never reads the
@@ -34,6 +42,12 @@ import java.util.Optional;
  * {@code internal} (29092) advertises loopback, for the HTTP proxy and {@code rpk} inside the
  * container: a client is always handed the address of the listener it connected through, and
  * the external address does not resolve from inside the container.
+ *
+ * <p>With {@code floci-oci.auth.signature-verification=strict} the pool's port belongs to a
+ * {@link KafkaSaslFront} in floci-oci instead, which asks every client for SASL/PLAIN credentials
+ * and then splices it to {@code external}, now advertising the front's address. {@code external}
+ * then stays private to floci-oci: unpublished when floci-oci runs in a container and reaches the
+ * broker on the Docker network, published on the Docker host's loopback when it runs on that host.
  */
 @ApplicationScoped
 public class StreamPoolKafkaManager {
@@ -44,6 +58,7 @@ public class StreamPoolKafkaManager {
     static final int INTERNAL_KAFKA_PORT = 29092;
     static final int PROXY_PORT = 8082;
     private static final int SHORT_ID_LENGTH = 16;
+    private static final String LOCALHOST = "localhost";
     private static final String DATA_PATH = "/var/lib/redpanda/data";
     private static final String RPK_BROKERS = "brokers=127.0.0.1:" + INTERNAL_KAFKA_PORT;
     private static final Duration EXEC_TIMEOUT = Duration.ofSeconds(20);
@@ -55,20 +70,35 @@ public class StreamPoolKafkaManager {
     private final CurrentContainerNetworkResolver networkResolver;
     private final PortAllocator portAllocator;
     private final KafkaRestClient kafkaRest;
+    private final DockerHostResolver dockerHostResolver;
+    private final StreamPoolSaslAuthenticator saslAuthenticator;
     private final EmulatorConfig config;
+    private final Map<String, Front> fronts = new ConcurrentHashMap<>();
 
     @Inject
     public StreamPoolKafkaManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                   ContainerDetector containerDetector,
                                   CurrentContainerNetworkResolver networkResolver, PortAllocator portAllocator,
-                                  KafkaRestClient kafkaRest, EmulatorConfig config) {
+                                  KafkaRestClient kafkaRest, DockerHostResolver dockerHostResolver,
+                                  StreamPoolSaslAuthenticator saslAuthenticator, EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.networkResolver = networkResolver;
         this.portAllocator = portAllocator;
         this.kafkaRest = kafkaRest;
+        this.dockerHostResolver = dockerHostResolver;
+        this.saslAuthenticator = saslAuthenticator;
         this.config = config;
+    }
+
+    /** A pool's SASL front and the address it is advertised at. */
+    private record Front(KafkaSaslFront listener, EndpointInfo advertised) {
+    }
+
+    /** Whether Kafka clients must authenticate with SASL/PLAIN and an auth token. */
+    boolean saslRequired() {
+        return config.auth().signatureVerification() == SignatureVerificationMode.STRICT;
     }
 
     /** The broker's container name: the end of the OCID's unique part stands in for the OCID. */
@@ -93,12 +123,15 @@ public class StreamPoolKafkaManager {
     public void start(StoredStreamPool pool) {
         String name = containerName(pool.getId());
         lifecycleManager.removeIfExists(name);
+        closeFront(pool.getId());
         int hostPort = claimPort(pool.getKafkaHostPort());
+        boolean sasl = saslRequired();
         try {
             String volume = volumeName(pool.getId());
             lifecycleManager.ensureVolume(volume);
-            EndpointInfo advertised = lifecycleManager.clientEndpoint(name, KAFKA_PORT, hostPort);
-            ContainerSpec spec = containerBuilder.newContainer(config.services().streaming().kafkaImage())
+            EndpointInfo advertised = sasl ? frontEndpoint(hostPort)
+                    : lifecycleManager.clientEndpoint(name, KAFKA_PORT, hostPort);
+            ContainerBuilder.Builder builder = containerBuilder.newContainer(config.services().streaming().kafkaImage())
                     .withName(name)
                     .withCmd(List.of(
                             "redpanda", "start", "--overprovisioned", "--smp", "1",
@@ -109,8 +142,9 @@ public class StreamPoolKafkaManager {
                                     + ",external://" + advertised,
                             "--pandaproxy-addr", "0.0.0.0:" + PROXY_PORT,
                             "--set", "pandaproxy_client.brokers=[{\"address\":\"127.0.0.1\",\"port\":"
-                                    + INTERNAL_KAFKA_PORT + "}]"))
-                    .withPortBinding(KAFKA_PORT, hostPort)
+                                    + INTERNAL_KAFKA_PORT + "}]"));
+            bindKafkaPort(builder, hostPort, sasl);
+            ContainerSpec spec = builder
                     .withDynamicPort(PROXY_PORT)
                     .withNamedVolume(volume, DATA_PATH)
                     .withDockerNetwork(Optional.empty())
@@ -119,12 +153,19 @@ public class StreamPoolKafkaManager {
                             "streaming", pool.getId(), pool.getCompartmentId(), pool.getRegion()))
                     .build();
             ContainerInfo info = lifecycleManager.createAndStart(spec);
+            if (sasl) {
+                openFront(pool, hostPort, advertised,
+                        reachableEndpoint(info.containerId(), info.getEndpoint(KAFKA_PORT), KAFKA_PORT));
+            }
             pool.setKafkaHostPort(hostPort);
-            pool.setProxyEndpoint(proxyEndpoint(info.containerId(), info.getEndpoint(PROXY_PORT)));
+            EndpointInfo proxy = reachableEndpoint(info.containerId(), info.getEndpoint(PROXY_PORT), PROXY_PORT);
+            pool.setProxyEndpoint((proxy.host().contains(":") ? "[" + proxy.host() + "]" : proxy.host())
+                    + ":" + proxy.port());
             pool.setBrokerStartedAt(Instant.now().toString());
             LOG.infov("Started Redpanda for stream pool {0}: Kafka at {1}, proxy at {2}",
                     pool.getId(), advertised, pool.getProxyEndpoint());
         } catch (RuntimeException e) {
+            closeFront(pool.getId());
             lifecycleManager.removeIfExists(name);
             portAllocator.release(hostPort);
             throw e;
@@ -132,24 +173,83 @@ public class StreamPoolKafkaManager {
     }
 
     /**
-     * Where floci-oci reaches the proxy. In a container that is the broker's IP on the network
-     * they share; on the host it is the published port on the Docker daemon's host.
+     * Publishes the broker's {@code external} listener. Without SASL it is the pool's own port. Behind
+     * a SASL front nothing but floci-oci may reach it, or a client could skip the front: in a container
+     * floci-oci reaches it on the Docker network, so it is not published at all; on the host it is
+     * published on the loopback of a local Docker daemon. A remote daemon is reached through its own
+     * host, so there it is published on every interface of that host.
      */
-    private String proxyEndpoint(String containerId, EndpointInfo resolved) {
+    void bindKafkaPort(ContainerBuilder.Builder builder, int hostPort, boolean sasl) {
+        if (!sasl) {
+            builder.withPortBinding(KAFKA_PORT, hostPort);
+        } else if (containerDetector.isRunningInContainer()) {
+            builder.withExposedPort(KAFKA_PORT);
+        } else if (LOCALHOST.equals(lifecycleManager.daemonHost())) {
+            builder.withLoopbackDynamicPort(KAFKA_PORT);
+        } else {
+            LOG.warnv("The Docker daemon is remote, so the Kafka broker behind the SASL front is published on"
+                    + " every interface of {0}", lifecycleManager.daemonHost());
+            builder.withDynamicPort(KAFKA_PORT);
+        }
+    }
+
+    private void openFront(StoredStreamPool pool, int hostPort, EndpointInfo advertised, EndpointInfo broker) {
+        String poolId = pool.getId();
+        String tenancyId = pool.getTenancyId();
+        try {
+            KafkaSaslFront listener = KafkaSaslFront.open(hostPort, broker.host(), broker.port(),
+                    (username, password) -> saslAuthenticator.accepts(poolId, tenancyId, username, password));
+            fronts.put(poolId, new Front(listener, advertised));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not listen for Kafka clients of stream pool " + poolId
+                    + " on port " + hostPort, e);
+        }
+    }
+
+    private void closeFront(String streamPoolId) {
+        Front front = fronts.remove(streamPoolId);
+        if (front != null) {
+            front.listener().close();
+        }
+    }
+
+    /**
+     * Where Kafka clients reach a SASL front: {@code localhost} when floci-oci runs on the host; in a
+     * container, its address on the Docker network, or the Docker daemon's host with
+     * {@code endpoint-mode=published} (which then needs the Kafka port range published on floci-oci's
+     * own container).
+     */
+    private EndpointInfo frontEndpoint(int hostPort) {
         if (!containerDetector.isRunningInContainer()) {
-            return lifecycleManager.daemonHost() + ":" + resolved.port();
+            return new EndpointInfo("localhost", hostPort);
+        }
+        if (config.docker().endpointMode() == DockerEndpointMode.PUBLISHED) {
+            return new EndpointInfo(lifecycleManager.daemonHost(), hostPort);
+        }
+        return new EndpointInfo(dockerHostResolver.resolve(), hostPort);
+    }
+
+    /**
+     * Where floci-oci reaches a port of the broker. In a container that is the broker's IP on the
+     * network they share; on the host it is the published port on the Docker daemon's host.
+     */
+    private EndpointInfo reachableEndpoint(String containerId, EndpointInfo resolved, int containerPort) {
+        if (!containerDetector.isRunningInContainer()) {
+            return new EndpointInfo(lifecycleManager.daemonHost(), resolved.port());
         }
         String network = config.services().dockerNetwork()
                 .filter(n -> !n.isBlank())
                 .or(networkResolver::resolveNetworkName)
                 .orElse(null);
-        EndpointInfo info = lifecycleManager.resolveEndpoint(containerId, PROXY_PORT, network);
-        String host = info.host().contains(":") ? "[" + info.host() + "]" : info.host();
-        return host + ":" + info.port();
+        return lifecycleManager.resolveEndpoint(containerId, containerPort, network);
     }
 
     /** The {@code bootstrapServers} Kafka clients are given for the pool. */
     public String bootstrapServers(StoredStreamPool pool) {
+        if (saslRequired()) {
+            Front front = fronts.get(pool.getId());
+            return (front != null ? front.advertised() : frontEndpoint(pool.getKafkaHostPort())).toString();
+        }
         return lifecycleManager.clientEndpoint(containerName(pool.getId()), KAFKA_PORT, pool.getKafkaHostPort())
                 .toString();
     }
@@ -280,8 +380,17 @@ public class StreamPoolKafkaManager {
         throw new IllegalStateException("Partition " + partition + " is not in: " + describe);
     }
 
+    /** Closes the SASL fronts still open, so their ports are free for the next start. */
+    @PreDestroy
+    void closeFronts() {
+        for (String streamPoolId : List.copyOf(fronts.keySet())) {
+            closeFront(streamPoolId);
+        }
+    }
+
     /** Removes the container and releases its port. The data volume stays. */
     public void stop(StoredStreamPool pool) {
+        closeFront(pool.getId());
         lifecycleManager.removeIfExists(containerName(pool.getId()));
         if (pool.getKafkaHostPort() > 0) {
             portAllocator.release(pool.getKafkaHostPort());
@@ -318,12 +427,22 @@ public class StreamPoolKafkaManager {
     /**
      * The port the pool had before, so its endpoint survives a restart, unless this process, a
      * running container or a local listener holds it now; otherwise a fresh port in the range.
+     * A SASL front listens in floci-oci itself, so the ports floci-oci's own container publishes
+     * (the Kafka range, with {@code endpoint-mode=published}) do not count as taken.
      */
     int claimPort(int previous) {
-        if (previous > 0 && portAllocator.reclaim(previous)) {
+        int basePort = config.services().streaming().kafkaBasePort();
+        int maxPort = config.services().streaming().kafkaMaxPort();
+        if (!saslRequired()) {
+            if (previous > 0 && portAllocator.reclaim(previous)) {
+                return previous;
+            }
+            return portAllocator.allocate(basePort, maxPort);
+        }
+        String ownContainerId = networkResolver.resolveContainerId().orElse(null);
+        if (previous > 0 && portAllocator.reclaim(previous, ownContainerId)) {
             return previous;
         }
-        return portAllocator.allocate(config.services().streaming().kafkaBasePort(),
-                config.services().streaming().kafkaMaxPort());
+        return portAllocator.allocate(basePort, maxPort, ownContainerId);
     }
 }

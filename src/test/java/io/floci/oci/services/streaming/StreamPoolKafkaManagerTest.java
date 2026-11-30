@@ -1,14 +1,18 @@
 package io.floci.oci.services.streaming;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -67,12 +71,73 @@ class StreamPoolKafkaManagerTest {
         assertEquals(19100, manager(ports).claimPort(19095));
     }
 
+    @Test
+    void claimPortInStrictMode_toleratesThePortsFlociOcisOwnContainerPublishes() {
+        PortAllocator ports = mock(PortAllocator.class);
+        CurrentContainerNetworkResolver network = mock(CurrentContainerNetworkResolver.class);
+        when(network.resolveContainerId()).thenReturn(Optional.of("own-container"));
+        when(ports.reclaim(19095, "own-container")).thenReturn(false);
+        when(ports.allocate(19092, 19191, "own-container")).thenReturn(19092);
+
+        assertEquals(19092, manager(ports, mock(ContainerDetector.class), network,
+                mock(ContainerLifecycleManager.class), true).claimPort(19095));
+        verify(ports, never()).allocate(19092, 19191);
+    }
+
+    @Test
+    void bindKafkaPort_withoutSasl_publishesThePoolsPort() {
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Answers.RETURNS_SELF);
+
+        manager(mock(PortAllocator.class)).bindKafkaPort(builder, 19092, false);
+
+        verify(builder).withPortBinding(StreamPoolKafkaManager.KAFKA_PORT, 19092);
+    }
+
+    @Test
+    void bindKafkaPort_behindTheFrontInAContainer_doesNotPublishTheBroker() {
+        ContainerDetector detector = mock(ContainerDetector.class);
+        when(detector.isRunningInContainer()).thenReturn(true);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Answers.RETURNS_SELF);
+
+        manager(mock(PortAllocator.class), detector, mock(CurrentContainerNetworkResolver.class),
+                mock(ContainerLifecycleManager.class), true).bindKafkaPort(builder, 19092, true);
+
+        verify(builder).withExposedPort(StreamPoolKafkaManager.KAFKA_PORT);
+        verify(builder, never()).withDynamicPort(anyInt());
+        verify(builder, never()).withLoopbackDynamicPort(anyInt());
+        verify(builder, never()).withPortBinding(anyInt(), anyInt());
+    }
+
+    @Test
+    void bindKafkaPort_behindTheFrontOnTheHost_publishesTheBrokerOnLoopbackOnly() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.daemonHost()).thenReturn("localhost");
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Answers.RETURNS_SELF);
+
+        manager(mock(PortAllocator.class), mock(ContainerDetector.class), mock(CurrentContainerNetworkResolver.class),
+                lifecycle, true).bindKafkaPort(builder, 19092, true);
+
+        verify(builder).withLoopbackDynamicPort(StreamPoolKafkaManager.KAFKA_PORT);
+        verify(builder, never()).withDynamicPort(anyInt());
+        verify(builder, never()).withPortBinding(anyInt(), anyInt());
+    }
+
     private static StreamPoolKafkaManager manager(PortAllocator ports) {
+        return manager(ports, mock(ContainerDetector.class), mock(CurrentContainerNetworkResolver.class),
+                mock(ContainerLifecycleManager.class), false);
+    }
+
+    private static StreamPoolKafkaManager manager(PortAllocator ports, ContainerDetector detector,
+                                                  CurrentContainerNetworkResolver network,
+                                                  ContainerLifecycleManager lifecycle, boolean strict) {
         EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().streaming().kafkaBasePort()).thenReturn(19092);
         when(config.services().streaming().kafkaMaxPort()).thenReturn(19191);
-        return new StreamPoolKafkaManager(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
-                mock(ContainerDetector.class), mock(CurrentContainerNetworkResolver.class), ports,
-                mock(KafkaRestClient.class), config);
+        if (strict) {
+            when(config.auth().signatureVerification()).thenReturn(SignatureVerificationMode.STRICT);
+        }
+        return new StreamPoolKafkaManager(mock(ContainerBuilder.class), lifecycle, detector, network, ports,
+                mock(KafkaRestClient.class), mock(DockerHostResolver.class), mock(StreamPoolSaslAuthenticator.class),
+                config);
     }
 }

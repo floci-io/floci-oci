@@ -51,8 +51,17 @@ public class PortAllocator {
      * @throws RuntimeException if no free port is available in the range
      */
     public synchronized int allocate(int basePort, int maxPort) {
+        return allocate(basePort, maxPort, null);
+    }
+
+    /**
+     * Like {@link #allocate(int, int)}, for a port floci-oci listens on itself: a port that
+     * {@code ownContainerId}, floci-oci's own container, publishes is not taken, since publishing it
+     * is how such a listener is reached from the Docker host. A null id ignores no container.
+     */
+    public synchronized int allocate(int basePort, int maxPort, String ownContainerId) {
         // One Docker call per allocation, not per candidate: this runs under the allocator's lock.
-        Set<Integer> published = publishedHostPorts();
+        Set<Integer> published = publishedHostPorts(ownContainerId);
         for (int port = basePort; port <= maxPort; port++) {
             if (!reserved.contains(port) && !published.contains(port) && isPortFree(port)) {
                 reserved.add(port);
@@ -71,7 +80,16 @@ public class PortAllocator {
      * @return true when the port is now reserved for the caller, false when it is taken
      */
     public synchronized boolean reclaim(int port) {
-        if (port <= 0 || reserved.contains(port) || publishedHostPorts().contains(port) || !isPortFree(port)) {
+        return reclaim(port, null);
+    }
+
+    /**
+     * Like {@link #reclaim(int)}, for a port floci-oci listens on itself: a port that
+     * {@code ownContainerId}, floci-oci's own container, publishes does not count as taken.
+     */
+    public synchronized boolean reclaim(int port, String ownContainerId) {
+        if (port <= 0 || reserved.contains(port) || publishedHostPorts(ownContainerId).contains(port)
+                || !isPortFree(port)) {
             return false;
         }
         reserved.add(port);
@@ -121,6 +139,11 @@ public class PortAllocator {
      * client, and when Docker cannot be asked, so a failed lookup never blocks an allocation.
      */
     Set<Integer> publishedHostPorts() {
+        return publishedHostPorts(null);
+    }
+
+    /** {@link #publishedHostPorts()}, leaving out the container with id {@code ignoredContainerId}. */
+    Set<Integer> publishedHostPorts(String ignoredContainerId) {
         if (dockerClient == null) {
             return Set.of();
         }
@@ -128,6 +151,9 @@ public class PortAllocator {
             List<Container> containers = dockerClient.listContainersCmd().exec();
             Set<Integer> published = new HashSet<>();
             for (Container container : containers) {
+                if (ignoredContainerId != null && ignoredContainerId.equals(container.getId())) {
+                    continue;
+                }
                 ContainerPort[] ports = container.getPorts();
                 if (ports == null) {
                     continue;
