@@ -7,8 +7,10 @@ import io.netty.channel.ConnectTimeoutException;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.NetClient;
@@ -64,6 +66,8 @@ public class LoadBalancerHealthChecker {
     private static final int CLIENT_TIMEOUT_SLACK_MILLIS = 1000;
     /** A TCP check still connecting when its own timeout fires is closed once it connects. */
     private static final int TCP_CONNECT_TIMEOUT_MILLIS = 10_000;
+    /** How much of an HTTP check's response body responseBodyRegex is matched against. */
+    static final int MAX_BODY_BYTES = 64 * 1024;
 
     private final Vertx vertx;
     private final Clock clock;
@@ -238,30 +242,41 @@ public class LoadBalancerHealthChecker {
             if (!state.tryStart()) {
                 continue;
             }
-            probe(backend, checker).onComplete(outcome -> {
-                state.finish();
+            Check check = probe(backend, checker);
+            check.result().onComplete(outcome -> {
                 String result = outcome.succeeded() ? outcome.result() : RESULT_IO_ERROR;
                 state.record(result, retries, clock.instant());
                 LOG.debugv("Health check of backend {0} in {1}: {2}", backend.name(), key, result);
             });
+            check.settled().onComplete(ignored -> state.finish());
         }
     }
 
-    /** One health check: completes with a HealthCheckResult status, never fails. */
-    Future<String> probe(StoredBackend backend, Map<String, Object> checker) {
+    /**
+     * One health check: {@code result} completes with a HealthCheckResult status and never fails;
+     * {@code settled} completes once the check's connection is gone, which a timed-out HTTP check
+     * hastens by resetting its request. The next check of the backend waits for {@code settled}.
+     */
+    record Check(Future<String> result, Future<Void> settled) {
+    }
+
+    Check probe(StoredBackend backend, Map<String, Object> checker) {
         int configuredPort = (int) number(checker, "port", LoadBalancerService.DEFAULT_HEALTH_PORT);
         int port = configuredPort > 0 ? configuredPort : backend.getPort();
         int timeout = (int) Math.max(1, number(checker, "timeoutInMillis", LoadBalancerService.DEFAULT_TIMEOUT_MILLIS));
         boolean tcp = "TCP".equals(checker.get("protocol"));
         Promise<String> promise = Promise.promise();
+        Promise<Void> settled = Promise.promise();
         long timer = vertx.setTimer(timeout, id -> promise.tryComplete(RESULT_TIMED_OUT));
         LoadBalancerBackendAddress.resolve(vertx, backend.getIpAddress())
-                .compose(address -> tcp ? tcpCheck(address, port) : httpCheck(address, port, checker, timeout))
+                .compose(address -> tcp ? tcpCheck(address, port)
+                        : httpCheck(address, port, checker, timeout, promise.future()))
                 .onComplete(outcome -> {
                     vertx.cancelTimer(timer);
                     promise.tryComplete(outcome.succeeded() ? outcome.result() : failureResult(outcome.cause()));
+                    settled.tryComplete();
                 });
-        return promise.future();
+        return new Check(promise.future(), settled.future());
     }
 
     private Future<String> tcpCheck(String address, int port) {
@@ -271,10 +286,17 @@ public class LoadBalancerHealthChecker {
         });
     }
 
-    private Future<String> httpCheck(String address, int port, Map<String, Object> checker, int timeout) {
+    /**
+     * An HTTP GET whose request is reset as soon as {@code verdict} completes: on a timeout, on a
+     * wrong status code, and once {@link #MAX_BODY_BYTES} of the body are read, so a slow or
+     * endless body neither outlives the check nor fills memory.
+     */
+    private Future<String> httpCheck(String address, int port, Map<String, Object> checker, int timeout,
+                                     Future<String> verdict) {
         Object path = checker.get("urlPath");
         int returnCode = (int) number(checker, "returnCode", LoadBalancerService.DEFAULT_RETURN_CODE);
-        Object regex = checker.get("responseBodyRegex");
+        String regex = checker.get("responseBodyRegex") == null ? LoadBalancerService.DEFAULT_RESPONSE_BODY_REGEX
+                : checker.get("responseBodyRegex").toString();
         RequestOptions options = new RequestOptions()
                 .setMethod(HttpMethod.GET)
                 .setHost(address)
@@ -283,14 +305,37 @@ public class LoadBalancerHealthChecker {
                 .setConnectTimeout(timeout + CLIENT_TIMEOUT_SLACK_MILLIS)
                 .setIdleTimeout(timeout + CLIENT_TIMEOUT_SLACK_MILLIS);
         return httpClient().request(options)
-                .compose(request -> request.send())
-                .compose(response -> response.body().map(body -> {
+                .compose(request -> {
+                    // A request that has already completed ignores the reset.
+                    verdict.onComplete(ignored -> request.reset());
+                    return request.send();
+                })
+                .compose(response -> {
                     if (response.statusCode() != returnCode) {
-                        return RESULT_INVALID_STATUS_CODE;
+                        return Future.succeededFuture(RESULT_INVALID_STATUS_CODE);
                     }
-                    return bodyMatches(regex == null ? LoadBalancerService.DEFAULT_RESPONSE_BODY_REGEX
-                            : regex.toString(), body.toString()) ? RESULT_OK : RESULT_REGEX_MISMATCH;
-                }));
+                    return readCapped(response).map(body ->
+                            bodyMatches(regex, body.toString()) ? RESULT_OK : RESULT_REGEX_MISMATCH);
+                });
+    }
+
+    /** The response body up to {@link #MAX_BODY_BYTES}: complete at the end of the body or at the cap. */
+    private static Future<Buffer> readCapped(HttpClientResponse response) {
+        Promise<Buffer> read = Promise.promise();
+        Buffer body = Buffer.buffer();
+        response.handler(chunk -> {
+            if (read.future().isComplete()) {
+                return;
+            }
+            int room = MAX_BODY_BYTES - body.length();
+            body.appendBuffer(chunk.length() > room ? chunk.getBuffer(0, room) : chunk);
+            if (body.length() >= MAX_BODY_BYTES) {
+                read.tryComplete(body);
+            }
+        });
+        response.endHandler(ignored -> read.tryComplete(body));
+        response.exceptionHandler(read::tryFail);
+        return read.future();
     }
 
     static boolean bodyMatches(String regex, String body) {

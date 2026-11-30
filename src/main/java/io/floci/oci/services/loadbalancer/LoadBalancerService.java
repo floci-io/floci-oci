@@ -37,6 +37,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -130,8 +131,32 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 .resourceClasses(LoadBalancerController.class)
                 .build());
         if (live() && config.services().loadbalancer().enabled()) {
+            dataPlane.onHostPortMoved(this::storeMovedHostPort);
             restorePersistedListeners();
         }
+    }
+
+    /**
+     * Stores the host port a listener moved to after its first one could not be bound, so a
+     * restart with persistent storage reclaims that port and not the one it never held. Skipped
+     * when the listener is gone or has moved again since.
+     */
+    synchronized void storeMovedHostPort(LoadBalancerDataPlane.MovedHostPort moved) {
+        String partition = TenancyAwareStorageBackend.regionalPartition(moved.tenancyId(), moved.region());
+        Optional<StoredLoadBalancer> stored =
+                TenancyAwareStorageBackend.getIn(loadBalancers, partition, moved.loadBalancerId());
+        if (stored.isEmpty() || "DELETED".equals(stored.get().getLifecycleState())) {
+            return;
+        }
+        StoredListener listener = stored.get().getListeners().get(moved.listenerName());
+        boolean current = dataPlane.hostPort(moved.loadBalancerId(), moved.listenerName())
+                .filter(port -> port == moved.hostPort()).isPresent();
+        if (listener == null || !current || Objects.equals(listener.getHostPort(), moved.hostPort())) {
+            return;
+        }
+        StoredLoadBalancer updated = new StoredLoadBalancer(stored.get());
+        updated.getListeners().get(moved.listenerName()).setHostPort(moved.hostPort());
+        TenancyAwareStorageBackend.putIn(loadBalancers, partition, updated.getId(), updated);
     }
 
     /** Whether listeners carry traffic and health checks run: everything but mock mode. */

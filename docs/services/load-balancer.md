@@ -39,8 +39,9 @@ backend set is a `501`.
   Load balancer ocid1.loadbalancer.oc1.iad.... listener http (HTTP port 80) is served on host port 14080
   ```
 
-  A listener keeps its host port across updates. With persistent storage it gets the same port
-  back after a restart when that port is still free. Deleting the listener or the load balancer
+  A listener keeps its host port across updates. When its port turns out to be taken at bind
+  time, it moves to another free port of the range, logs it, and stores that one. With
+  persistent storage it gets the same port back after a restart when that port is still free. Deleting the listener or the load balancer
   releases it. When the range is used up, creating a listener is `400 LimitExceeded`.
 - **HTTP and HTTP2 listeners** proxy each request to the backend; **TCP listeners** relay the
   connection's bytes. **GRPC listeners** bind no port (logged).
@@ -50,7 +51,8 @@ backend set is a `501`.
   `CRITICAL`, gets no new connection. A `backup` backend gets traffic only when no other backend
   can take it. With no backend left, an HTTP listener answers `502` and a TCP listener closes the
   connection.
-- **Headers**: an HTTP listener drops hop-by-hop headers and adds `X-Forwarded-For` (appended
+- **Headers**: an HTTP listener drops hop-by-hop headers, and the headers a `Connection` header
+  names, in both directions, and adds `X-Forwarded-For` (appended
   to), `X-Forwarded-Host`, `X-Forwarded-Port` (the listener's `port`), `X-Forwarded-Proto` and
   `X-Real-IP`. With `isRequestIdEnabled` the `requestIdHeader` (default `X-Request-Id`) is kept
   when the client sent one, generated otherwise, and set on the backend request and on the
@@ -59,7 +61,9 @@ backend set is a `501`.
   300 s for TCP.
 - **Health checks** run every `intervalInMillis` with the backend set's health checker: an HTTP
   `GET` of `urlPath` that must answer `returnCode` with a body matching `responseBodyRegex`, or a
-  TCP connect, on `port` (0 is the backend's port), within `timeoutInMillis`. A backend turns
+  TCP connect, on `port` (0 is the backend's port), within `timeoutInMillis`. The regex is
+  matched against the first 64 KiB of the body. An HTTP check that runs out of time is aborted,
+  and the next check of that backend starts only once its connection is closed. A backend turns
   `CRITICAL` after `retries` failed checks in a row and `OK` after as many passing ones. Each
   GetBackendHealth carries the last check's `healthCheckStatus` (`OK`, `INVALID_STATUS_CODE`,
   `TIMED_OUT`, `REGEX_MISMATCH`, `CONNECT_FAILED`, `IO_ERROR`, `OFFLINE`).
@@ -71,7 +75,8 @@ backend set is a `501`.
 - **Reaching backends**: `ipAddress` is dialled from the floci-oci process. A backend on
   `127.0.0.1` is the host when floci-oci runs on the host, and the floci-oci container when it
   runs in Docker: there, use an address or Compose service name the container can reach, and
-  publish the listener port range (`-p 14080-14179:14080-14179`). A host name is resolved once
+  publish the listener port range (`-p 14080-14179:14080-14179`). The ports floci-oci's own
+  container publishes do not count as taken when a listener picks its port. A host name is resolved once
   per connection. Link-local addresses such as `169.254.169.254` are refused.
 - **Mock mode**: `FLOCI_OCI_SERVICES_LOADBALANCER_MOCK=true` binds no port and runs no check;
   health reads `UNKNOWN`. That is the default in the test suite.

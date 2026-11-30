@@ -2,6 +2,7 @@ package io.floci.oci.services.loadbalancer;
 
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
 import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * The Load Balancer data plane: every listener binds a host port of its own from
@@ -72,6 +74,7 @@ public class LoadBalancerDataPlane {
     private final EmulatorConfig config;
     private final PortAllocator portAllocator;
     private final LoadBalancerHealthChecker healthChecker;
+    private final CurrentContainerNetworkResolver networkResolver;
     private final Map<String, ListenerRuntime> listeners = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> sequences = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> connections = new ConcurrentHashMap<>();
@@ -79,14 +82,30 @@ public class LoadBalancerDataPlane {
     private final Object clientLock = new Object();
     private HttpClient proxyClient;
     private NetClient tcpClient;
+    private volatile Consumer<MovedHostPort> hostPortMoved = ignored -> { };
 
     @Inject
     public LoadBalancerDataPlane(Vertx vertx, EmulatorConfig config, PortAllocator portAllocator,
-                                 LoadBalancerHealthChecker healthChecker) {
+                                 LoadBalancerHealthChecker healthChecker,
+                                 CurrentContainerNetworkResolver networkResolver) {
         this.vertx = vertx;
         this.config = config;
         this.portAllocator = portAllocator;
         this.healthChecker = healthChecker;
+        this.networkResolver = networkResolver;
+    }
+
+    /** A listener now served on another host port than the one {@link #publish} recorded on it. */
+    public record MovedHostPort(String tenancyId, String region, String loadBalancerId, String listenerName,
+                                int hostPort) {
+    }
+
+    /**
+     * Who to tell when a listener moved to another host port because its first one could not be
+     * bound. Called off the event loop and outside this data plane's lock.
+     */
+    public void onHostPortMoved(Consumer<MovedHostPort> listener) {
+        this.hostPortMoved = listener;
     }
 
     /** What a listener forwards to, swapped whole on every change of its load balancer. */
@@ -96,9 +115,12 @@ public class LoadBalancerDataPlane {
 
     private static final class ListenerRuntime {
         private final String key;
+        private final String tenancyId;
+        private final String region;
         private final String loadBalancerId;
         private final String name;
-        private int hostPort;
+        private volatile int hostPort;
+        private boolean moved;
         private boolean tcp;
         private int idleTimeoutSeconds;
         private volatile Route route;
@@ -108,9 +130,11 @@ public class LoadBalancerDataPlane {
         private int attempts;
         private boolean closed;
 
-        private ListenerRuntime(String key, String loadBalancerId, String name) {
+        private ListenerRuntime(String key, StoredLoadBalancer lb, String name) {
             this.key = key;
-            this.loadBalancerId = loadBalancerId;
+            this.tenancyId = lb.getTenancyId();
+            this.region = lb.getRegion();
+            this.loadBalancerId = lb.getId();
             this.name = name;
         }
     }
@@ -141,7 +165,7 @@ public class LoadBalancerDataPlane {
                 Route route = route(lb, listener);
                 ListenerRuntime runtime = listeners.get(key);
                 if (runtime == null) {
-                    runtime = new ListenerRuntime(key, lb.getId(), listener.getName());
+                    runtime = new ListenerRuntime(key, lb, listener.getName());
                     runtime.hostPort = claimPort(listener.getHostPort());
                     runtime.tcp = tcp;
                     runtime.idleTimeoutSeconds = idleTimeout;
@@ -213,18 +237,35 @@ public class LoadBalancerDataPlane {
 
     // ── Binding ────────────────────────────────────────────────────────────────
 
-    private int claimPort(Integer previous) {
+    /**
+     * The listener's previous host port when nothing else holds it, otherwise a free one of the
+     * range. A listener is served by floci-oci itself, so the ports floci-oci's own container
+     * publishes (the listener range, run in Docker) do not count as taken.
+     */
+    int claimPort(Integer previous) {
         int base = config.services().loadbalancer().listenerBasePort();
         int max = config.services().loadbalancer().listenerMaxPort();
-        if (previous != null && previous >= base && previous <= max && portAllocator.reclaim(previous)) {
+        String ownContainerId = ownContainerId();
+        if (previous != null && previous >= base && previous <= max
+                && portAllocator.reclaim(previous, ownContainerId)) {
             return previous;
         }
+        return allocatePort(ownContainerId);
+    }
+
+    private int allocatePort(String ownContainerId) {
+        int base = config.services().loadbalancer().listenerBasePort();
+        int max = config.services().loadbalancer().listenerMaxPort();
         try {
-            return portAllocator.allocate(base, max);
+            return portAllocator.allocate(base, max, ownContainerId);
         } catch (RuntimeException e) {
             throw OciException.limitExceeded("No free host port for a load balancer listener in " + base + "-" + max
                     + "; raise floci-oci.services.loadbalancer.listener-max-port");
         }
+    }
+
+    private String ownContainerId() {
+        return networkResolver.resolveContainerId().orElse(null);
     }
 
     private void start(ListenerRuntime runtime) {
@@ -255,7 +296,13 @@ public class LoadBalancerDataPlane {
     /** Moving to another port asks Docker which ports are taken, so it runs off the event loop. */
     private void onListen(ListenerRuntime runtime, long generation, Throwable failure) {
         if (failure == null) {
-            listened(runtime, generation, null);
+            MovedHostPort moved = listened(runtime, generation, null);
+            if (moved != null) {
+                vertx.executeBlocking(() -> {
+                    hostPortMoved.accept(moved);
+                    return null;
+                }, false);
+            }
         } else {
             vertx.executeBlocking(() -> {
                 listened(runtime, generation, failure);
@@ -264,10 +311,13 @@ public class LoadBalancerDataPlane {
         }
     }
 
-    /** A port the allocator found free can still be taken before the bind: move to another one. */
-    private synchronized void listened(ListenerRuntime runtime, long generation, Throwable failure) {
+    /**
+     * A port the allocator found free can still be taken before the bind: move to another one.
+     * Returns the port a listener moved to once it is bound there, for the service to store.
+     */
+    private synchronized MovedHostPort listened(ListenerRuntime runtime, long generation, Throwable failure) {
         if (runtime.generation != generation || runtime.closed) {
-            return;
+            return null;
         }
         Route route = runtime.route;
         if (failure == null) {
@@ -275,7 +325,12 @@ public class LoadBalancerDataPlane {
             LOG.infov("Load balancer {0} listener {1} ({2} port {3}) is served on host port {4}",
                     runtime.loadBalancerId, runtime.name, runtime.tcp ? "TCP" : "HTTP",
                     String.valueOf(route.listenerPort()), String.valueOf(runtime.hostPort));
-            return;
+            if (!runtime.moved) {
+                return null;
+            }
+            runtime.moved = false;
+            return new MovedHostPort(runtime.tenancyId, runtime.region, runtime.loadBalancerId, runtime.name,
+                    runtime.hostPort);
         }
         LOG.warnv("Load balancer {0} listener {1} could not bind host port {2}: {3}", runtime.loadBalancerId,
                 runtime.name, String.valueOf(runtime.hostPort), failure.getMessage());
@@ -283,11 +338,11 @@ public class LoadBalancerDataPlane {
         int failed = runtime.hostPort;
         if (++runtime.attempts < MAX_BIND_ATTEMPTS) {
             try {
-                runtime.hostPort = portAllocator.allocate(config.services().loadbalancer().listenerBasePort(),
-                        config.services().loadbalancer().listenerMaxPort());
+                runtime.hostPort = allocatePort(ownContainerId());
+                runtime.moved = true;
                 portAllocator.release(failed);
                 start(runtime);
-                return;
+                return null;
             } catch (RuntimeException e) {
                 LOG.warnv("No other host port for load balancer {0} listener {1}: {2}", runtime.loadBalancerId,
                         runtime.name, e.getMessage());
@@ -298,6 +353,7 @@ public class LoadBalancerDataPlane {
         runtime.closed = true;
         listeners.remove(runtime.key, runtime);
         portAllocator.release(failed);
+        return null;
     }
 
     /** Rebinds the same host port once the old server has let go of it. */
@@ -427,8 +483,9 @@ public class LoadBalancerDataPlane {
                 .setMethod(request.method());
         proxyClient().request(options)
                 .onSuccess(backendRequest -> {
+                    Set<String> requestHopByHop = hopByHop(request.headers());
                     request.headers().forEach(entry -> {
-                        if (!HOP_BY_HOP_HEADERS.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+                        if (!requestHopByHop.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
                             backendRequest.headers().add(entry.getKey(), entry.getValue());
                         }
                     });
@@ -489,11 +546,30 @@ public class LoadBalancerDataPlane {
     }
 
     private static void copyResponseHeaders(MultiMap headers, HttpServerResponse response) {
+        Set<String> dropped = hopByHop(headers);
         for (String name : headers.names()) {
-            if (!HOP_BY_HOP_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+            if (!dropped.contains(name.toLowerCase(Locale.ROOT))) {
                 response.putHeader(name, headers.getAll(name));
             }
         }
+    }
+
+    /**
+     * The lower-case names a proxy must not forward: the fixed hop-by-hop headers and the ones the
+     * Connection header's comma-separated tokens name (RFC 7230 section 6.1, across every
+     * Connection header), as ApiGatewayHttpBackend.endToEnd drops them.
+     */
+    static Set<String> hopByHop(MultiMap headers) {
+        Set<String> dropped = new HashSet<>(HOP_BY_HOP_HEADERS);
+        for (String value : headers.getAll("Connection")) {
+            for (String token : value.split(",")) {
+                String trimmed = token.trim().toLowerCase(Locale.ROOT);
+                if (!trimmed.isEmpty()) {
+                    dropped.add(trimmed);
+                }
+            }
+        }
+        return dropped;
     }
 
     private static boolean isTimeout(Throwable error) {
