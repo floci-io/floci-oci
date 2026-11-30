@@ -15,7 +15,7 @@ floci-oci serves it on port 4599 with the other services.
 | Attachments | `GetVnicAttachment`, `ListVnicAttachments`, `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Block Storage | `GetBootVolume` |
 | Catalog | `GetImage`, `ListImages`, `ListShapes` |
-| Work requests | `GetWorkRequest` on `/20160918/workRequests/{id}` |
+| Work requests | `GetWorkRequest`, `ListWorkRequestErrors`, `ListWorkRequestLogs` on `/20160918/workRequests/{id}`, `/errors` and `/logs` (logs are always empty) |
 | Metadata service | `GET /opc/v1/...` and `/opc/v2/...`: `instance/`, `instance/<field>`, `instance/metadata/<key>`, `instance/regionInfo/<key>`, `vnics/` |
 
 Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or the top-level
@@ -49,11 +49,15 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   `docker port <container> 22` shows it too. Then `ssh -p 12200 opc@localhost`.
 - **User data.** `metadata.user_data` is base64, as `LaunchInstanceDetails` documents. A script
   that starts with `#!` runs once as root after the instance is `RUNNING`, its output appended to
-  `/var/log/cloud-init-output.log`, for at most `user-data-timeout-seconds` (600). `#cloud-config`
+  `/var/log/cloud-init-output.log`, for at most `user-data-timeout-seconds` (600). The limit is
+  enforced inside the guest with `timeout`: the script and every process in its group get `TERM`,
+  then `KILL` 5 seconds later (exit `124` or `137` in the log). `#cloud-config`
   and MIME multipart user data are not applied (logged as a warning): the images have no
   cloud-init.
 - **The metadata service.** floci-oci serves `/opc/v1` and `/opc/v2` on its own port and tells
-  callers apart by their source address, which must be an instance's VNIC address. Inside each
+  callers apart by their source address, which must be the current address of a `RUNNING`
+  instance's container. A stopped instance has no address there, since Docker hands it to the
+  next container it starts, and an address two instances claim is answered with `404`. Inside each
   instance, `169.254.169.254` is added to the loopback interface with a `socat` relay to that
   endpoint, which needs a privileged container (config `metadata-proxy`, on by default).
   `OCI_METADATA_BASE_URL` is set in the container too, as a fallback the OCI SDKs read. When
@@ -69,12 +73,18 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   no `FAILED` instance state; the mapping is inferred.
 - **Terminate.** The instance is `TERMINATING` until its container and SSH port are gone, then
   `TERMINATED`. Its VNIC is deleted, its attachments are `DETACHED` and its boot volume is
-  `TERMINATED`, or stays `AVAILABLE` with `preserveBootVolume=true`. A `TERMINATED` instance stays
+  `TERMINATED`, or stays `AVAILABLE` with `preserveBootVolume=true`. When Docker refuses to remove
+  the container, the instance stays `TERMINATING` with the Docker error in `lifecycleDetails`,
+  keeps its VNIC and SSH port, and the work request is `FAILED` with that error; sending
+  `TerminateInstance` again retries. A container that is already gone terminates cleanly. A `TERMINATED` instance stays
   readable for `terminated-retention-seconds` (3600), as the Terraform provider's destroy waits for
   that state, and is then forgotten.
-- **Restarts of floci-oci.** A launch that was running terminates the instance; a `RUNNING`
-  instance has its container started (or created) again; a terminate that was running finishes.
-- **State reset.** `POST /_floci-oci/state/reset` removes every instance container.
+- **Restarts of floci-oci.** The SSH host port of every instance that is not `TERMINATED`,
+  `STOPPED` ones included, is reserved before anything else, so a new launch cannot take it. A
+  launch that was running terminates the instance; a `RUNNING` instance has its container started
+  (or created) again, on its old SSH port; a terminate that was running finishes.
+- **State reset.** `POST /_floci-oci/state/reset` removes every instance container, including one
+  a power action still in flight starts after the reset.
 
 With `FLOCI_OCI_SERVICES_COMPUTE_MOCK=true` nothing touches Docker: instances are `RUNNING` as
 soon as they are launched, power actions and terminate take effect at once, and the VNIC gets the

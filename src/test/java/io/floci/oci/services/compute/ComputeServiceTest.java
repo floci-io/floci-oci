@@ -28,6 +28,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -306,6 +308,95 @@ class ComputeServiceTest {
     }
 
     @Test
+    void theMetadataServiceKnowsOnlyARunningContainersCurrentAddress() {
+        String first = real.launch(details()).instance().getId();
+        assertEquals(Optional.of(first), real.instanceAt("172.18.0.9").map(StoredInstance::getId));
+
+        afterAction(first, "STOP");
+        assertEquals(Optional.empty(), real.instanceAt("172.18.0.9"), "a stopped container has no address");
+        String second = real.launch(details()).instance().getId();
+        assertEquals(Optional.of(second), real.instanceAt("172.18.0.9").map(StoredInstance::getId), "Docker gave the address to the next container");
+
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.9"));
+        afterAction(first, "START");
+        assertEquals(Optional.empty(), real.instanceAt("172.18.0.9"), "two claims to one address answer nothing");
+    }
+
+    @Test
+    void aRefusedContainerRemovalKeepsTheInstanceTerminatingAndRetryable() {
+        StoredInstance launched = real.launch(details()).instance();
+        String id = launched.getId();
+        doThrow(new IllegalStateException("removal of container is already in progress"))
+                .doNothing().when(manager).remove(any());
+
+        String failed = real.terminate(id, null, null);
+        StoredInstance instance = real.get(id);
+        assertEquals("TERMINATING", instance.getLifecycleState());
+        assertTrue(instance.getLifecycleDetails().contains("already in progress"), instance.getLifecycleDetails());
+        assertEquals("FAILED", workRequest(failed).getStatus());
+        assertEquals("InternalServerError", workRequest(failed).getErrors().get(0).getCode());
+        verify(network, never()).detachVnic(any());
+        assertEquals("ATTACHED", real.getVnicAttachment(launched.getVnicAttachmentId()).lifecycleState());
+        assertEquals("AVAILABLE", real.getBootVolume(launched.getBootVolumeId()).lifecycleState());
+
+        String retried = real.terminate(id, null, null);
+        assertNotEquals(failed, retried);
+        assertEquals("TERMINATED", real.get(id).getLifecycleState());
+        assertNull(real.get(id).getLifecycleDetails());
+        assertEquals("SUCCEEDED", workRequest(retried).getStatus());
+        verify(network).detachVnic(VNIC);
+        verify(manager, times(2)).remove(any());
+    }
+
+    @Test
+    void aResetDuringAStartRemovesTheContainerTheStartLeftBehind() {
+        String id = real.launch(details()).instance().getId();
+        afterAction(id, "STOP");
+        when(manager.resume(any())).thenAnswer(call -> {
+            real.clear();
+            return Optional.of("172.18.0.10");
+        });
+
+        real.action(id, "START", null);
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class, () -> real.get(id)).getCode());
+        verify(manager, times(2)).remove(argThat(instance -> id.equals(instance.getId())));
+    }
+
+    @Test
+    void aRestartReservesTheSshPortsOfEveryInstanceThatIsNotTerminatedFirst() {
+        StoredInstance stopped = stored("ocid1.instance.oc1.iad.stopped", "STOPPED", 12205);
+        StoredInstance running = stored("ocid1.instance.oc1.iad.running", "RUNNING", 12206);
+        stored("ocid1.instance.oc1.iad.gone", "TERMINATED", 12207);
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.11"));
+
+        real.restartPersisted();
+        InOrder order = inOrder(manager);
+        order.verify(manager).reservePort(12205, stopped.getId());
+        order.verify(manager).reservePort(12206, running.getId());
+        order.verify(manager).resume(any());
+        verify(manager, never()).reservePort(eq(12207), anyString());
+        assertEquals("STOPPED", real.get(stopped.getId()).getLifecycleState());
+        assertEquals("RUNNING", real.get(running.getId()).getLifecycleState());
+    }
+
+    @Test
+    void anUpdateRefusedByValidationChangesNothing() {
+        StoredInstance launched = mock.launch(details()).instance();
+        String etag = launched.getEtag();
+        Map<String, Object> update = new HashMap<>();
+        update.put("displayName", "renamed");
+        update.put("freeformTags", Map.of("env", "dev"));
+        update.put("launchOptions", "not-an-object");
+
+        assertEquals(400, assertThrows(OciException.class,
+                () -> mock.update(launched.getId(), update, null)).getHttpStatus());
+        StoredInstance after = mock.get(launched.getId());
+        assertEquals("web", after.getDisplayName());
+        assertEquals(Map.of(), after.getFreeformTags());
+        assertEquals(etag, after.getEtag());
+    }
+
+    @Test
     void listsFilterAndSort() {
         String first = mock.launch(details()).instance().getId();
         clock.advance(Duration.ofSeconds(1));
@@ -342,6 +433,21 @@ class ComputeServiceTest {
     void userDataIsDecodedFromBase64() {
         assertEquals("#!/bin/sh\n", ComputeService.decodeUserData("IyEvYmluL3NoCg=="));
         assertEquals("#!/bin/sh", ComputeService.decodeUserData("#!/bin/sh"), "a value that is not base64 is kept");
+    }
+
+    private StoredInstance stored(String id, String state, int sshHostPort) {
+        StoredInstance instance = new StoredInstance();
+        instance.setId(id);
+        instance.setTenancyId(TENANCY);
+        instance.setRegion("us-ashburn-1");
+        instance.setCompartmentId(COMPARTMENT);
+        instance.setImageId(IMAGE);
+        instance.setLifecycleState(state);
+        instance.setTimeCreated("2026-11-29T10:00:00Z");
+        instance.setTimeTerminated("TERMINATED".equals(state) ? clock.instant().toString() : null);
+        instance.setSshHostPort(sshHostPort);
+        instances.put(id, instance);
+        return instance;
     }
 
     private String afterAction(String id, String action) {

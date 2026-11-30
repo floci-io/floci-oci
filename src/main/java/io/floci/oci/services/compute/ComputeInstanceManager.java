@@ -47,6 +47,7 @@ public class ComputeInstanceManager {
     static final String METADATA_ADDRESS = "169.254.169.254";
     static final String USER_DATA_PATH = "/var/lib/floci/user-data";
     static final String USER_DATA_LOG = "/var/log/cloud-init-output.log";
+    static final int USER_DATA_KILL_AFTER_SECONDS = 5;
 
     /** What a started container reports: its address on the Docker network and its SSH host port. */
     record Started(String privateIp, int sshHostPort) {
@@ -189,13 +190,15 @@ public class ComputeInstanceManager {
 
     /**
      * Writes {@code script} to {@link #USER_DATA_PATH} and runs it as root, its output appended to
-     * {@link #USER_DATA_LOG}. Returns the exit code, or -1 when it did not finish in time.
+     * {@link #USER_DATA_LOG}. The guest's {@code timeout} enforces {@code user-data-timeout-seconds}:
+     * it signals the script's whole process group with TERM, then KILL after
+     * {@link #USER_DATA_KILL_AFTER_SECONDS}, so the script and its children stop (exit 124 or 137).
+     * Returns the exit code, or -1 when even that did not end it in time.
      */
     int runUserData(StoredInstance instance, String script) {
-        ExecResult result = exec(instance, List.of("FLOCI_USER_DATA=" + script), List.of("sh", "-c",
-                "mkdir -p /var/lib/floci && printf '%s' \"$FLOCI_USER_DATA\" > " + USER_DATA_PATH
-                        + " && chmod 700 " + USER_DATA_PATH + " && " + USER_DATA_PATH + " >> " + USER_DATA_LOG + " 2>&1"),
-                Duration.ofSeconds(config.services().compute().userDataTimeoutSeconds()));
+        int limit = config.services().compute().userDataTimeoutSeconds();
+        ExecResult result = exec(instance, List.of("FLOCI_USER_DATA=" + script), userDataScript(limit),
+                Duration.ofSeconds(limit + USER_DATA_KILL_AFTER_SECONDS + 10L));
         if (!result.succeeded()) {
             LOG.warnv("The user_data of compute instance {0} exited with {1}; its output is in {2}",
                     instance.getId(), String.valueOf(result.exitCode()), USER_DATA_LOG);
@@ -236,10 +239,7 @@ public class ComputeInstanceManager {
         } catch (NotModifiedException e) {
             LOG.debugv("Container of compute instance {0} is already running", instance.getId());
         }
-        if (instance.getSshHostPort() > 0) {
-            portAllocator.markReserved(instance.getSshHostPort());
-            portOwners.put(instance.getSshHostPort(), instance.getId());
-        }
+        reservePort(instance.getSshHostPort(), instance.getId());
         startServices(instance);
         return Optional.ofNullable(containerIp(name, null));
     }
@@ -265,7 +265,25 @@ public class ComputeInstanceManager {
         }
     }
 
+    /**
+     * Holds {@code port} for {@code instanceId} without probing it: after a restart of floci-oci,
+     * for an instance whose container is stopped or gone, so no other launch takes its port.
+     */
+    void reservePort(int port, String instanceId) {
+        if (port > 0) {
+            portAllocator.markReserved(port);
+            portOwners.put(port, instanceId);
+        }
+    }
+
+    /**
+     * The instance's previous port when this process already holds it for the instance, or when
+     * nothing else holds it; otherwise a new one.
+     */
     private int claimPort(int previous, String instanceId) {
+        if (previous > 0 && instanceId.equals(portOwners.get(previous))) {
+            return previous;
+        }
         int port = previous > 0 && portAllocator.reclaim(previous) ? previous
                 : portAllocator.allocate(config.services().compute().sshBasePort(),
                 config.services().compute().sshMaxPort());
@@ -342,6 +360,20 @@ public class ComputeInstanceManager {
                 "chown -R \"$FLOCI_USER\" \"$home/.ssh\"",
                 "[ -x /usr/sbin/sshd ] || exit 4"));
         return List.of("sh", "-c", String.join("\n", lines));
+    }
+
+    static List<String> userDataScript(int timeoutSeconds) {
+        String run = "timeout -k " + USER_DATA_KILL_AFTER_SECONDS + " " + timeoutSeconds + " " + USER_DATA_PATH;
+        return List.of("sh", "-c", String.join("\n",
+                "set -e",
+                "mkdir -p /var/lib/floci",
+                "printf '%s' \"$FLOCI_USER_DATA\" > " + USER_DATA_PATH,
+                "chmod 700 " + USER_DATA_PATH,
+                "if command -v timeout >/dev/null 2>&1; then",
+                "  exec " + run + " >> " + USER_DATA_LOG + " 2>&1",
+                "fi",
+                "echo 'floci-oci: timeout(1) is missing; user_data runs without a time limit' >> " + USER_DATA_LOG,
+                "exec " + USER_DATA_PATH + " >> " + USER_DATA_LOG + " 2>&1"));
     }
 
     static List<String> startSshdScript() {

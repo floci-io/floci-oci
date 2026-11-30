@@ -11,8 +11,10 @@ import java.util.Map;
  * One Compute instance. The fields floci-oci acts on are typed; the blocks it validates and echoes as
  * sent ({@code shapeConfig}, {@code sourceDetails}, {@code launchOptions}, {@code agentConfig}, ...)
  * live in {@link #attributes} in their Instance wire shape (oci-go-sdk/core/instance.go).
- * {@code privateIp} is the address of the primary VNIC, which is how the metadata service tells its
- * callers apart; {@code sshHostPort} is the host port published for the container's port 22.
+ * {@code privateIp} is the address of the primary VNIC; {@code containerIp} is the address of the
+ * running container, set once it is up and cleared when it stops or goes away, which is how the
+ * metadata service tells its callers apart; {@code sshHostPort} is the host port published for the
+ * container's port 22.
  */
 @RegisterForReflection
 public class StoredInstance {
@@ -41,6 +43,7 @@ public class StoredInstance {
     private String bootVolumeAttachmentId;
     private boolean vnicAddressFromWorkload;
     private String privateIp;
+    private String containerIp;
     private String dockerName;
     private int sshHostPort;
     private boolean userDataRan;
@@ -243,6 +246,14 @@ public class StoredInstance {
 
     public void setPrivateIp(String privateIp) {
         this.privateIp = privateIp;
+    }
+
+    public String getContainerIp() {
+        return containerIp;
+    }
+
+    public void setContainerIp(String containerIp) {
+        this.containerIp = containerIp;
     }
 
     public String getDockerName() {

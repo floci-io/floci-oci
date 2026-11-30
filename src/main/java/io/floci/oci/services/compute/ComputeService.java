@@ -82,6 +82,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             "SENDDIAGNOSTICINTERRUPT", "DIAGNOSTICREBOOT", "REBOOTMIGRATE");
     private static final Set<String> FAULT_DOMAINS = Set.of("FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3");
     private static final Set<String> GONE = Set.of("TERMINATING", "TERMINATED");
+    private static final Set<String> NO_CONTAINER_ADDRESS = Set.of("STOPPING", "STOPPED", "TERMINATING", "TERMINATED");
     static final List<String> ECHOED_BLOCKS = List.of("launchOptions", "agentConfig", "availabilityConfig",
             "instanceOptions", "platformConfig", "preemptibleInstanceConfig");
     private static final DateTimeFormatter NAME_STAMP =
@@ -531,6 +532,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     .orElseThrow(() -> OciException.invalidParameter("Invalid shape: " + target));
             shapeConfig = ComputeCatalog.shapeConfig(shape, shapeConfigRequest);
         }
+        Map<String, Map<String, Object>> blocks = new LinkedHashMap<>();
+        for (String block : ECHOED_BLOCKS) {
+            Map<String, Object> value = ComputeRequests.map(d, block);
+            if (value != null) {
+                Map<String, Object> current = ComputeRequests.map(instance.getAttributes(), block);
+                Map<String, Object> merged = new LinkedHashMap<>(current != null ? current : Map.of());
+                merged.putAll(value);
+                blocks.put(block, merged);
+            }
+        }
+        // Everything is validated: nothing below can refuse the request halfway through.
         if (displayName != null) {
             instance.setDisplayName(displayName);
         }
@@ -553,15 +565,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             instance.setShape(shape.name());
             instance.getAttributes().put("shapeConfig", shapeConfig);
         }
-        for (String block : ECHOED_BLOCKS) {
-            Map<String, Object> value = ComputeRequests.map(d, block);
-            if (value != null) {
-                Map<String, Object> current = ComputeRequests.map(instance.getAttributes(), block);
-                Map<String, Object> merged = new LinkedHashMap<>(current != null ? current : Map.of());
-                merged.putAll(value);
-                instance.getAttributes().put(block, merged);
-            }
-        }
+        instance.getAttributes().putAll(blocks);
         touch(instance);
         String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
                 List.of(resource("UPDATED", id)));
@@ -642,14 +646,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * TerminateInstance: TERMINATING, then TERMINATED once the container is gone. The VNIC is
      * deleted and the boot volume terminated unless {@code preserveBootVolume}, in which case it
-     * stays AVAILABLE. Terminating an instance that is already terminating or terminated changes
-     * nothing (inferred).
+     * stays AVAILABLE. When Docker refuses to remove the container the instance stays TERMINATING
+     * with the error in {@code lifecycleDetails}, keeps its VNIC and port, and its work request
+     * FAILED; terminating it again retries. Terminating an instance that is already terminated, or
+     * whose termination is still running, changes nothing (inferred).
      */
     public synchronized String terminate(String id, String ifMatch, Boolean preserveBootVolume) {
         StoredInstance instance = get(id);
         Etags.checkIfMatch(ifMatch, instance.getEtag());
         List<StoredWorkRequest.Resource> resources = List.of(resource("DELETED", id));
-        if (GONE.contains(instance.getLifecycleState())) {
+        boolean retry = "TERMINATING".equals(instance.getLifecycleState()) && instance.getWorkRequestId() == null;
+        if (GONE.contains(instance.getLifecycleState()) && !retry) {
             return workRequests.succeeded(WR_SERVICE, "TerminateInstance", instance.getCompartmentId(), resources);
         }
         boolean preserve = Boolean.TRUE.equals(preserveBootVolume);
@@ -669,15 +676,25 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     // ── Metadata service ───────────────────────────────────────────────────────
 
-    /** The instance whose primary VNIC has {@code address}, in any tenancy and region. */
+    /**
+     * The RUNNING instance whose container has {@code address} now, in any tenancy and region. Docker
+     * hands a stopped container's address to the next one it starts, so only a running container's
+     * current address counts, and an address two records claim answers nothing rather than a guess.
+     */
     public synchronized Optional<StoredInstance> instanceAt(String address) {
         if (address == null || address.isBlank()) {
             return Optional.empty();
         }
-        return TenancyAwareStorageBackend.scanAll(instances).stream()
-                .filter(i -> !"TERMINATED".equals(i.getLifecycleState()))
-                .filter(i -> address.equals(i.getPrivateIp()))
-                .findFirst();
+        List<StoredInstance> matches = TenancyAwareStorageBackend.scanAll(instances).stream()
+                .filter(i -> "RUNNING".equals(i.getLifecycleState()))
+                .filter(i -> address.equals(i.getContainerIp()))
+                .toList();
+        if (matches.size() > 1) {
+            LOG.warnv("{0} compute instances claim the address {1}; the metadata service answers none of them",
+                    String.valueOf(matches.size()), address);
+            return Optional.empty();
+        }
+        return matches.stream().findFirst();
     }
 
     // ── Background work ────────────────────────────────────────────────────────
@@ -805,17 +822,22 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         synchronized (this) {
             StoredInstance instance = instances.get(id).orElse(null);
-            if (instance == null || !pending.equals(instance.getLifecycleState())) {
+            if (instance != null && pending.equals(instance.getLifecycleState())) {
+                if (failure == null) {
+                    instance.setLifecycleDetails(null);
+                    transition(instance, done);
+                } else {
+                    instance.setLifecycleDetails(Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
+                    transition(instance, "STOPPED");
+                }
                 return;
             }
-            if (failure == null) {
-                instance.setLifecycleDetails(null);
-                transition(instance, done);
-            } else {
-                instance.setLifecycleDetails(Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
-                transition(instance, "STOPPED");
+            if (instance != null) {
+                return;
             }
         }
+        // A reset forgot the instance while this step ran: remove what the step may have started.
+        cleanUp(current);
     }
 
     @FunctionalInterface
@@ -841,11 +863,19 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 return;
             }
             instance.setWorkRequestId(null);
+            if (failure != null) {
+                // The container, its VNIC and its SSH port stay; TerminateInstance can be sent again.
+                String message = "The instance container could not be removed: "
+                        + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+                instance.setLifecycleDetails(message);
+                touch(instance);
+                workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "FAILED",
+                        List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", message)));
+                return;
+            }
+            instance.setLifecycleDetails(null);
             markTerminated(instance, Boolean.TRUE.equals(instance.getAttributes().remove("preserveBootVolume")));
-            workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId,
-                    failure == null ? "SUCCEEDED" : "FAILED",
-                    failure == null ? List.of() : List.of(new StoredWorkRequest.ErrorEntry("InternalServerError",
-                            Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()))));
+            workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "SUCCEEDED");
         }
     }
 
@@ -875,6 +905,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     private synchronized void recordIp(String id, String ip) {
         instances.get(id).ifPresent(instance -> {
+            instance.setContainerIp(ip);
             if (instance.isVnicAddressFromWorkload()) {
                 networkReferences.setVnicPrivateIp(instance.getVnicId(), ip);
                 instance.setPrivateIp(ip);
@@ -895,12 +926,20 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
-     * After a restart of floci-oci, per instance: a launch that was running failed; a pending
+     * After a restart of floci-oci, the SSH port of every instance that is not TERMINATED is
+     * reserved first; then per instance: a launch that was running failed; a pending
      * terminate finishes; a RUNNING, STARTING or STOPPING instance has its container started or
      * stopped again.
      */
-    private void restartPersisted() {
-        for (StoredInstance instance : TenancyAwareStorageBackend.scanAll(instances)) {
+    void restartPersisted() {
+        List<StoredInstance> retained = TenancyAwareStorageBackend.scanAll(instances);
+        // A STOPPED instance keeps its SSH port for its next start, so no launch may take it.
+        for (StoredInstance instance : retained) {
+            if (!"TERMINATED".equals(instance.getLifecycleState()) && instance.getSshHostPort() > 0) {
+                manager.reservePort(instance.getSshHostPort(), instance.getId());
+            }
+        }
+        for (StoredInstance instance : retained) {
             if (instance.getTenancyId() != null) {
                 partitions.runAs(instance.getTenancyId(), instance.getRegion(), () -> resume(instance.getId()));
             }
@@ -982,6 +1021,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     private StoredInstance transition(StoredInstance instance, String state) {
         instance.setLifecycleState(state);
+        if (NO_CONTAINER_ADDRESS.contains(state)) {
+            instance.setContainerIp(null);
+        }
         touch(instance);
         return instance;
     }

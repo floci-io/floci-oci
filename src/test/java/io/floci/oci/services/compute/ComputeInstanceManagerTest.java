@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -143,6 +144,43 @@ class ComputeInstanceManagerTest {
         assertEquals(3, manager.runUserData(instance(), "#!/bin/sh\nexit 3\n"));
         verify(lifecycle).exec(eq(manager.containerName(instance())), eq(List.of("FLOCI_USER_DATA=#!/bin/sh\nexit 3\n")),
                 anyList(), any());
+    }
+
+    @Test
+    void userDataRunsUnderTheGuestsTimeoutSoTheScriptAndItsChildrenStop() {
+        manager.runUserData(instance(), "#!/bin/sh\nsleep 900\n");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> command = ArgumentCaptor.forClass(List.class);
+        verify(lifecycle).exec(anyString(), anyList(), command.capture(), eq(Duration.ofSeconds(615)));
+        String script = command.getValue().get(2);
+        assertTrue(script.contains("exec timeout -k 5 600 /var/lib/floci/user-data >> /var/log/cloud-init-output.log 2>&1"),
+                script);
+        assertTrue(script.indexOf("command -v timeout") < script.indexOf("exec timeout"), script);
+    }
+
+    @Test
+    void aRecreatedContainerKeepsThePortTheInstanceAlreadyHolds() {
+        StoredInstance instance = instance();
+        instance.setSshHostPort(manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+
+        assertEquals(12201, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        verify(ports, times(1)).allocate(12200, 12299);
+        verify(ports, never()).reclaim(anyInt());
+        verify(ports, never()).release(anyInt());
+    }
+
+    @Test
+    void aReservedPortIsTheOneTheInstanceStartsOnAfterARestart() {
+        StoredInstance instance = instance();
+        instance.setSshHostPort(12250);
+        manager.reservePort(12250, instance.getId());
+
+        assertEquals(12250, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        verify(ports).markReserved(12250);
+        verify(ports, never()).allocate(anyInt(), anyInt());
+        manager.remove(instance);
+        verify(ports).release(12250);
     }
 
     @Test
