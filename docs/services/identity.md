@@ -93,6 +93,9 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
   (`No permissions found`), a compartment name or OCID that does not exist, and a `service`
   subject that does not exist. A group or dynamic group that does not exist is accepted, as on
   real OCI. `define`, `admit` and `endorse` statements are accepted without being parsed.
+- `any` and `all` blocks nest at most 100 deep; a deeper condition is `400 InvalidParameter`. The
+  limit and its error are emulator choices: real OCI accepts 3,000 levels and answers
+  `500 InternalError` at 10,000.
 - Policies are not enforced: every request is allowed whatever the statements say.
 - Real OCI checks the syntax of a statement before the home region: a malformed statement sent to
   another region is `400 InvalidParameter` there. floci-oci answers `403 NotAllowed` first.

@@ -210,6 +210,21 @@ class PolicyStatementParserTest {
         assertEquals("Invalid parameter", messageOf(base + " where all { request.region = 'phx'"));
     }
 
+    private static String nested(int depth) {
+        return "Allow group A to manage buckets in tenancy where " + "all {".repeat(depth) + "request.region = 'phx'"
+                + "}".repeat(depth);
+    }
+
+    @Test
+    void conditionBlocksNestAtMost100Deep() {
+        assertTrue(PolicyStatementParser.parse(nested(100)).isPresent());
+        assertEquals("Invalid parameter", messageOf(nested(101)));
+        assertEquals("Invalid parameter", messageOf(nested(100_000)));
+        assertTrue(PolicyStatementParser.parse("Allow group A to manage buckets in tenancy where all { "
+                + "all {".repeat(99) + "request.region = 'phx'" + "}".repeat(99)
+                + ", " + "any {".repeat(99) + "request.region = 'iad'" + "}".repeat(99) + " }").isPresent());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "Allow group A to manage buckets in region phx",

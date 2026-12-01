@@ -38,6 +38,8 @@ public final class PolicyStatementParser {
     private static final Set<String> VERBS = Set.of("inspect", "read", "use", "manage");
     private static final Set<String> CROSS_TENANCY = Set.of("define", "admit", "endorse");
     private static final String PUNCTUATION = "{}(),";
+    /** Keeps a statement of nothing but nested blocks from exhausting the stack; real OCI accepts 3,000 levels. */
+    private static final int MAX_CONDITION_DEPTH = 100;
 
     /**
      * One parsed {@code Allow} or {@code Deny} statement of the OCI policy language:
@@ -104,6 +106,7 @@ public final class PolicyStatementParser {
     private final String statement;
     private final List<Token> tokens;
     private int next;
+    private int conditionDepth;
 
     private PolicyStatementParser(String statement) {
         this.statement = statement;
@@ -232,6 +235,9 @@ public final class PolicyStatementParser {
 
     private Condition condition() {
         if (peekIs(TokenKind.WORD) && Set.of("any", "all").contains(peekWord()) && nextIs(1, "{")) {
+            if (++conditionDepth > MAX_CONDITION_DEPTH) {
+                throw OciException.invalidParameter("Invalid parameter");
+            }
             boolean all = "all".equals(word());
             List<Condition> conditions = new ArrayList<>();
             next++;
@@ -241,6 +247,7 @@ public final class PolicyStatementParser {
             if (!skip("}")) {
                 throw OciException.invalidParameter("Invalid parameter");
             }
+            conditionDepth--;
             return new Group(all, conditions);
         }
         String variable = take(TokenKind.WORD).text();
