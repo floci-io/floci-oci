@@ -148,6 +148,51 @@ class IdentityRestIntegrationTest {
                 .body("statements", hasSize(1))
                 .extract().path("id");
 
+        given()
+            .contentType("application/json")
+            .body(Map.of("statements", List.of("this is not a policy statement")))
+            .when().put("/20160918/policies/" + id)
+            .then()
+                .statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("Failed to parse policy due to an issue with token: this at character: 0"));
+        given().when().get("/20160918/policies/" + id)
+            .then().statusCode(200)
+                .body("statements[0]", equalTo("Allow group admins to manage all-resources in tenancy"));
+
+        given().when().delete("/20160918/policies/" + id).then().statusCode(204);
+    }
+
+    @Test
+    void policyWithInvalidStatementIs400() {
+        given()
+            .contentType("application/json")
+            .body(Map.of("compartmentId", TENANCY, "name", "it-policy-syntax", "description", "d",
+                    "statements", List.of("Allow group admins to manage all-resources in tenancy",
+                            "Allow group admins to destroy all-resources in tenancy")))
+            .when().post("/20160918/policies")
+            .then()
+                .statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidParameter"))
+                .body("message",
+                        equalTo("no permissions found for metaverb: destroy and resource-kind: all-resources"));
+    }
+
+    @Test
+    void denyStatementWithConditionsIsStoredVerbatim() {
+        String statement = "Deny any-user to manage buckets in tenancy where all { "
+                + "request.operation = 'DeleteBucket', request.operation != /List*/ }";
+        String id = given()
+                .contentType("application/json")
+                .body(Map.of("compartmentId", TENANCY, "name", "it-policy-deny-" + System.nanoTime(),
+                        "description", "d", "statements", List.of(statement)))
+            .when().post("/20160918/policies")
+            .then().statusCode(200)
+                .body("statements[0]", equalTo(statement))
+                .extract().path("id");
+
         given().when().delete("/20160918/policies/" + id).then().statusCode(204);
     }
 
