@@ -1,0 +1,173 @@
+package io.floci.oci.services.compute;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ComputeCloudConfigTest {
+
+    private static final String CONFIG = String.join("\n",
+            "#cloud-config",
+            "bootcmd:",
+            "  - echo boot > /tmp/boot",
+            "groups:",
+            "  - admins",
+            "  - ops: [opc]",
+            "users:",
+            "  - default",
+            "  - name: app",
+            "    gecos: App User",
+            "    shell: /bin/bash",
+            "    groups: admins, wheel",
+            "    sudo: ALL=(ALL) NOPASSWD:ALL",
+            "    ssh_authorized_keys:",
+            "      - ssh-ed25519 AAAA app",
+            "ssh_authorized_keys:",
+            "  - ssh-ed25519 AAAA extra",
+            "write_files:",
+            "  - path: /etc/app/config.ini",
+            "    content: |",
+            "      name='quoted'",
+            "    permissions: '0600'",
+            "    owner: app:app",
+            "  - path: /etc/app/blob",
+            "    encoding: b64",
+            "    content: aGVsbG8=",
+            "  - path: /etc/app/late",
+            "    content: late",
+            "    defer: true",
+            "  - path: /etc/app/zipped",
+            "    encoding: gz+b64",
+            "    content: H4sI",
+            "timezone: Europe/Madrid",
+            "package_update: true",
+            "packages:",
+            "  - git",
+            "  - [nginx, 1.20.1]",
+            "runcmd:",
+            "  - echo \"it's done\" > /tmp/done",
+            "  - [touch, /tmp/argv]",
+            "hostname: web1",
+            "final_message: all set",
+            "");
+
+    private static String script() {
+        return ComputeCloudConfig.toScript(CONFIG, "opc").text();
+    }
+
+    @Test
+    void theScriptIsValidShell() throws Exception {
+        Process check = new ProcessBuilder("sh", "-n").redirectErrorStream(true).start();
+        try (OutputStream in = check.getOutputStream()) {
+            in.write(script().getBytes(StandardCharsets.UTF_8));
+        }
+        assertTrue(check.waitFor(10, TimeUnit.SECONDS));
+        assertEquals(0, check.exitValue(), new String(check.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void modulesRunInCloudInitOrder() {
+        String script = script();
+        int boot = script.indexOf("echo boot > /tmp/boot");
+        int file = script.indexOf("/etc/app/config.ini");
+        int users = script.indexOf("useradd -m -s '/bin/bash' -c 'App User' 'app'");
+        int packages = script.indexOf("dnf install -y 'git' 'nginx-1.20.1'");
+        int deferred = script.indexOf("/etc/app/late");
+        int runcmd = script.indexOf("it'\\''s done");
+        assertTrue(script.startsWith("#!/bin/sh\n"));
+        assertTrue(boot > 0 && boot < file && file < users && users < packages && packages < deferred
+                && deferred < runcmd, script);
+        assertTrue(script.contains("apt-get install -y -q 'git' 'nginx=1.20.1'"));
+        assertTrue(script.contains("dnf makecache -y"));
+        assertTrue(script.contains("'touch' '/tmp/argv'"));
+        assertTrue(script.endsWith("echo 'floci-oci: #cloud-config applied'\n"));
+    }
+
+    @Test
+    void usersGroupsAndKeysAreCreated() {
+        String script = script();
+        assertTrue(script.contains("getent group 'admins' >/dev/null || groupadd 'admins'"));
+        assertTrue(script.contains("usermod -aG 'ops' 'opc'"));
+        assertTrue(script.contains("usermod -aG 'wheel' 'app'"));
+        assertTrue(script.contains("printf '%s %s\\n' 'app' 'ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers.d/90-cloud-init-users"));
+        assertTrue(script.contains("printf '%s\\n' 'ssh-ed25519 AAAA app'"));
+        assertTrue(script.contains("home=$(getent passwd 'opc' | cut -d: -f6)"), "top-level keys go to the default user");
+        assertTrue(script.contains("printf '%s\\n' 'ssh-ed25519 AAAA extra'"));
+    }
+
+    @Test
+    void filesAreWrittenFromBase64WithTheirModeAndOwner() {
+        String script = script();
+        assertTrue(script.contains("printf '%s' 'bmFtZT0ncXVvdGVkJwo=' | base64 -d > '/etc/app/config.ini'"), script);
+        assertTrue(script.contains("chmod '0600' '/etc/app/config.ini'"));
+        assertTrue(script.contains("chown 'app:app' '/etc/app/config.ini'"));
+        assertTrue(script.contains("printf '%s' 'aGVsbG8=' | base64 -d > '/etc/app/blob'"));
+        assertTrue(script.contains("write_files encoding gz+b64 of /etc/app/zipped is not supported"));
+        assertTrue(script.contains("ln -sf /usr/share/zoneinfo/Europe/Madrid /etc/localtime"));
+    }
+
+    @Test
+    void unsupportedKeysAreNamed() {
+        ComputeCloudConfig.Script script = ComputeCloudConfig.toScript(CONFIG, "opc");
+        assertEquals(List.of("hostname"), script.ignored());
+        assertTrue(script.text().contains("#cloud-config keys not applied: hostname"));
+        assertTrue(script.text().contains("echo 'all set'"));
+    }
+
+    /** Runs a generated script with {@code sh} and returns its output. */
+    private static String run(String script) throws Exception {
+        Process process = new ProcessBuilder("sh").redirectErrorStream(true).start();
+        try (OutputStream in = process.getOutputStream()) {
+            in.write(script.getBytes(StandardCharsets.UTF_8));
+        }
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aFailedCommandReportsItsExitCode() throws Exception {
+        String output = run(ComputeCloudConfig.toScript(
+                "#cloud-config\nruncmd:\n  - [sh, -c, 'exit 3']\n  - echo after\n", "opc").text());
+
+        assertTrue(output.contains("floci-oci: runcmd command failed with exit 3"), output);
+        assertTrue(output.contains("after"), "the next command still runs: " + output);
+    }
+
+    @Test
+    void aModuleStopsAtItsFirstFailingStepAndReportsIt(@TempDir Path dir) throws Exception {
+        Path broken = dir.resolve("broken");
+        Path next = dir.resolve("next");
+        String config = String.join("\n",
+                "#cloud-config",
+                "write_files:",
+                "  - path: " + broken,
+                "    encoding: b64",
+                "    content: '@@@ not base64 @@@'",
+                "  - path: " + next,
+                "    content: written",
+                "");
+
+        String output = run(ComputeCloudConfig.toScript(config, "opc").text());
+
+        assertTrue(output.contains("floci-oci: cloud-config write_files " + broken + " failed"),
+                "a failing step before the last one is reported: " + output);
+        assertEquals("written", Files.readString(next), "the next module still runs");
+    }
+
+    @Test
+    void unreadableConfigIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> ComputeCloudConfig.toScript("#cloud-config\n- a\n- b\n", "opc"));
+        assertThrows(IllegalArgumentException.class, () -> ComputeCloudConfig.toScript("#cloud-config\nkey: [unclosed\n", "opc"));
+        assertThrows(IllegalArgumentException.class,
+                () -> ComputeCloudConfig.toScript("#cloud-config\nruncmd: {a: b}\n", "opc"));
+        assertEquals(List.of(), ComputeCloudConfig.toScript("#cloud-config\n", "opc").ignored());
+    }
+}

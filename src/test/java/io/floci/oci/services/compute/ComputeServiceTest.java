@@ -11,6 +11,8 @@ import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
+import io.floci.oci.services.compute.model.StoredVolume;
+import io.floci.oci.services.compute.model.StoredVolumeAttachment;
 import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -55,6 +58,8 @@ class ComputeServiceTest {
     private InMemoryStorage<String, StoredVnicAttachment> vnicAttachments;
     private InMemoryStorage<String, StoredBootVolume> bootVolumes;
     private InMemoryStorage<String, StoredBootVolumeAttachment> bootAttachments;
+    private InMemoryStorage<String, StoredVolume> volumes;
+    private InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments;
     private ComputeService mock;
     private ComputeService real;
 
@@ -71,7 +76,7 @@ class ComputeServiceTest {
         network = mock(NetworkReferences.class);
         lenient().when(network.attachVnic(any())).thenReturn(VNIC);
         manager = mock(ComputeInstanceManager.class);
-        lenient().when(manager.start(any(), any(), anyMap()))
+        lenient().when(manager.start(any(), any(), anyMap(), anyList()))
                 .thenReturn(new ComputeInstanceManager.Started("172.18.0.9", 12200));
         lenient().when(manager.containerName(any())).thenReturn("floci-oci-compute-x");
         clock = new MutableClock();
@@ -79,12 +84,14 @@ class ComputeServiceTest {
         vnicAttachments = new InMemoryStorage<>();
         bootVolumes = new InMemoryStorage<>();
         bootAttachments = new InMemoryStorage<>();
+        volumes = new InMemoryStorage<>();
+        volumeAttachments = new InMemoryStorage<>();
         mock = service(null);
         real = service(manager);
     }
 
     private ComputeService service(ComputeInstanceManager withManager) {
-        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config, null,
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments, config, null,
                 workRequests, withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, Runnable::run);
     }
@@ -157,7 +164,8 @@ class ComputeServiceTest {
 
         Map<String, Object> bootVolume = details();
         bootVolume.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", "ocid1.bootvolume.oc1.iad.x"));
-        assertEquals(501, assertThrows(OciException.class, () -> mock.launch(bootVolume)).getHttpStatus());
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound",
+                assertThrows(OciException.class, () -> mock.launch(bootVolume)).getCode());
 
         Map<String, Object> badShape = details();
         badShape.put("shape", "VM.Nope");
@@ -259,7 +267,7 @@ class ComputeServiceTest {
         assertEquals(12200, instance.getSshHostPort());
         assertEquals("SUCCEEDED", workRequest(launched.workRequestId()).getStatus());
         InOrder order = inOrder(manager, network);
-        order.verify(manager).start(any(), eq(ComputeCatalog.IMAGES.get(0)), anyMap());
+        order.verify(manager).start(any(), eq(ComputeCatalog.IMAGES.get(0)), anyMap(), anyList());
         order.verify(network).setVnicPrivateIp(VNIC, "172.18.0.9");
         order.verify(manager).provision(any(), eq("opc"), eq("ssh-ed25519 AAAA test"));
         order.verify(manager).runUserData(any(), eq(script));
@@ -272,8 +280,34 @@ class ComputeServiceTest {
     }
 
     @Test
+    void cloudConfigUserDataRunsAsTheScriptFlociBuildsFromIt() {
+        Map<String, Object> details = details();
+        String config = "#cloud-config\nruncmd:\n  - echo from-cloud-config > /tmp/marker\nhostname: web\n";
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(config.getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        ArgumentCaptor<String> script = ArgumentCaptor.forClass(String.class);
+        verify(manager).runUserData(any(), script.capture());
+        assertTrue(script.getValue().startsWith("#!/bin/sh\n"));
+        assertTrue(script.getValue().contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
+    }
+
+    @Test
+    void unreadableCloudConfigIsNotRun() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder()
+                .encodeToString("#cloud-config\n- not\n- a mapping\n".getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        verify(manager, never()).runUserData(any(), anyString());
+    }
+
+    @Test
     void realModeLaunchFailureTerminatesTheInstanceAndFailsTheWorkRequest() {
-        when(manager.start(any(), any(), anyMap())).thenThrow(new IllegalStateException("pull failed"));
+        when(manager.start(any(), any(), anyMap(), anyList())).thenThrow(new IllegalStateException("pull failed"));
         ComputeService.Changed launched = real.launch(details());
 
         assertEquals("TERMINATED", real.get(launched.instance().getId()).getLifecycleState());
@@ -322,7 +356,7 @@ class ComputeServiceTest {
         when(manager.resume(any())).thenReturn(Optional.empty());
 
         assertEquals("RUNNING", afterAction(id, "START"));
-        verify(manager, times(2)).start(any(), any(), anyMap());
+        verify(manager, times(2)).start(any(), any(), anyMap(), anyList());
     }
 
     @Test
@@ -468,8 +502,8 @@ class ComputeServiceTest {
     void aLongUserDataScriptNeverHoldsBackStopOrTerminate() throws Exception {
         ExecutorService pool = Executors.newCachedThreadPool();
         try {
-            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config,
-                    null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
+                    volumeAttachments, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptInterrupted = new CountDownLatch(1);
@@ -511,8 +545,8 @@ class ComputeServiceTest {
     void userDataThatEndsAfterTerminateChangesNothing() throws Exception {
         ExecutorService pool = Executors.newCachedThreadPool();
         try {
-            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config,
-                    null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
+                    volumeAttachments, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptEnded = new CountDownLatch(1);
@@ -541,7 +575,7 @@ class ComputeServiceTest {
             assertEquals("TERMINATED", after.getLifecycleState());
             assertNull(after.getWorkRequestId());
             verify(manager).remove(any());
-            verify(manager, times(1)).start(any(), any(), anyMap());
+            verify(manager, times(1)).start(any(), any(), anyMap(), anyList());
         } finally {
             pool.shutdownNow();
         }

@@ -47,6 +47,7 @@ public class StoredInstance {
     private String dockerName;
     private int sshHostPort;
     private boolean userDataRan;
+    private List<String> mountedAttachmentIds = new ArrayList<>();
     private Map<String, String> metadata = new LinkedHashMap<>();
     private Map<String, Object> extendedMetadata = new LinkedHashMap<>();
     private Map<String, String> freeformTags = new LinkedHashMap<>();
@@ -318,5 +319,14 @@ public class StoredInstance {
 
     public void setAttributes(Map<String, Object> attributes) {
         this.attributes = attributes;
+    }
+
+    /** The volume attachments whose volumes the current container has mounted. */
+    public List<String> getMountedAttachmentIds() {
+        return mountedAttachmentIds;
+    }
+
+    public void setMountedAttachmentIds(List<String> mountedAttachmentIds) {
+        this.mountedAttachmentIds = mountedAttachmentIds;
     }
 }

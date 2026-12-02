@@ -22,6 +22,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,9 +54,14 @@ public class ComputeInstanceManager {
      * default {@code NET_BIND_SERVICE}.
      */
     static final String METADATA_RELAY_CAPABILITY = "NET_ADMIN";
+    private static final String BOOT_IMAGE_TAG = "latest";
 
     /** What a started container reports: its address on the Docker network and its SSH host port. */
     record Started(String privateIp, int sshHostPort) {
+    }
+
+    /** A block volume's Docker named volume, mounted at {@code path} in the instance container. */
+    record VolumeMount(String volumeId, String path, boolean readOnly) {
     }
 
     private final EmulatorConfig config;
@@ -82,6 +88,21 @@ public class ComputeInstanceManager {
         return ContainerStorageHelper.dockerName(config, "compute-" + instance.getId());
     }
 
+    /** The Docker named volume that backs the block volume {@code volumeId}. */
+    String volumeName(String volumeId) {
+        return ContainerStorageHelper.dockerName(config, "compute-volume-" + volumeId);
+    }
+
+    /**
+     * The local image that holds the filesystem of boot volume {@code bootVolumeId}, committed from
+     * its instance's container whenever that container is created again or terminated with its boot
+     * volume preserved.
+     */
+    String bootImage(String bootVolumeId) {
+        return ContainerStorageHelper.dockerName(config, "compute-boot-" + bootVolumeId).toLowerCase(Locale.ROOT)
+                + ":" + BOOT_IMAGE_TAG;
+    }
+
     /** The Docker image an instance of {@code image} runs. */
     String dockerImage(ComputeCatalog.Image image) {
         String template = image.family() == ComputeCatalog.Family.UBUNTU
@@ -91,13 +112,24 @@ public class ComputeInstanceManager {
     }
 
     /**
-     * Pulls the image and starts the instance's container. The image is pulled before a port is
-     * claimed, so a slow first pull holds nothing. On failure the container is removed and the
-     * port released before the exception propagates.
+     * Starts the instance's container from its boot volume's committed image when there is one, or
+     * else from the platform image, pulled first, with {@code volumes} mounted. The image is pulled
+     * before a port is claimed, so a slow first pull holds nothing. On failure the container is
+     * removed and the port released before the exception propagates.
      */
-    Started start(StoredInstance instance, ComputeCatalog.Image image, Map<String, Object> shapeConfig) {
-        String dockerImage = containerBuilder.resolveImage(dockerImage(image));
-        images.ensureImageExists(dockerImage);
+    Started start(StoredInstance instance, ComputeCatalog.Image image, Map<String, Object> shapeConfig,
+                  List<VolumeMount> volumes) {
+        String bootImage = bootImage(instance.getBootVolumeId());
+        String dockerImage;
+        if (lifecycle.imageExists(bootImage)) {
+            dockerImage = bootImage;
+        } else {
+            dockerImage = containerBuilder.resolveImage(dockerImage(image));
+            images.ensureImageExists(dockerImage);
+        }
+        for (VolumeMount volume : volumes) {
+            lifecycle.ensureVolume(volumeName(volume.volumeId()));
+        }
         String name = containerName(instance);
         lifecycle.removeIfExists(name);
         int hostPort = claimPort(instance.getSshHostPort(), instance.getId());
@@ -111,10 +143,14 @@ public class ComputeInstanceManager {
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, instance.getId(),
                             instance.getCompartmentId(), instance.getRegion()))
                     .withEnv("OCI_METADATA_BASE_URL", metadataBaseUrl())
+                    .withEnv("OCI_SDK_AUTH_CLIENT_REGION_URL", reachableEndpoint.baseUrl())
                     .withCmd(List.of("tail", "-f", "/dev/null"))
                     .withPortBinding(SSH_PORT, hostPort);
             if (config.services().compute().metadataProxy()) {
                 builder.withCapAdd(METADATA_RELAY_CAPABILITY);
+            }
+            for (VolumeMount volume : volumes) {
+                builder.withNamedVolume(volumeName(volume.volumeId()), volume.path(), volume.readOnly());
             }
             if (shapeConfig.get("memoryInGBs") instanceof Number memory) {
                 builder.withMemoryBytes((long) (memory.doubleValue() * BYTES_PER_GB));
@@ -218,12 +254,6 @@ public class ComputeInstanceManager {
         return result.exitCode();
     }
 
-    /** Whether the image has cloud-init, which then gets {@code #cloud-config} user data. */
-    boolean hasCloudInit(StoredInstance instance) {
-        return exec(instance, List.of(), List.of("sh", "-c", "command -v cloud-init >/dev/null 2>&1"),
-                Duration.ofSeconds(10)).succeeded();
-    }
-
     /** Stops the container; one that is gone or already stopped is fine. */
     void stop(StoredInstance instance) {
         try {
@@ -259,6 +289,31 @@ public class ComputeInstanceManager {
         lifecycle.restart(containerName(instance), STOP_TIMEOUT_SECONDS);
         startServices(instance);
         return containerIp(containerName(instance), null);
+    }
+
+    /**
+     * Commits the container's filesystem to its boot volume's image, so the next container of that
+     * boot volume starts from it. A container that is gone leaves the image as it was.
+     */
+    void commitBootVolume(StoredInstance instance) {
+        String name = containerName(instance);
+        if (lifecycle.findByName(name).isEmpty()) {
+            LOG.debugv("Compute instance {0} has no container to commit", instance.getId());
+            return;
+        }
+        String image = bootImage(instance.getBootVolumeId());
+        int colon = image.lastIndexOf(':');
+        lifecycle.commit(name, image.substring(0, colon), image.substring(colon + 1));
+    }
+
+    /** Removes the committed image of a boot volume, if any. */
+    void removeBootVolume(String bootVolumeId) {
+        lifecycle.removeImage(bootImage(bootVolumeId));
+    }
+
+    /** Removes the Docker named volume of a block volume, failing when Docker still uses it. */
+    void removeVolume(String volumeId) {
+        lifecycle.deleteVolume(volumeName(volumeId));
     }
 
     /** Removes the container and releases its SSH port. */
@@ -363,13 +418,28 @@ public class ComputeInstanceManager {
                 "mkdir -p /etc/sudoers.d",
                 "printf '%s ALL=(ALL) NOPASSWD:ALL\\n' \"$FLOCI_USER\" > /etc/sudoers.d/90-floci-users",
                 "chmod 440 /etc/sudoers.d/90-floci-users",
-                "home=$(getent passwd \"$FLOCI_USER\" | cut -d: -f6)",
-                "mkdir -p \"$home/.ssh\"",
-                "printf '%s\\n' \"$FLOCI_SSH_KEYS\" > \"$home/.ssh/authorized_keys\"",
-                "chmod 700 \"$home/.ssh\" && chmod 600 \"$home/.ssh/authorized_keys\"",
+                "home=$(getent passwd \"$FLOCI_USER\" | cut -d: -f6)"));
+        lines.addAll(authorizedKeysLines());
+        lines.addAll(List.of(
                 "chown -R \"$FLOCI_USER\" \"$home/.ssh\"",
                 "[ -x /usr/sbin/sshd ] || exit 4"));
         return List.of("sh", "-c", String.join("\n", lines));
+    }
+
+    /**
+     * Adds each of {@code $FLOCI_SSH_KEYS} that {@code $home/.ssh/authorized_keys} lacks, keeping the
+     * keys already there: provisioning runs again whenever the container is created again from its
+     * committed filesystem, and must not drop keys that cloud-config or the guest's users added.
+     */
+    static List<String> authorizedKeysLines() {
+        return List.of(
+                "mkdir -p \"$home/.ssh\"",
+                "touch \"$home/.ssh/authorized_keys\"",
+                "printf '%s\\n' \"$FLOCI_SSH_KEYS\" | while IFS= read -r key; do",
+                "  [ -z \"$key\" ] || grep -qxF \"$key\" \"$home/.ssh/authorized_keys\""
+                        + " || printf '%s\\n' \"$key\" >> \"$home/.ssh/authorized_keys\"",
+                "done",
+                "chmod 700 \"$home/.ssh\" && chmod 600 \"$home/.ssh/authorized_keys\"");
     }
 
     static List<String> userDataScript(int timeoutSeconds) {

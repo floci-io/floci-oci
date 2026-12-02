@@ -21,7 +21,7 @@ class ComputeMetadataTest {
         ComputeVnics vnics = mock(ComputeVnics.class);
         when(vnics.metadata("ocid1.vnic.oc1.iad.x")).thenReturn(Map.of("vnicId", "ocid1.vnic.oc1.iad.x",
                 "privateIp", "10.0.0.2"));
-        controller = new ComputeMetadataController(null, vnics, null);
+        controller = new ComputeMetadataController(null, vnics, null, new ComputeInstancePrincipals());
         instance = new StoredInstance();
         instance.setId("ocid1.instance.oc1.iad.x");
         instance.setTenancyId("ocid1.tenancy.oc1..t");
@@ -64,9 +64,18 @@ class ComputeMetadataTest {
     }
 
     @Test
-    void unknownPathsAndInstancePrincipalsAreNotServed() {
+    void unknownPathsAreNotServed() {
         assertNull(controller.render(instance, "instance/nope"));
-        assertNull(controller.render(instance, "identity/cert.pem"));
+        assertNull(controller.render(instance, "identity/other.pem"));
+        assertNull(controller.render(instance, "identity/cert.pem/x"));
         assertNull(controller.render(instance, ""));
+    }
+
+    @Test
+    void identityServesTheInstancePrincipalCertificatesAsPem() {
+        assertTrue(String.valueOf(controller.render(instance, "identity/cert.pem")).startsWith("-----BEGIN CERTIFICATE-----"));
+        assertTrue(String.valueOf(controller.render(instance, "identity/key.pem")).startsWith("-----BEGIN RSA PRIVATE KEY-----"));
+        assertTrue(String.valueOf(controller.render(instance, "identity/intermediate.pem"))
+                .startsWith("-----BEGIN CERTIFICATE-----"));
     }
 }

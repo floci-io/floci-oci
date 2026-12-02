@@ -1016,6 +1016,28 @@ output "compute_shape_names" {
   value = join(",", [for shape in data.oci_core_shapes.tf_shapes.shapes : shape.name])
 }
 
+resource "oci_core_volume" "tf_volume" {
+  compartment_id      = var.tenancy_ocid
+  availability_domain = data.oci_identity_availability_domains.tf_ads.availability_domains[0].name
+  display_name        = "tf-compat-volume"
+  size_in_gbs         = 50
+}
+
+resource "oci_core_volume_attachment" "tf_volume_attachment" {
+  attachment_type = "paravirtualized"
+  instance_id     = oci_core_instance.tf_instance.id
+  volume_id       = oci_core_volume.tf_volume.id
+  display_name    = "tf-compat-volume-attachment"
+}
+
+output "volume_state" {
+  value = oci_core_volume.tf_volume.state
+}
+
+output "volume_attachment_device" {
+  value = oci_core_volume_attachment.tf_volume_attachment.device
+}
+
 # ── Autonomous Database ─────────────────────────────────────────────────────
 
 # The compat emulator runs the database service in mock mode (no Autonomous Database Free

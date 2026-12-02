@@ -33,7 +33,8 @@ import java.util.Optional;
  * {@code instance/metadata/<key>}, {@code instance/regionInfo/<key>} and {@code vnics/} are served;
  * the JSON field names beyond {@code metadata}, {@code region} and the {@code regionInfo} keys the
  * Go SDK reads (oci-go-sdk/common/common.go) are inferred from Oracle's documentation, as are the
- * 401 and 404 answers. {@code identity/} (instance principals) is not emulated.
+ * 401 and 404 answers. {@code identity/cert.pem}, {@code identity/key.pem} and
+ * {@code identity/intermediate.pem} serve instance principals ({@link ComputeInstancePrincipals}).
  */
 @Path("/opc")
 @ApplicationScoped
@@ -44,12 +45,15 @@ public class ComputeMetadataController {
     private final ComputeService service;
     private final ComputeVnics vnics;
     private final RequestContext requestContext;
+    private final ComputeInstancePrincipals principals;
 
     @Inject
-    public ComputeMetadataController(ComputeService service, ComputeVnics vnics, RequestContext requestContext) {
+    public ComputeMetadataController(ComputeService service, ComputeVnics vnics, RequestContext requestContext,
+                                     ComputeInstancePrincipals principals) {
         this.service = service;
         this.vnics = vnics;
         this.requestContext = requestContext;
+        this.principals = principals;
     }
 
     @GET
@@ -103,6 +107,9 @@ public class ComputeMetadataController {
         if (parts.isEmpty()) {
             return null;
         }
+        if ("identity".equals(parts.get(0))) {
+            return parts.size() == 2 ? identity(instance, parts.get(1)) : null;
+        }
         Object root = switch (parts.get(0)) {
             case "instance" -> instanceDocument(instance);
             case "vnics" -> List.of(vnics.metadata(instance.getVnicId()));
@@ -119,6 +126,16 @@ public class ComputeMetadataController {
             }
         }
         return node instanceof Number || node instanceof Boolean ? String.valueOf(node) : node;
+    }
+
+    /** The instance principal certificates (oci-go-sdk instance_principal_key_provider.go paths). */
+    private String identity(StoredInstance instance, String file) {
+        return switch (file) {
+            case "cert.pem" -> principals.leaf(instance).certificatePem();
+            case "key.pem" -> principals.leaf(instance).privateKeyPem();
+            case "intermediate.pem" -> principals.intermediatePem();
+            default -> null;
+        };
     }
 
     static Map<String, Object> instanceDocument(StoredInstance instance) {

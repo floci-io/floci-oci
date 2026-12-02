@@ -759,6 +759,44 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * Commits the filesystem of {@code containerId} (running or stopped) to the local image
+     * {@code repository:tag}, replacing whatever that tag pointed at before. Returns the image id.
+     */
+    public String commit(String containerId, String repository, String tag) {
+        String imageId = dockerClient.commitCmd(containerId)
+                .withRepository(repository)
+                .withTag(tag)
+                .withLabels(ContainerStorageHelper.defaultLabels(config))
+                .exec();
+        LOG.debugv("Committed container {0} to {1}:{2}", containerId, repository, tag);
+        return imageId;
+    }
+
+    /**
+     * Whether the daemon has the image {@code image} locally. Only a definite not-found is absent: any
+     * other inspection failure propagates, so a caller choosing between a committed image and a clean
+     * one never mistakes a daemon error for a missing image.
+     */
+    public boolean imageExists(String image) {
+        try {
+            dockerClient.inspectImageCmd(image).exec();
+            return true;
+        } catch (NotFoundException e) {
+            return false;
+        }
+    }
+
+    /** Removes the local image {@code image}; one that is already gone is fine. */
+    public void removeImage(String image) {
+        try {
+            dockerClient.removeImageCmd(image).withForce(true).exec();
+            LOG.debugv("Removed image {0}", image);
+        } catch (NotFoundException e) {
+            LOG.debugv("Image {0} is already gone", image);
+        }
+    }
+
+    /**
      * Returns {@code true} if the container runtime (Docker, Moby, or Podman) has a volume
      * with the given name. The volume does not need to be attached to the current container.
      * <p>
