@@ -22,6 +22,7 @@ import org.mockito.InOrder;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -737,8 +738,10 @@ class ComputeServiceTest {
     void aShapeChangeResizesTheRunningContainerInPlace() {
         StoredInstance instance = real.launch(details()).instance();
 
-        real.update(instance.getId(), Map.of("shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
+        ComputeService.Changed resized = real.update(instance.getId(),
+                Map.of("shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
 
+        assertEquals("SUCCEEDED", workRequest(resized.workRequestId()).getStatus());
         verify(manager).resize(argThat(i -> instance.getId().equals(i.getId())),
                 argThat(config -> Double.valueOf(16).equals(config.get("memoryInGBs"))
                         && Integer.valueOf(8).equals(config.get("vcpus"))));
@@ -746,6 +749,32 @@ class ComputeServiceTest {
 
         real.update(instance.getId(), Map.of("displayName", "renamed"), null);
         verify(manager, times(1)).resize(any(), anyMap());
+    }
+
+    @Test
+    void theUpdatesWorkRequestStaysOpenUntilTheResizeAndARefusedResizeRestoresTheShape() {
+        StoredInstance instance = real.launch(details()).instance();
+        List<Runnable> queued = new ArrayList<>();
+        ComputeService queuedService = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments,
+                volumes, volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config),
+                network, vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(),
+                clock, queued::add);
+        doThrow(new IllegalStateException("Minimum memory limit allowed is 6MB")).when(manager).resize(any(), anyMap());
+
+        ComputeService.Changed updated = queuedService.update(instance.getId(),
+                Map.of("shape", "VM.Standard.E5.Flex", "shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
+
+        assertEquals("IN_PROGRESS", workRequest(updated.workRequestId()).getStatus());
+        assertEquals("VM.Standard.E5.Flex", queuedService.get(instance.getId()).getShape());
+        queued.forEach(Runnable::run);
+
+        StoredWorkRequest wr = workRequest(updated.workRequestId());
+        assertEquals("FAILED", wr.getStatus());
+        assertTrue(wr.getErrors().get(0).getMessage().contains("Minimum memory limit"));
+        StoredInstance restored = queuedService.get(instance.getId());
+        assertEquals("VM.Standard.E4.Flex", restored.getShape());
+        assertEquals(2.0, asMap(restored.getAttributes().get("shapeConfig")).get("ocpus"));
+        assertEquals(8.0, asMap(restored.getAttributes().get("shapeConfig")).get("memoryInGBs"));
     }
 
     // ── Custom images ──────────────────────────────────────────────────────────

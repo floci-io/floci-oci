@@ -975,7 +975,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * UpdateInstanceDetails: names, tags, metadata, the shape and its config, the fault domain and
      * the echoed option blocks. In real mode a shape change also sets the container's memory and CPU
-     * limits in place, without the reboot OCI performs.
+     * limits in place, without the reboot OCI performs; its work request stays IN_PROGRESS until
+     * Docker has applied them, and when Docker refuses, it is FAILED and the instance takes its old
+     * shape back.
      */
     public synchronized Changed update(String id, Map<String, Object> details, String ifMatch) {
         StoredInstance instance = get(id);
@@ -1015,6 +1017,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
         }
         // Everything is validated: nothing below can refuse the request halfway through.
+        String previousShape = instance.getShape();
+        Map<String, Object> previousShapeConfig = ComputeRequests.map(instance.getAttributes(), "shapeConfig");
         if (displayName != null) {
             instance.setDisplayName(displayName);
         }
@@ -1042,28 +1046,60 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         instance.getAttributes().putAll(blocks);
         touch(instance);
-        String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
-                List.of(resource("UPDATED", id)));
+        List<StoredWorkRequest.Resource> resources = List.of(resource("UPDATED", id));
         if (shape != null && realMode()) {
-            submit(instance, () -> runResize(id));
+            String workRequestId = workRequests.inProgress(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
+                    resources);
+            Map<String, Object> resized = shapeConfig;
+            submit(instance, () -> runResize(id, workRequestId, previousShape, previousShapeConfig, resized));
+            return new Changed(instance, workRequestId);
         }
+        String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
+                resources);
         return new Changed(instance, workRequestId);
     }
 
     /**
-     * Gives the instance's container the memory and CPU limits of its current shape config. A
-     * container that is gone, or not created yet, takes them when it is created.
+     * Gives the instance's container the memory and CPU limits of {@code resized}, then closes the
+     * update's work request. A container that is gone, or not created yet, takes them when it is
+     * created. When Docker refuses them, the work request is FAILED and the instance goes back to
+     * {@code previousShape}, unless a later update changed its shape meanwhile.
      */
-    private void runResize(String id) {
+    private void runResize(String id, String workRequestId, String previousShape,
+                           Map<String, Object> previousShapeConfig, Map<String, Object> resized) {
         StoredInstance current = snapshot(id);
-        if (current == null || GONE.contains(current.getLifecycleState())) {
+        if (current == null) {
             return;
         }
-        try {
-            manager.resize(current, ComputeRequests.map(current.getAttributes(), "shapeConfig"));
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not apply the new shape of compute instance {0} to its container: {1}", id,
-                    e.getMessage());
+        RuntimeException failure = null;
+        if (GONE.contains(current.getLifecycleState())) {
+            failure = new IllegalStateException("The instance was terminated before its new shape was applied");
+        } else {
+            try {
+                manager.resize(current, resized);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not apply the new shape of compute instance {0} to its container: {1}", id,
+                        e.getMessage());
+                failure = e;
+            }
+        }
+        synchronized (this) {
+            if (failure == null) {
+                workRequests.finish(current.getTenancyId(), current.getRegion(), workRequestId, "SUCCEEDED");
+                return;
+            }
+            String message = "The new shape could not be applied: "
+                    + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+            instances.get(id).ifPresent(instance -> {
+                if (!GONE.contains(instance.getLifecycleState())
+                        && Objects.equals(resized, instance.getAttributes().get("shapeConfig"))) {
+                    instance.setShape(previousShape);
+                    instance.getAttributes().put("shapeConfig", previousShapeConfig);
+                    touch(instance);
+                }
+            });
+            workRequests.finish(current.getTenancyId(), current.getRegion(), workRequestId, "FAILED",
+                    List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", message)));
         }
     }
 
