@@ -26,7 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -301,8 +301,26 @@ class ContainerInstanceManagerTest {
 
         manager.startPod(instance, List.of(container), image -> image);
 
-        verify(lifecycle).ensureSharedVolume(manager.fssVolumeNames(instance).get(0), OptionalInt.of(0),
-                OptionalInt.of(3000), Optional.of("2775"), "busybox:1.36");
+        verify(lifecycle).ensureSharedVolume(manager.fssVolumeNames(instance).get(0), OptionalLong.of(0),
+                OptionalLong.of(3000), Optional.of("2775"), "busybox:1.36");
+    }
+
+    @Test
+    void aGroupIdAboveTheIntRangeStaysPositive() {
+        lenient().when(config.services().containerinstances().helperImage()).thenReturn("busybox:1.36");
+        StoredContainerInstance instance = instance(List.of(fssVolume("ocid1.export.oc1.iad.a")));
+        instance.getAttributes().put("securityContext", Map.of("securityContextType", "LINUX",
+                "fsGroup", 4_294_967_294L));
+        StoredContainer container = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                        "runAsUser", 4_000_000_000L, "runAsGroup", 4_294_967_294L),
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss"))));
+
+        manager.startPod(instance, List.of(container), image -> image);
+
+        verify(lifecycle).ensureSharedVolume(manager.fssVolumeNames(instance).get(0), OptionalLong.of(0),
+                OptionalLong.of(4_294_967_294L), Optional.of("2775"), "busybox:1.36");
+        verify(spec).withUser("4000000000:4294967294");
+        verify(spec).withGroupAdd("4294967294");
     }
 
     @Test

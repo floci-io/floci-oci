@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.function.UnaryOperator;
 
 /**
@@ -501,7 +501,7 @@ public class ContainerInstanceManager {
     private void ensureFssVolume(StoredContainerInstance instance, String volumeName) {
         if (instance.getAttributes().get("securityContext") instanceof Map<?, ?> podSecurity
                 && podSecurity.get("fsGroup") instanceof Number fsGroup) {
-            lifecycle.ensureSharedVolume(volumeName, OptionalInt.of(0), OptionalInt.of(fsGroup.intValue()),
+            lifecycle.ensureSharedVolume(volumeName, OptionalLong.of(0), OptionalLong.of(fsGroup.longValue()),
                     Optional.of(FS_GROUP_PERMISSIONS), config.services().containerinstances().helperImage());
         } else {
             lifecycle.ensureVolume(volumeName);

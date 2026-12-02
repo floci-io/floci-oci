@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -271,7 +272,7 @@ public class ContainerLifecycleManager {
      * @param rootPermissions octal permissions for the volume root (e.g. {@code "0777"}); empty skips init
      * @param initImage       lightweight image used for the one-off chown/chmod helper
      */
-    public void ensureSharedVolume(String volumeName, OptionalInt ownerUid, OptionalInt ownerGid,
+    public void ensureSharedVolume(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                    Optional<String> rootPermissions, String initImage) {
         ensureVolume(volumeName);
         if (rootPermissions.isEmpty() && ownerUid.isEmpty() && ownerGid.isEmpty()) {
@@ -307,7 +308,7 @@ public class ContainerLifecycleManager {
         });
     }
 
-    private void initSharedVolumeRoot(String volumeName, OptionalInt ownerUid, OptionalInt ownerGid,
+    private void initSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                       Optional<String> rootPermissions, String initImage) {
         String mount = "/floci-shared-volume";
         StringBuilder script = new StringBuilder();
@@ -315,7 +316,7 @@ public class ContainerLifecycleManager {
         // always has both operands (no trailing colon). setgid is expressed via a 4-digit octal
         // rootPermissions (e.g. "2775"), matching CreationInfo.Permissions.
         if (ownerUid.isPresent() && ownerGid.isPresent()) {
-            script.append("chown ").append(ownerUid.getAsInt()).append(':').append(ownerGid.getAsInt())
+            script.append("chown ").append(ownerUid.getAsLong()).append(':').append(ownerGid.getAsLong())
                     .append(' ').append(mount).append(" && ");
         }
         rootPermissions.ifPresent(p -> script.append("chmod ").append(p).append(' ').append(mount).append(" && "));
