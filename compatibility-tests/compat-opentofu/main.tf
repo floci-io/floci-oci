@@ -971,6 +971,14 @@ data "oci_core_images" "tf_images" {
   operating_system_version = "9"
   sort_by                  = "TIMECREATED"
   sort_order               = "DESC"
+
+  # Platform images only: tf_custom_image below is newer and would otherwise come first on the
+  # next plan, replacing the instance it was taken from.
+  filter {
+    name   = "display_name"
+    values = ["^Oracle-Linux-"]
+    regex  = true
+  }
 }
 
 data "oci_core_shapes" "tf_shapes" {
@@ -1012,8 +1020,55 @@ output "instance_private_ip" {
   value = oci_core_instance.tf_instance.private_ip
 }
 
+resource "oci_core_vnic_attachment" "tf_secondary_vnic" {
+  instance_id  = oci_core_instance.tf_instance.id
+  display_name = "tf-compat-secondary-vnic"
+
+  create_vnic_details {
+    subnet_id        = oci_core_subnet.tf_private_subnet.id
+    assign_public_ip = false
+    display_name     = "tf-compat-secondary"
+  }
+}
+
+output "secondary_vnic_state" {
+  value = oci_core_vnic_attachment.tf_secondary_vnic.state
+}
+
+resource "oci_core_private_ip" "tf_secondary_ip" {
+  vnic_id      = oci_core_vnic_attachment.tf_secondary_vnic.vnic_id
+  display_name = "tf-compat-secondary-ip"
+}
+
+data "oci_core_private_ips" "tf_instance_private_ips" {
+  subnet_id  = oci_core_subnet.tf_private_subnet.id
+  ip_address = oci_core_instance.tf_instance.private_ip
+}
+
+output "secondary_private_ip_primary" {
+  value = oci_core_private_ip.tf_secondary_ip.is_primary
+}
+
+output "instance_private_ip_is_primary" {
+  value = data.oci_core_private_ips.tf_instance_private_ips.private_ips[0].is_primary
+}
+
 output "compute_shape_names" {
   value = join(",", [for shape in data.oci_core_shapes.tf_shapes.shapes : shape.name])
+}
+
+resource "oci_core_image" "tf_custom_image" {
+  compartment_id = var.tenancy_ocid
+  instance_id    = oci_core_instance.tf_instance.id
+  display_name   = "tf-compat-image"
+}
+
+output "custom_image_state" {
+  value = oci_core_image.tf_custom_image.state
+}
+
+output "custom_image_base_matches" {
+  value = oci_core_image.tf_custom_image.base_image_id == data.oci_core_images.tf_images.images[0].id
 }
 
 resource "oci_core_volume" "tf_volume" {

@@ -15,7 +15,7 @@ import java.util.Set;
  *   statement := (allow | deny) subject [to] (verb resource-type | "{" permission ("," permission)* "}")
  *                in location [where condition]
  *   subject   := any-user | any-group | (group | dynamic-group | service) name ("," name)*
- *   name      := [id] word | 'quoted' | 'domain'/'quoted'
+ *   name      := [id] word | 'quoted' | domain/name, each a word or 'quoted'
  *   verb      := inspect | read | use | manage
  *   location  := tenancy | compartment [id] name
  *   condition := (any | all) "{" condition ("," condition)* "}" | variable [operator value]
@@ -398,9 +398,7 @@ public final class PolicyStatementParser {
                 }
                 tokens.add(new Token(TokenKind.QUOTED, statement.substring(i + 1, end), i));
                 i = end + 1;
-            } else if (c == '/' && i > 0 && statement.charAt(i - 1) == '\''
-                    && i + 1 < statement.length() && statement.charAt(i + 1) == '\'') {
-                // 'domain'/'name': the slash between two quoted names separates an identity domain.
+            } else if (c == '/' && !startsValue(tokens)) {
                 tokens.add(new Token(TokenKind.PUNCTUATION, "/", i));
                 i++;
             } else if (c == '/') {
@@ -432,6 +430,16 @@ public final class PolicyStatementParser {
             }
         }
         return tokens;
+    }
+
+    /** Whether the next token is a condition value: only there does a slash open a /pattern/. */
+    private static boolean startsValue(List<Token> tokens) {
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        Token previous = tokens.get(tokens.size() - 1);
+        return previous.kind() == TokenKind.OPERATOR
+                || (previous.kind() == TokenKind.PUNCTUATION && "(,".contains(previous.text()));
     }
 
     private static boolean endsWord(String statement, int index) {

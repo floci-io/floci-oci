@@ -22,6 +22,12 @@ public record StoredVolumeAttachment(String id, String instanceId, String volume
                 pendingWorkRequestId);
     }
 
+    public StoredVolumeAttachment withCompartmentId(String newCompartmentId) {
+        return new StoredVolumeAttachment(id, instanceId, volumeId, newCompartmentId, availabilityDomain,
+                attachmentType, device, displayName, readOnly, shareable, pvEncryptionInTransitEnabled, mountPath,
+                lifecycleState, timeCreated, workRequestId);
+    }
+
     public boolean isLive() {
         return "ATTACHING".equals(lifecycleState) || "ATTACHED".equals(lifecycleState)
                 || "DETACHING".equals(lifecycleState);

@@ -284,6 +284,28 @@ public class ComputeInstanceManager {
         return Optional.ofNullable(containerIp(name, null));
     }
 
+    /**
+     * Sets the memory and CPU limits of {@code shapeConfig} on the instance's existing container, in
+     * place: the processes keep running. A container that is gone is fine; the next one is created
+     * with them.
+     */
+    void resize(StoredInstance instance, Map<String, Object> shapeConfig) {
+        Long memory = shapeConfig.get("memoryInGBs") instanceof Number gbs
+                ? (long) (gbs.doubleValue() * BYTES_PER_GB) : null;
+        Long nanoCpus = null;
+        if (shapeConfig.get("vcpus") instanceof Number vcpus) {
+            int cpus = Math.min(vcpus.intValue(), daemonCpus());
+            if (cpus > 0) {
+                nanoCpus = cpus * 1_000_000_000L;
+            }
+        }
+        try {
+            lifecycle.updateResources(containerName(instance), memory, nanoCpus);
+        } catch (NotFoundException e) {
+            LOG.debugv("Compute instance {0} has no container to resize", instance.getId());
+        }
+    }
+
     /** Restarts the running container (RESET, SOFTRESET), then sshd and the relay. */
     String restart(StoredInstance instance) {
         lifecycle.restart(containerName(instance), STOP_TIMEOUT_SECONDS);
@@ -304,6 +326,60 @@ public class ComputeInstanceManager {
         String image = bootImage(instance.getBootVolumeId());
         int colon = image.lastIndexOf(':');
         lifecycle.commit(name, image.substring(0, colon), image.substring(colon + 1));
+    }
+
+    /**
+     * The local image that holds custom image {@code imageId}, committed from an instance's container
+     * by CreateImage.
+     */
+    String customImage(String imageId) {
+        return ContainerStorageHelper.dockerName(config, "compute-image-" + imageId).toLowerCase(Locale.ROOT)
+                + ":" + BOOT_IMAGE_TAG;
+    }
+
+    /**
+     * Commits the instance's filesystem to custom image {@code imageId}: its container, running or
+     * stopped, or else its boot volume's committed image. The container keeps running (Docker pauses
+     * it while the commit is taken).
+     *
+     * @throws IllegalStateException when the instance has neither
+     */
+    void commitImage(StoredInstance instance, String imageId) {
+        String image = customImage(imageId);
+        int colon = image.lastIndexOf(':');
+        String name = containerName(instance);
+        if (lifecycle.findByName(name).isPresent()) {
+            lifecycle.commit(name, image.substring(0, colon), image.substring(colon + 1));
+            return;
+        }
+        String bootImage = bootImage(instance.getBootVolumeId());
+        if (!lifecycle.imageExists(bootImage)) {
+            throw new IllegalStateException("Compute instance " + instance.getId()
+                    + " has no container and no boot volume image to take the image from");
+        }
+        lifecycle.tag(bootImage, image.substring(0, colon), image.substring(colon + 1));
+    }
+
+    /**
+     * Makes custom image {@code imageId} the starting filesystem of boot volume
+     * {@code bootVolumeId}, so the instance launched from it, and every container created again for
+     * it, keeps the image's files even after the custom image is deleted.
+     *
+     * @throws IllegalStateException when the custom image's Docker image is gone
+     */
+    void seedBootVolume(String bootVolumeId, String imageId) {
+        String image = customImage(imageId);
+        if (!lifecycle.imageExists(image)) {
+            throw new IllegalStateException("The Docker image " + image + " of custom image " + imageId + " is gone");
+        }
+        String bootImage = bootImage(bootVolumeId);
+        int colon = bootImage.lastIndexOf(':');
+        lifecycle.tag(image, bootImage.substring(0, colon), bootImage.substring(colon + 1));
+    }
+
+    /** Removes the Docker image of custom image {@code imageId}, if any. */
+    void removeCustomImage(String imageId) {
+        lifecycle.removeImage(customImage(imageId));
     }
 
     /** Removes the committed image of a boot volume, if any. */

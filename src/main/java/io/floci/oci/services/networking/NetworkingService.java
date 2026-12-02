@@ -45,6 +45,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -1037,7 +1038,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         a.put("nsgIds", request.nsgIds() != null ? List.copyOf(request.nsgIds()) : List.of());
         a.put("skipSourceDestCheck", Boolean.TRUE.equals(request.skipSourceDestCheck()));
-        a.put("isPrimary", true);
+        a.put("isPrimary", request.primary());
         a.put("macAddress", syntheticMac());
         a.put("ipv6Addresses", List.of());
         String privateIp = privateIp(subnet, request.privateIp(), request.allocatePrivateIp());
@@ -1058,6 +1059,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         Set<String> taken = new HashSet<>();
         for (StoredNetworkResource vnic : vnicsOn(subnet.getId())) {
             if (vnic.getAttributes().get("privateIp") instanceof String ip) {
+                taken.add(ip);
+            }
+        }
+        for (StoredNetworkResource secondary : secondaryIpsWhere(r -> subnet.getId().equals(r.getAttributes().get("subnetId")))) {
+            if (secondary.getAttributes().get("ipAddress") instanceof String ip) {
                 taken.add(ip);
             }
         }
@@ -1107,12 +1113,248 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         });
     }
 
+    /** Deletes a VNIC and its secondary private IPs; one that is already gone is ignored. */
     @Override
     public synchronized void detachVnic(String vnicId) {
         if (vnicId != null && resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC).isPresent()) {
+            for (StoredNetworkResource secondary : secondaryIpsWhere(r -> vnicId.equals(r.getAttributes().get("vnicId")))) {
+                resources.delete(secondary.getId());
+            }
             resources.delete(vnicId);
             LOG.infov("detach vnic {0}", vnicId);
         }
+    }
+
+    // ── Private IPs ────────────────────────────────────────────────────────────
+
+    /**
+     * Secondary private IPs a VNIC holds at most, besides its primary one (Oracle's IP addresses
+     * documentation: 32 private IPs per VNIC). Exceeding it is 400 LimitExceeded (inferred).
+     */
+    static final int MAX_SECONDARY_PRIVATE_IPS = 31;
+    private static final String VNIC_OCID_PREFIX = "ocid1." + NetworkKind.VNIC.ocidType() + ".";
+    private static final String PRIVATE_IP_OCID_PREFIX = "ocid1." + NetworkKind.PRIVATE_IP.ocidType() + ".";
+
+    /**
+     * GetPrivateIp. A VNIC's primary private IP is a view of the VNIC (private_ip.go: "Only
+     * ListPrivateIps and GetPrivateIp work with primary private IPs"), with the VNIC's OCID under the
+     * {@code privateip} type, its address, hostname label and etag; it exists once the VNIC has an
+     * address.
+     */
+    public synchronized StoredNetworkResource getPrivateIp(String id) {
+        return resources.get(id).filter(r -> r.getKind() == NetworkKind.PRIVATE_IP)
+                .or(() -> primaryPrivateIp(id))
+                .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: privateip " + id));
+    }
+
+    /**
+     * ListPrivateIps by {@code subnetId}, {@code vnicId} or {@code vlanId}, one of which is required
+     * (list_private_ips_request_response.go; the 400 MissingParameter is inferred), narrowed by
+     * {@code ipAddress}, {@code ipState} and {@code lifetime}. No VLAN is emulated, so a VLAN has none.
+     * Each VNIC's primary private IP comes before its secondary ones.
+     */
+    public synchronized List<StoredNetworkResource> listPrivateIps(String ipAddress, String subnetId, String vnicId,
+                                                                   String vlanId, String ipState, String lifetime) {
+        if (subnetId == null && vnicId == null && vlanId == null) {
+            throw OciException.missingParameter("One of subnetId, vnicId or vlanId is required");
+        }
+        if (vlanId != null) {
+            return List.of();
+        }
+        List<StoredNetworkResource> vnics = resources.scan(k -> true).stream()
+                .filter(r -> r.getKind() == NetworkKind.VNIC)
+                .filter(r -> subnetId == null || subnetId.equals(r.getAttributes().get("subnetId")))
+                .filter(r -> vnicId == null || vnicId.equals(r.getId()))
+                .sorted(Timestamps.byTime(StoredNetworkResource::getTimeCreated)
+                        .thenComparing(StoredNetworkResource::getId))
+                .toList();
+        List<StoredNetworkResource> ips = new ArrayList<>();
+        for (StoredNetworkResource vnic : vnics) {
+            primaryPrivateIp(vnic).ifPresent(ips::add);
+            secondaryIpsWhere(r -> vnic.getId().equals(r.getAttributes().get("vnicId"))).stream()
+                    .sorted(Timestamps.byTime(StoredNetworkResource::getTimeCreated)
+                            .thenComparing(StoredNetworkResource::getId))
+                    .forEach(ips::add);
+        }
+        return ips.stream()
+                .filter(r -> ipAddress == null || ipAddress.equals(r.getAttributes().get("ipAddress")))
+                .filter(r -> ipState == null || ipState.equals(r.getAttributes().get("ipState")))
+                .filter(r -> lifetime == null || lifetime.equals(r.getAttributes().get("lifetime")))
+                .toList();
+    }
+
+    /**
+     * CreatePrivateIp: a secondary private IP on {@code vnicId}, with the requested {@code ipAddress}
+     * (checked like a VNIC's) or the next free address of the VNIC's subnet, in the VNIC's
+     * compartment. Reserved IPs, VLANs, IPv4 prefixes and route tables are not emulated.
+     */
+    public synchronized StoredNetworkResource createPrivateIp(Map<String, Object> body) {
+        Map<String, Object> b = body == null ? Map.of() : body;
+        refuseUnemulatedPrivateIpFields(b);
+        if (b.get("cidrPrefixLength") != null || str(b, "vlanId") != null
+                || str(b, "ipv4SubnetCidrAtCreation") != null) {
+            throw OciException.notImplemented("IPv4 prefixes, VLANs and subnet CIDR selection on private IPs are not"
+                    + " emulated by floci-oci");
+        }
+        String vnicId = str(b, "vnicId");
+        if (vnicId == null) {
+            throw OciException.missingParameter("Missing required parameter: vnicId");
+        }
+        StoredNetworkResource vnic = resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC)
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: vnic " + vnicId));
+        if (secondaryIpsWhere(r -> vnicId.equals(r.getAttributes().get("vnicId"))).size()
+                >= MAX_SECONDARY_PRIVATE_IPS) {
+            throw OciException.limitExceeded("VNIC " + vnicId + " already has " + MAX_SECONDARY_PRIVATE_IPS
+                    + " secondary private IPs");
+        }
+        String subnetId = String.valueOf(vnic.getAttributes().get("subnetId"));
+        if (str(b, "subnetId") != null && !subnetId.equals(str(b, "subnetId"))) {
+            throw OciException.invalidParameter("VNIC " + vnicId + " is not on subnet " + str(b, "subnetId"));
+        }
+        StoredNetworkResource subnet = get(NetworkKind.SUBNET, subnetId);
+        String address = privateIp(subnet, str(b, "ipAddress"), true);
+        StoredNetworkResource ip = newResource(NetworkKind.PRIVATE_IP, vnic.getCompartmentId(), str(b, "displayName"));
+        ip.setFreeformTags(stringMap(b, "freeformTags"));
+        ip.setDefinedTags(definedTags(b));
+        Map<String, Object> a = ip.getAttributes();
+        if (subnet.getAttributes().get("availabilityDomain") != null) {
+            a.put("availabilityDomain", subnet.getAttributes().get("availabilityDomain"));
+        }
+        if (str(b, "hostnameLabel") != null) {
+            a.put("hostnameLabel", str(b, "hostnameLabel"));
+        }
+        a.put("ipAddress", address);
+        a.put("isPrimary", false);
+        a.put("subnetId", subnetId);
+        a.put("vnicId", vnicId);
+        a.put("ipState", "ASSIGNED");
+        a.put("lifetime", "EPHEMERAL");
+        resources.put(ip.getId(), ip);
+        LOG.infov("create privateip {0} ({1}) on vnic {2}", address, ip.getId(), vnicId);
+        return ip;
+    }
+
+    /**
+     * UpdatePrivateIp of a secondary private IP: names, hostname label, tags, and {@code vnicId} to
+     * move it to another VNIC on the same subnet (400 InvalidParameter otherwise, inferred) that has
+     * room for it under {@link #MAX_SECONDARY_PRIVATE_IPS} (400 LimitExceeded, inferred). A primary
+     * private IP is changed through UpdateVnic (private_ip.go), so updating one is 400
+     * InvalidParameter (inferred).
+     */
+    public synchronized StoredNetworkResource updatePrivateIp(String id, Map<String, Object> body, String ifMatch) {
+        StoredNetworkResource current = getPrivateIp(id);
+        Etags.checkIfMatch(ifMatch, current.getEtag());
+        if (Boolean.TRUE.equals(current.getAttributes().get("isPrimary"))) {
+            throw OciException.invalidParameter("Private IP " + id + " is a primary private IP: change it with"
+                    + " UpdateVnic");
+        }
+        Map<String, Object> b = body == null ? Map.of() : body;
+        refuseUnemulatedPrivateIpFields(b);
+        StoredNetworkResource ip = current.copy();
+        String vnicId = str(b, "vnicId");
+        if (vnicId != null && !vnicId.equals(ip.getAttributes().get("vnicId"))) {
+            StoredNetworkResource vnic = resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC)
+                    .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                            "Authorization failed or requested resource not found: vnic " + vnicId));
+            if (!Objects.equals(vnic.getAttributes().get("subnetId"), ip.getAttributes().get("subnetId"))) {
+                throw OciException.invalidParameter("VNIC " + vnicId + " is not on subnet "
+                        + ip.getAttributes().get("subnetId") + " of private IP " + id);
+            }
+            if (secondaryIpsWhere(r -> vnicId.equals(r.getAttributes().get("vnicId"))).size()
+                    >= MAX_SECONDARY_PRIVATE_IPS) {
+                throw OciException.limitExceeded("VNIC " + vnicId + " already has " + MAX_SECONDARY_PRIVATE_IPS
+                        + " secondary private IPs");
+            }
+            ip.getAttributes().put("vnicId", vnicId);
+        }
+        if (str(b, "displayName") != null) {
+            ip.setDisplayName(str(b, "displayName"));
+        }
+        if (str(b, "hostnameLabel") != null) {
+            ip.getAttributes().put("hostnameLabel", str(b, "hostnameLabel"));
+        }
+        if (b.get("freeformTags") instanceof Map<?, ?>) {
+            ip.setFreeformTags(stringMap(b, "freeformTags"));
+        }
+        if (b.get("definedTags") instanceof Map<?, ?>) {
+            ip.setDefinedTags(definedTags(b));
+        }
+        ip.setEtag(Etags.newEtag());
+        resources.put(id, ip);
+        return ip;
+    }
+
+    /**
+     * DeletePrivateIp of a secondary private IP. A primary private IP goes only with its VNIC
+     * (private_ip.go: "You can't remove a primary private IP from its VNIC"; the 409 Conflict is
+     * inferred).
+     */
+    public synchronized void deletePrivateIp(String id, String ifMatch) {
+        StoredNetworkResource ip = getPrivateIp(id);
+        Etags.checkIfMatch(ifMatch, ip.getEtag());
+        if (Boolean.TRUE.equals(ip.getAttributes().get("isPrimary"))) {
+            throw OciException.conflict("Private IP " + id + " is the primary private IP of VNIC "
+                    + ip.getAttributes().get("vnicId") + ", which is deleted with the VNIC");
+        }
+        resources.delete(id);
+        LOG.infov("delete privateip {0}", id);
+    }
+
+    private static void refuseUnemulatedPrivateIpFields(Map<String, Object> b) {
+        Object lifetime = b.get("lifetime");
+        if (lifetime != null && !"EPHEMERAL".equals(lifetime)) {
+            throw OciException.notImplemented("Reserved private IPs are not emulated by floci-oci");
+        }
+        if (str(b, "routeTableId") != null) {
+            throw OciException.notImplemented("Route tables on private IPs are not emulated by floci-oci");
+        }
+    }
+
+    private List<StoredNetworkResource> secondaryIpsWhere(Predicate<StoredNetworkResource> filter) {
+        return resources.scan(k -> true).stream()
+                .filter(r -> r.getKind() == NetworkKind.PRIVATE_IP)
+                .filter(filter)
+                .toList();
+    }
+
+    private Optional<StoredNetworkResource> primaryPrivateIp(String privateIpId) {
+        if (privateIpId == null || !privateIpId.startsWith(PRIVATE_IP_OCID_PREFIX)) {
+            return Optional.empty();
+        }
+        String vnicId = VNIC_OCID_PREFIX + privateIpId.substring(PRIVATE_IP_OCID_PREFIX.length());
+        return resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC).flatMap(this::primaryPrivateIp);
+    }
+
+    private Optional<StoredNetworkResource> primaryPrivateIp(StoredNetworkResource vnic) {
+        if (!(vnic.getAttributes().get("privateIp") instanceof String address)) {
+            return Optional.empty();
+        }
+        StoredNetworkResource ip = new StoredNetworkResource();
+        ip.setId(PRIVATE_IP_OCID_PREFIX + vnic.getId().substring(VNIC_OCID_PREFIX.length()));
+        ip.setKind(NetworkKind.PRIVATE_IP);
+        ip.setCompartmentId(vnic.getCompartmentId());
+        ip.setDisplayName(vnic.getDisplayName());
+        ip.setLifecycleState(vnic.getLifecycleState());
+        ip.setTimeCreated(vnic.getTimeCreated());
+        ip.setEtag(vnic.getEtag());
+        ip.setFreeformTags(new LinkedHashMap<>(vnic.getFreeformTags()));
+        ip.setDefinedTags(new LinkedHashMap<>(vnic.getDefinedTags()));
+        Map<String, Object> a = ip.getAttributes();
+        if (vnic.getAttributes().get("availabilityDomain") != null) {
+            a.put("availabilityDomain", vnic.getAttributes().get("availabilityDomain"));
+        }
+        if (vnic.getAttributes().get("hostnameLabel") != null) {
+            a.put("hostnameLabel", vnic.getAttributes().get("hostnameLabel"));
+        }
+        a.put("ipAddress", address);
+        a.put("isPrimary", true);
+        a.put("subnetId", vnic.getAttributes().get("subnetId"));
+        a.put("vnicId", vnic.getId());
+        a.put("ipState", "ASSIGNED");
+        a.put("lifetime", "EPHEMERAL");
+        return Optional.of(ip);
     }
 
     /** UpdateVnic: names, tags, hostname label, NSGs and the source/destination check (UpdateVnicDetails). */

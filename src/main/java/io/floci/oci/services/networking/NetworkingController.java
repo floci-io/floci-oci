@@ -246,7 +246,103 @@ public class NetworkingController {
         return Response.ok(toWire(vnic)).header("etag", vnic.getEtag()).build();
     }
 
+    // ── Private IPs ────────────────────────────────────────────────────────────
+
+    /** CreatePrivateIp: 200 with the PrivateIp and its {@code etag} (create_private_ip_request_response.go). */
+    @POST
+    @Path("/privateIps")
+    public Response createPrivateIp(Map<String, Object> body) {
+        StoredNetworkResource ip = service.createPrivateIp(body);
+        return Response.ok(privateIpWire(ip)).header("etag", ip.getEtag()).build();
+    }
+
+    @GET
+    @Path("/privateIps/{privateIpId}")
+    public Response getPrivateIp(@PathParam("privateIpId") String id) {
+        StoredNetworkResource ip = service.getPrivateIp(id);
+        return Response.ok(privateIpWire(ip)).header("etag", ip.getEtag()).build();
+    }
+
+    /** ListPrivateIps: a bare array with {@code opc-next-page} (list_private_ips_request_response.go). */
+    @GET
+    @Path("/privateIps")
+    public Response listPrivateIps(@QueryParam("ipAddress") String ipAddress,
+                                   @QueryParam("subnetId") String subnetId,
+                                   @QueryParam("vnicId") String vnicId,
+                                   @QueryParam("vlanId") String vlanId,
+                                   @QueryParam("ipState") String ipState,
+                                   @QueryParam("lifetime") String lifetime,
+                                   @QueryParam("limit") Integer limit,
+                                   @QueryParam("page") String page) {
+        return paged(service.listPrivateIps(ipAddress, subnetId, vnicId, vlanId, ipState, lifetime).stream()
+                .map(NetworkingController::privateIpWire).toList(), limit, page);
+    }
+
+    @PUT
+    @Path("/privateIps/{privateIpId}")
+    public Response updatePrivateIp(@PathParam("privateIpId") String id, @HeaderParam("if-match") String ifMatch,
+                                    Map<String, Object> body) {
+        StoredNetworkResource ip = service.updatePrivateIp(id, body, ifMatch);
+        return Response.ok(privateIpWire(ip)).header("etag", ip.getEtag()).build();
+    }
+
+    /** DeletePrivateIp: 204 (the SDKs declare no body; the status code is inferred). */
+    @DELETE
+    @Path("/privateIps/{privateIpId}")
+    public Response deletePrivateIp(@PathParam("privateIpId") String id, @HeaderParam("if-match") String ifMatch) {
+        service.deletePrivateIp(id, ifMatch);
+        return Response.noContent().build();
+    }
+
+    // ── IPv6 ───────────────────────────────────────────────────────────────────
+
+    /**
+     * ListIpv6s: no subnet carries an IPv6 prefix in floci-oci ({@code ipv6CidrBlocks} is always
+     * empty), so no VNIC has an IPv6 address and the list is an empty bare array. The Terraform
+     * provider lists a VNIC's IPv6 addresses on every VNIC attachment read.
+     */
+    @GET
+    @Path("/ipv6")
+    public Response listIpv6s(@QueryParam("ipAddress") String ipAddress,
+                              @QueryParam("subnetId") String subnetId,
+                              @QueryParam("vnicId") String vnicId,
+                              @QueryParam("limit") Integer limit,
+                              @QueryParam("page") String page) {
+        return paged(List.of(), limit, page);
+    }
+
+    @GET
+    @Path("/ipv6/{ipv6Id}")
+    public Response getIpv6(@PathParam("ipv6Id") String id) {
+        throw OciException.notAuthorizedOrNotFound("Authorization failed or requested resource not found: ipv6 " + id);
+    }
+
     // ── Wire projection ────────────────────────────────────────────────────────
+
+    /** PrivateIp (private_ip.go). */
+    static Map<String, Object> privateIpWire(StoredNetworkResource ip) {
+        Map<String, Object> a = ip.getAttributes();
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", ip.getId());
+        if (a.get("availabilityDomain") != null) {
+            json.put("availabilityDomain", a.get("availabilityDomain"));
+        }
+        json.put("compartmentId", ip.getCompartmentId());
+        json.put("displayName", ip.getDisplayName());
+        if (a.get("hostnameLabel") != null) {
+            json.put("hostnameLabel", a.get("hostnameLabel"));
+        }
+        json.put("ipAddress", a.get("ipAddress"));
+        json.put("isPrimary", a.get("isPrimary"));
+        json.put("subnetId", a.get("subnetId"));
+        json.put("vnicId", a.get("vnicId"));
+        json.put("ipState", a.get("ipState"));
+        json.put("lifetime", a.get("lifetime"));
+        json.put("timeCreated", ip.getTimeCreated());
+        json.put("freeformTags", ip.getFreeformTags());
+        json.put("definedTags", ip.getDefinedTags());
+        return json;
+    }
 
     static Map<String, Object> toWire(StoredNetworkResource r) {
         Map<String, Object> json = new LinkedHashMap<>();

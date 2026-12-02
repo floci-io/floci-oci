@@ -62,6 +62,19 @@ class NetworkingVnicTest {
     }
 
     @Test
+    void aSecondaryVnicIsNotPrimary() {
+        String primary = attach(null, true);
+        String otherSubnet = service.create(NetworkKind.SUBNET, Map.of("compartmentId", COMPARTMENT,
+                "vcnId", service.get(NetworkKind.SUBNET, subnetId).getVcnId(), "cidrBlock", "10.0.1.0/24")).getId();
+        String secondary = service.attachVnic(new NetworkReferences.VnicRequest(INSTANCE, COMPARTMENT,
+                "Floc:US-ASHBURN-AD-1", otherSubnet, "eth1", null, List.of(), null, null, true, false, null, null, false));
+
+        assertEquals(true, service.get(NetworkKind.VNIC, primary).getAttributes().get("isPrimary"));
+        assertEquals(false, service.get(NetworkKind.VNIC, secondary).getAttributes().get("isPrimary"));
+        assertEquals("10.0.1.2", privateIp(secondary));
+    }
+
+    @Test
     void withoutNetworkingAVnicIsRegionalInTheRegionOfItsResource() {
         String vnicId = NetworkReferences.NONE.attachVnic(new NetworkReferences.VnicRequest(
                 "ocid1.computecontainerinstance.oc1.phx.instance", COMPARTMENT, null, "ocid1.subnet.oc1.phx.subnet",

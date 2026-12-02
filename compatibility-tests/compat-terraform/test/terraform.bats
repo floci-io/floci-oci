@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 65 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 68 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -169,8 +169,23 @@ setup() {
     run "$TF_BIN" output -raw instance_private_ip
     [ -n "$output" ]
 
+    run "$TF_BIN" output -raw secondary_vnic_state
+    [ "$output" = "ATTACHED" ]
+
+    run "$TF_BIN" output -raw secondary_private_ip_primary
+    [ "$output" = "false" ]
+
+    run "$TF_BIN" output -raw instance_private_ip_is_primary
+    [ "$output" = "true" ]
+
     run "$TF_BIN" output -raw compute_shape_names
     [[ "$output" == *"VM.Standard.E4.Flex"* ]]
+
+    run "$TF_BIN" output -raw custom_image_state
+    [ "$output" = "AVAILABLE" ]
+
+    run "$TF_BIN" output -raw custom_image_base_matches
+    [ "$output" = "true" ]
 
     run "$TF_BIN" output -raw volume_state
     [ "$output" = "AVAILABLE" ]
@@ -240,7 +255,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 65 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 68 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"
