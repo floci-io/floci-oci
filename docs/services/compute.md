@@ -367,8 +367,11 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
 - A shape change on `UpdateInstance` sets the container's memory and CPU limits in place, so its
   processes keep running; on OCI a running instance reboots to change shape. Its work request is
   `IN_PROGRESS` until Docker has applied the limits. When Docker refuses them, the work request is
-  `FAILED` with Docker's error and the instance takes its old shape and shape config back
-  (inferred).
+  `FAILED` with Docker's error. The instance record follows the latest shape change: when it
+  succeeds the instance has the shape it asked for, and when Docker refuses it the instance takes
+  back the shape its container last took; an earlier change that a later one overtook only closes
+  its work request (inferred). A shape change still waiting when floci-oci restarts is applied
+  after the restart, and fails its work request if the instance did not survive it.
 - The Terraform provider waits on an update's work request through its shared work request
   client, which has no host override: an update that changes `shape`, `shape_config` or
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.

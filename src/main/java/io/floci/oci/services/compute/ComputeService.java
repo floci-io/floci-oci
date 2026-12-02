@@ -1050,8 +1050,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (shape != null && realMode()) {
             String workRequestId = workRequests.inProgress(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
                     resources);
-            Map<String, Object> resized = shapeConfig;
-            submit(instance, () -> runResize(id, workRequestId, previousShape, previousShapeConfig, resized));
+            long generation = queueResize(instance, workRequestId, previousShape, previousShapeConfig);
+            submit(instance, () -> runResize(id, generation));
             return new Changed(instance, workRequestId);
         }
         String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
@@ -1059,48 +1059,120 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         return new Changed(instance, workRequestId);
     }
 
+    /** Attributes floci-oci keeps on an instance for its resizes; none of them is on the wire. */
+    static final String PENDING_RESIZES = "pendingResizes";
+    static final String APPLIED_SHAPE = "appliedShape";
+    static final String APPLIED_SHAPE_CONFIG = "appliedShapeConfig";
+    static final String RESIZE_GENERATION = "resizeGeneration";
+
     /**
-     * Gives the instance's container the memory and CPU limits of {@code resized}, then closes the
-     * update's work request. A container that is gone, or not created yet, takes them when it is
-     * created. When Docker refuses them, the work request is FAILED and the instance goes back to
-     * {@code previousShape}, unless a later update changed its shape meanwhile.
+     * Records a shape change waiting for its resize on the stored instance, so a restart of
+     * floci-oci can carry it out: its work request, its generation (one more than the instance's
+     * last) and the shape it asks for. The first one also records the shape the container has,
+     * {@code appliedShape}, which a refused resize falls back to.
      */
-    private void runResize(String id, String workRequestId, String previousShape,
-                           Map<String, Object> previousShapeConfig, Map<String, Object> resized) {
-        StoredInstance current = snapshot(id);
-        if (current == null) {
+    private long queueResize(StoredInstance instance, String workRequestId, String previousShape,
+                             Map<String, Object> previousShapeConfig) {
+        Map<String, Object> a = instance.getAttributes();
+        a.putIfAbsent(APPLIED_SHAPE, previousShape);
+        a.putIfAbsent(APPLIED_SHAPE_CONFIG, previousShapeConfig);
+        long generation = (a.get(RESIZE_GENERATION) instanceof Number last ? last.longValue() : 0) + 1;
+        a.put(RESIZE_GENERATION, generation);
+        Map<String, Object> pending = new LinkedHashMap<>();
+        pending.put("workRequestId", workRequestId);
+        pending.put("generation", generation);
+        pending.put("shape", instance.getShape());
+        pending.put("shapeConfig", a.get("shapeConfig"));
+        List<Map<String, Object>> queued = pendingResizes(instance);
+        queued.add(pending);
+        a.put(PENDING_RESIZES, queued);
+        instances.put(instance.getId(), instance);
+        return generation;
+    }
+
+    /**
+     * Gives the instance's container the limits of the shape change of {@code generation}, then
+     * closes its work request. A container that is gone, or not created yet, takes them when it is
+     * created. The record follows the latest shape change only: when that one succeeds the instance
+     * has the shape it asked for, and when Docker refuses it the instance goes back to the shape its
+     * container last took ({@code appliedShape}). An earlier change, overtaken by a later one, only
+     * closes its work request.
+     */
+    private void runResize(String id, long generation) {
+        StoredInstance current;
+        Map<String, Object> pending;
+        synchronized (this) {
+            current = instances.get(id).orElse(null);
+            pending = current == null ? null : pendingResizes(current).stream()
+                    .filter(p -> generationOf(p) == generation).findFirst().orElse(null);
+        }
+        if (pending == null) {
             return;
         }
+        Map<String, Object> requested = ComputeRequests.map(pending, "shapeConfig");
         RuntimeException failure = null;
         if (GONE.contains(current.getLifecycleState())) {
             failure = new IllegalStateException("The instance was terminated before its new shape was applied");
         } else {
             try {
-                manager.resize(current, resized);
+                manager.resize(current, requested != null ? requested : Map.of());
             } catch (RuntimeException e) {
                 LOG.warnv("Could not apply the new shape of compute instance {0} to its container: {1}", id,
                         e.getMessage());
                 failure = e;
             }
         }
+        String workRequestId = String.valueOf(pending.get("workRequestId"));
         synchronized (this) {
+            StoredInstance instance = instances.get(id).orElse(null);
+            if (instance != null) {
+                Map<String, Object> a = instance.getAttributes();
+                List<Map<String, Object>> queued = pendingResizes(instance);
+                queued.removeIf(p -> generationOf(p) == generation);
+                a.put(PENDING_RESIZES, queued);
+                boolean latest = a.get(RESIZE_GENERATION) instanceof Number last && last.longValue() == generation;
+                if (failure == null) {
+                    a.put(APPLIED_SHAPE, pending.get("shape"));
+                    a.put(APPLIED_SHAPE_CONFIG, requested);
+                }
+                boolean live = !GONE.contains(instance.getLifecycleState());
+                String shape = String.valueOf(failure == null ? pending.get("shape") : a.get(APPLIED_SHAPE));
+                Object shapeConfig = failure == null ? requested : a.get(APPLIED_SHAPE_CONFIG);
+                if (latest && live && (!shape.equals(instance.getShape())
+                        || !Objects.equals(shapeConfig, a.get("shapeConfig")))) {
+                    instance.setShape(shape);
+                    a.put("shapeConfig", shapeConfig);
+                    touch(instance);
+                } else {
+                    instances.put(id, instance);
+                }
+            }
             if (failure == null) {
                 workRequests.finish(current.getTenancyId(), current.getRegion(), workRequestId, "SUCCEEDED");
-                return;
+            } else {
+                String message = "The new shape could not be applied: "
+                        + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+                workRequests.finish(current.getTenancyId(), current.getRegion(), workRequestId, "FAILED",
+                        List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", message)));
             }
-            String message = "The new shape could not be applied: "
-                    + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
-            instances.get(id).ifPresent(instance -> {
-                if (!GONE.contains(instance.getLifecycleState())
-                        && Objects.equals(resized, instance.getAttributes().get("shapeConfig"))) {
-                    instance.setShape(previousShape);
-                    instance.getAttributes().put("shapeConfig", previousShapeConfig);
-                    touch(instance);
-                }
-            });
-            workRequests.finish(current.getTenancyId(), current.getRegion(), workRequestId, "FAILED",
-                    List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", message)));
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> pendingResizes(StoredInstance instance) {
+        List<Map<String, Object>> queued = new ArrayList<>();
+        if (instance.getAttributes().get(PENDING_RESIZES) instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof Map<?, ?> map) {
+                    queued.add((Map<String, Object>) map);
+                }
+            }
+        }
+        return queued;
+    }
+
+    private static long generationOf(Map<String, Object> pending) {
+        return pending.get("generation") instanceof Number generation ? generation.longValue() : -1;
     }
 
     // ── Compartment ────────────────────────────────────────────────────────────
@@ -2312,6 +2384,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 // STOPPED and TERMINATED instances have nothing running
             }
         }
+        // Shape changes whose resize the restart interrupted run again, after the work above, in
+        // the order they were asked for; one on an instance that is gone fails its work request.
+        pendingResizes(instance).stream()
+                .mapToLong(ComputeService::generationOf)
+                .sorted()
+                .forEach(generation -> submit(instance, () -> runResize(id, generation)));
     }
 
     private void submit(StoredInstance instance, Runnable task) {

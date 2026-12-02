@@ -777,6 +777,90 @@ class ComputeServiceTest {
         assertEquals(8.0, asMap(restored.getAttributes().get("shapeConfig")).get("memoryInGBs"));
     }
 
+    private ComputeService queued(List<Runnable> queue) {
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments,
+                images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                queue::add);
+    }
+
+    private static Map<String, Object> resizeTo(int ocpus, int memoryInGBs) {
+        return Map.of("shape", "VM.Standard.E5.Flex", "shapeConfig", Map.of("ocpus", ocpus, "memoryInGBs", memoryInGBs));
+    }
+
+    @Test
+    void anOvertakenResizeThatFailsLeavesTheLaterOnesShape() {
+        StoredInstance instance = real.launch(details()).instance();
+        List<Runnable> queue = new ArrayList<>();
+        ComputeService service = queued(queue);
+        doThrow(new IllegalStateException("refused")).doNothing().when(manager).resize(any(), anyMap());
+
+        String first = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+        String second = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+        queue.forEach(Runnable::run);
+
+        assertEquals("FAILED", workRequest(first).getStatus());
+        assertEquals("SUCCEEDED", workRequest(second).getStatus());
+        StoredInstance stored = service.get(instance.getId());
+        assertEquals("VM.Standard.E5.Flex", stored.getShape());
+        assertEquals(16.0, asMap(stored.getAttributes().get("shapeConfig")).get("memoryInGBs"));
+        assertEquals(List.of(), stored.getAttributes().get(ComputeService.PENDING_RESIZES));
+    }
+
+    @Test
+    void aRefusedLatestResizeFallsBackToTheShapeTheContainerLastTook() {
+        StoredInstance instance = real.launch(details()).instance();
+        List<Runnable> queue = new ArrayList<>();
+        ComputeService service = queued(queue);
+        doNothing().doThrow(new IllegalStateException("refused")).when(manager).resize(any(), anyMap());
+
+        String first = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+        String second = service.update(instance.getId(), resizeTo(8, 32), null).workRequestId();
+        queue.forEach(Runnable::run);
+
+        assertEquals("SUCCEEDED", workRequest(first).getStatus());
+        assertEquals("FAILED", workRequest(second).getStatus());
+        StoredInstance stored = service.get(instance.getId());
+        assertEquals("VM.Standard.E5.Flex", stored.getShape());
+        assertEquals(4.0, asMap(stored.getAttributes().get("shapeConfig")).get("ocpus"));
+        assertEquals(16.0, asMap(stored.getAttributes().get("shapeConfig")).get("memoryInGBs"));
+    }
+
+    @Test
+    void aResizeARestartInterruptedRunsAgainAndClosesItsWorkRequest() {
+        StoredInstance instance = real.launch(details()).instance();
+        ComputeService stalled = queued(new ArrayList<>());
+        String workRequestId = stalled.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+        assertEquals("IN_PROGRESS", workRequest(workRequestId).getStatus());
+        assertEquals(1, ((List<?>) instances.get(instance.getId()).orElseThrow().getAttributes()
+                .get(ComputeService.PENDING_RESIZES)).size());
+
+        real.restartPersisted();
+
+        assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
+        verify(manager).resize(argThat(i -> instance.getId().equals(i.getId())),
+                argThat(config -> Double.valueOf(16).equals(config.get("memoryInGBs"))));
+        StoredInstance stored = real.get(instance.getId());
+        assertEquals("VM.Standard.E5.Flex", stored.getShape());
+        assertEquals(List.of(), stored.getAttributes().get(ComputeService.PENDING_RESIZES));
+    }
+
+    @Test
+    void aResizeInterruptedOnAnInstanceThatDidNotSurviveTheRestartFails() {
+        StoredInstance instance = real.launch(details()).instance();
+        String workRequestId = queued(new ArrayList<>()).update(instance.getId(), resizeTo(4, 16), null)
+                .workRequestId();
+        StoredInstance stored = instances.get(instance.getId()).orElseThrow();
+        stored.setLifecycleState("PROVISIONING");
+        instances.put(stored.getId(), stored);
+
+        real.restartPersisted();
+
+        assertEquals("TERMINATED", real.get(instance.getId()).getLifecycleState());
+        assertEquals("FAILED", workRequest(workRequestId).getStatus());
+        verify(manager, never()).resize(any(), anyMap());
+    }
+
     // ── Custom images ──────────────────────────────────────────────────────────
 
     private static Map<String, Object> imageDetails(String instanceId) {
