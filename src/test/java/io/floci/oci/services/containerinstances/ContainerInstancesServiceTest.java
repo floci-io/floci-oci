@@ -800,13 +800,14 @@ class ContainerInstancesServiceTest {
             Map<String, Object> d = details();
             d.put("volumes", List.of(fssVolume()));
             AtomicInteger starts = new AtomicInteger();
+            AtomicReference<String> forgottenId = new AtomicReference<>();
             when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
                 if (starts.getAndIncrement() == 0) {
+                    forgottenId.set(call.getArgument(0, StoredContainerInstance.class).getId());
                     pooled.clear();
                 }
                 return "172.18.0.9";
             });
-            AtomicReference<String> forgottenId = new AtomicReference<>();
             AtomicInteger forgottenLookups = new AtomicInteger();
             AtomicReference<String> second = new AtomicReference<>();
             when(manager.fssVolumeNames(any())).thenAnswer(call -> {
@@ -827,7 +828,7 @@ class ContainerInstancesServiceTest {
                 return null;
             }).when(manager).removeFssVolume("floci-oci-ci-fss-0011");
 
-            forgottenId.set(pooled.create(d).instance().getId());
+            pooled.create(d);
 
             for (int i = 0; i < 200 && second.get() == null; i++) {
                 Thread.sleep(50);
