@@ -29,9 +29,16 @@ import org.jboss.logging.Logger;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -59,13 +66,21 @@ public class NosqlDriverHandler {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final byte[] PREPARED_MAGIC = "floci-nosql-prepared/1\n".getBytes(StandardCharsets.UTF_8);
 
+    private static final byte[] MULTI_DELETE_CONTINUATION =
+            "floci-nosql-multidelete/1".getBytes(StandardCharsets.UTF_8);
+    private static final int USAGE_PERIOD_SECONDS = 60;
+    private static final int USAGE_PAGE_LIMIT = 1000;
+    private static final int ISO_DATE_LENGTH = "uuuu-MM-dd".length();
+
     private final NosqlService service;
     private final CompartmentValidator compartments;
+    private final Clock clock;
 
     @Inject
-    public NosqlDriverHandler(NosqlService service, CompartmentValidator compartments) {
+    public NosqlDriverHandler(NosqlService service, CompartmentValidator compartments, Clock clock) {
         this.service = service;
         this.compartments = compartments;
+        this.clock = clock;
     }
 
     /** One request: {@code compartmentId} is the {@code x-nosql-compartment-id} header or the tenancy. */
@@ -124,6 +139,9 @@ public class NosqlDriverHandler {
                     delete(tableName, payload, compartmentId);
             case DriverProtocol.OP_PREPARE -> prepare(payload, compartmentId);
             case DriverProtocol.OP_QUERY -> query(payload, compartmentId);
+            case DriverProtocol.OP_WRITE_MULTIPLE -> writeMultiple(tableName, payload, compartmentId);
+            case DriverProtocol.OP_MULTI_DELETE -> multiDelete(tableName, payload, compartmentId);
+            case DriverProtocol.OP_GET_TABLE_USAGE -> tableUsage(tableName, payload, compartmentId);
             default -> throw new DriverException(DriverProtocol.OPERATION_NOT_SUPPORTED,
                     "Operation code " + opCode + " is not supported by floci-oci");
         };
@@ -324,11 +342,7 @@ public class NosqlDriverHandler {
                                     String compartmentId) {
         StoredNosqlTable table = requireTable(tableName, compartmentId);
         Map<String, Object> value = DriverValues.toStoreMap(payload.get(DriverProtocol.VALUE), "value");
-        String option = switch (opCode) {
-            case DriverProtocol.OP_PUT_IF_ABSENT -> "IF_ABSENT";
-            case DriverProtocol.OP_PUT_IF_PRESENT -> "IF_PRESENT";
-            default -> null;
-        };
+        String option = putOption(opCode);
         String matchVersion = null;
         if (opCode == DriverProtocol.OP_PUT_IF_VERSION) {
             matchVersion = matchVersion(payload);
@@ -373,6 +387,230 @@ public class NosqlDriverHandler {
             result.put(DriverProtocol.RETURN_INFO, returnInfo);
         }
         return result;
+    }
+
+    // ── WriteMultiple, MultiDelete ─────────────────────────────────────────────
+
+    /**
+     * WriteMultiple: the operations array {@code os}, each a put or delete map led by its op code,
+     * with {@code a} abortIfUnsuccessful. The table name is in the header when every operation
+     * uses the same table, otherwise in each operation.
+     */
+    private Map<String, Object> writeMultiple(String headerTableName, Map<String, Object> payload,
+                                              String compartmentId) {
+        if (!(payload.get(DriverProtocol.OPERATIONS) instanceof List<?> operations) || operations.isEmpty()) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "The WriteMultiple request has no operations");
+        }
+        if (operations.size() > DriverProtocol.BATCH_OP_NUMBER_LIMIT) {
+            throw new DriverException(DriverProtocol.BATCH_OP_NUMBER_LIMIT_EXCEEDED,
+                    "The WriteMultiple request has " + operations.size() + " operations, more than the limit of "
+                            + DriverProtocol.BATCH_OP_NUMBER_LIMIT);
+        }
+        String tableName = headerTableName;
+        List<NosqlService.WriteOp> ops = new ArrayList<>();
+        for (Object item : operations) {
+            Map<String, Object> op = asMap(item, DriverProtocol.OPERATIONS);
+            String opTable = string(op.get(DriverProtocol.TABLE_NAME));
+            if (opTable != null) {
+                if (tableName == null) {
+                    tableName = opTable;
+                } else if (!tableName.equalsIgnoreCase(opTable)) {
+                    throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "All operations of a WriteMultiple"
+                            + " request must be on one table, got " + tableName + " and " + opTable
+                            + " (floci-oci has no child tables)");
+                }
+            }
+            ops.add(writeOp(op));
+        }
+        StoredNosqlTable table = requireTable(tableName, compartmentId);
+        NosqlService.WriteMultipleOutcome outcome = call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
+                () -> service.writeMultiple(table.getId(), compartmentId, ops));
+        int written = outcome.success()
+                ? (int) outcome.results().stream().filter(NosqlService.OpOutcome::success).count() : 0;
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(DriverProtocol.ERROR_CODE, 0);
+        result.put(DriverProtocol.CONSUMED, consumed(ops.size(), written));
+        if (outcome.success()) {
+            List<Object> results = new ArrayList<>();
+            for (NosqlService.OpOutcome opOutcome : outcome.results()) {
+                results.add(operationResult(table, opOutcome));
+            }
+            result.put(DriverProtocol.WM_SUCCESS, results);
+        } else {
+            Map<String, Object> failure = new LinkedHashMap<>();
+            failure.put(DriverProtocol.WM_FAIL_INDEX, outcome.failedIndex());
+            failure.put(DriverProtocol.WM_FAIL_RESULT, operationResult(table, outcome.results().getFirst()));
+            result.put(DriverProtocol.WM_FAILURE, failure);
+        }
+        return result;
+    }
+
+    private static NosqlService.WriteOp writeOp(Map<String, Object> op) {
+        if (!(op.get(DriverProtocol.OP_CODE) instanceof Number code)) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "A WriteMultiple operation has no op code");
+        }
+        boolean returnRow = bool(op.get(DriverProtocol.RETURN_ROW));
+        boolean abort = bool(op.get(DriverProtocol.ABORT_ON_FAIL));
+        return switch (code.intValue()) {
+            case DriverProtocol.OP_PUT, DriverProtocol.OP_PUT_IF_ABSENT, DriverProtocol.OP_PUT_IF_PRESENT,
+                 DriverProtocol.OP_PUT_IF_VERSION -> {
+                Duration ttl = ttl(string(op.get(DriverProtocol.TTL)));
+                yield new NosqlService.PutOp(DriverValues.toStoreMap(op.get(DriverProtocol.VALUE), "value"),
+                        putOption(code.intValue()), ttl, ttl == null && bool(op.get(DriverProtocol.UPDATE_TTL)),
+                        bool(op.get(DriverProtocol.EXACT_MATCH)),
+                        code.intValue() == DriverProtocol.OP_PUT_IF_VERSION ? matchVersion(op) : null,
+                        returnRow, abort);
+            }
+            case DriverProtocol.OP_DELETE, DriverProtocol.OP_DELETE_IF_VERSION ->
+                    new NosqlService.DeleteOp(DriverValues.toStoreMap(op.get(DriverProtocol.KEY), "key"),
+                            code.intValue() == DriverProtocol.OP_DELETE_IF_VERSION ? matchVersion(op) : null,
+                            returnRow, abort);
+            default -> throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT,
+                    "Operation code " + code + " is not a put or delete and cannot be part of a WriteMultiple");
+        };
+    }
+
+    private static String putOption(int opCode) {
+        return switch (opCode) {
+            case DriverProtocol.OP_PUT_IF_ABSENT -> "IF_ABSENT";
+            case DriverProtocol.OP_PUT_IF_PRESENT -> "IF_PRESENT";
+            default -> null;
+        };
+    }
+
+    private static Map<String, Object> operationResult(StoredNosqlTable table, NosqlService.OpOutcome outcome) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(DriverProtocol.SUCCESS, outcome.success());
+        if (outcome.version() != null) {
+            result.put(DriverProtocol.ROW_VERSION, versionBytes(outcome.version()));
+        }
+        Map<String, Object> returnInfo = returnInfo(table, outcome.existingVersion(), outcome.existingValue());
+        if (returnInfo != null) {
+            result.put(DriverProtocol.RETURN_INFO, returnInfo);
+        }
+        if (outcome.generatedValue() != null) {
+            result.put(DriverProtocol.GENERATED, generated(table, outcome.generatedValue()));
+        }
+        return result;
+    }
+
+    /**
+     * MultiDelete: the partial key {@code k}, an optional range {@code rg} on the next primary key
+     * column, and {@code mw} maxWriteKB. Each deleted row counts as one write kilobyte; when the
+     * limit stops the delete, the result carries a continuation key and the driver sends the
+     * request again with it, which deletes the rows still matching.
+     */
+    private Map<String, Object> multiDelete(String tableName, Map<String, Object> payload, String compartmentId) {
+        StoredNosqlTable table = requireTable(tableName, compartmentId);
+        Map<String, Object> key = DriverValues.toStoreMap(payload.get(DriverProtocol.KEY), "key");
+        NosqlService.KeyRange range = keyRange(payload.get(DriverProtocol.RANGE));
+        int maxWriteKB = optionalInt(payload.get(DriverProtocol.MAX_WRITE_KB));
+        if (maxWriteKB < 0) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "maxWriteKB must be >= 0, got " + maxWriteKB);
+        }
+        Object continuation = payload.get(DriverProtocol.CONTINUATION_KEY);
+        if (continuation != null && !(continuation instanceof byte[] bytes
+                && Arrays.equals(bytes, MULTI_DELETE_CONTINUATION))) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "Invalid continuation key");
+        }
+        int maxRows = maxWriteKB == 0 ? DriverProtocol.WRITE_KB_LIMIT
+                : Math.min(maxWriteKB, DriverProtocol.WRITE_KB_LIMIT);
+        NosqlService.MultiDeleteOutcome outcome = call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
+                () -> service.multiDelete(table.getId(), compartmentId, key, range, maxRows));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(DriverProtocol.ERROR_CODE, 0);
+        result.put(DriverProtocol.CONSUMED, consumed(outcome.deleted(), outcome.deleted()));
+        result.put(DriverProtocol.NUM_DELETIONS, outcome.deleted());
+        if (outcome.more()) {
+            result.put(DriverProtocol.CONTINUATION_KEY, MULTI_DELETE_CONTINUATION.clone());
+        }
+        return result;
+    }
+
+    private static NosqlService.KeyRange keyRange(Object value) {
+        if (value == null) {
+            return null;
+        }
+        Map<String, Object> range = asMap(value, DriverProtocol.RANGE);
+        Map<String, Object> start = range.get(DriverProtocol.START) == null ? null
+                : asMap(range.get(DriverProtocol.START), DriverProtocol.START);
+        Map<String, Object> end = range.get(DriverProtocol.END) == null ? null
+                : asMap(range.get(DriverProtocol.END), DriverProtocol.END);
+        return new NosqlService.KeyRange(requireString(range.get(DriverProtocol.RANGE_PATH), "range path"),
+                start == null ? null : DriverValues.toStore(start.get(DriverProtocol.VALUE)),
+                start != null && bool(start.get(DriverProtocol.INCLUSIVE)),
+                end == null ? null : DriverValues.toStore(end.get(DriverProtocol.VALUE)),
+                end != null && bool(end.get(DriverProtocol.INCLUSIVE)));
+    }
+
+    // ── Table usage ────────────────────────────────────────────────────────────
+
+    /**
+     * GetTableUsage: one record per completed minute in [{@code sr}, {@code en}), or the latest
+     * completed minute when no range is given, paged by {@code ls} start index and {@code lx}
+     * limit. Nothing is metered, so every count is zero.
+     */
+    private Map<String, Object> tableUsage(String tableName, Map<String, Object> payload, String compartmentId) {
+        StoredNosqlTable table = requireTable(tableName, compartmentId);
+        Instant start = usageTime(payload.get(DriverProtocol.START), "start");
+        Instant end = usageTime(payload.get(DriverProtocol.END), "end");
+        int limit = optionalInt(payload.get(DriverProtocol.LIST_MAX_TO_READ));
+        int startIndex = optionalInt(payload.get(DriverProtocol.LIST_START_INDEX));
+        if (limit < 0 || startIndex < 0) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "limit and startIndex must be >= 0");
+        }
+        if (start != null && end != null && start.isAfter(end)) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT,
+                    "The usage start time " + start + " is after the end time " + end);
+        }
+        long period = USAGE_PERIOD_SECONDS;
+        long completed = Math.floorDiv(clock.instant().getEpochSecond(), period) * period;
+        long to = end == null ? completed
+                : Math.min(completed, Math.floorDiv(end.getEpochSecond(), period) * period);
+        long from = start == null ? to - period : Math.floorDiv(start.getEpochSecond(), period) * period;
+        long available = Math.max(0, (to - from) / period);
+        int pageSize = limit == 0 ? USAGE_PAGE_LIMIT : Math.min(limit, USAGE_PAGE_LIMIT);
+        long first = Math.min(startIndex, available);
+        long last = Math.min(available, first + pageSize);
+        List<Object> records = new ArrayList<>();
+        for (long index = first; index < last; index++) {
+            Map<String, Object> usage = new LinkedHashMap<>();
+            usage.put(DriverProtocol.START, Instant.ofEpochSecond(from + index * period).toString());
+            usage.put(DriverProtocol.TABLE_USAGE_PERIOD, USAGE_PERIOD_SECONDS);
+            usage.put(DriverProtocol.READ_UNITS, 0);
+            usage.put(DriverProtocol.WRITE_UNITS, 0);
+            usage.put(DriverProtocol.STORAGE_GB, 0);
+            usage.put(DriverProtocol.READ_THROTTLE_COUNT, 0);
+            usage.put(DriverProtocol.WRITE_THROTTLE_COUNT, 0);
+            usage.put(DriverProtocol.STORAGE_THROTTLE_COUNT, 0);
+            usage.put(DriverProtocol.MAX_SHARD_USAGE_PERCENT, 0);
+            records.add(usage);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(DriverProtocol.ERROR_CODE, 0);
+        result.put(DriverProtocol.TABLE_NAME, table.getName());
+        result.put(DriverProtocol.TABLE_USAGE, records);
+        result.put(DriverProtocol.LAST_INDEX, (int) last);
+        return result;
+    }
+
+    /** A usage bound as the driver writes it: ISO 8601, UTC unless it carries an offset. */
+    static Instant usageTime(Object value, String what) {
+        String text = string(value);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            if (text.length() == ISO_DATE_LENGTH) {
+                return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
+            }
+            TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(text, OffsetDateTime::from,
+                    LocalDateTime::from);
+            return parsed instanceof OffsetDateTime offset ? offset.toInstant()
+                    : ((LocalDateTime) parsed).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeParseException e) {
+            throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "Invalid usage " + what + " time: " + text);
+        }
     }
 
     private static Map<String, Object> returnInfo(StoredNosqlTable table, String existingVersion,
