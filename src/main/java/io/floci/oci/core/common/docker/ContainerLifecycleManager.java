@@ -772,15 +772,16 @@ public class ContainerLifecycleManager {
         return imageId;
     }
 
-    /** Whether the daemon has the image {@code image} locally; a failed inspection reads as absent. */
+    /**
+     * Whether the daemon has the image {@code image} locally. Only a definite not-found is absent: any
+     * other inspection failure propagates, so a caller choosing between a committed image and a clean
+     * one never mistakes a daemon error for a missing image.
+     */
     public boolean imageExists(String image) {
         try {
             dockerClient.inspectImageCmd(image).exec();
             return true;
         } catch (NotFoundException e) {
-            return false;
-        } catch (DockerException e) {
-            LOG.warnv("Failed to inspect image ''{0}'': {1}", image, e.getMessage());
             return false;
         }
     }

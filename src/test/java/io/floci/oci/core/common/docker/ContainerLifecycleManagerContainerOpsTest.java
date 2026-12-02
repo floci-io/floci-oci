@@ -3,9 +3,12 @@ package io.floci.oci.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageCmd;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.oci.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +44,23 @@ class ContainerLifecycleManagerContainerOpsTest {
     @BeforeEach
     void setUp() {
         manager = new ContainerLifecycleManager(dockerClient, imageCacheService, containerDetector, config);
+    }
+
+    @Test
+    void imageExistsOnlyReadsADefiniteNotFoundAsAbsent() {
+        InspectImageCmd present = mock(InspectImageCmd.class);
+        InspectImageCmd missing = mock(InspectImageCmd.class);
+        InspectImageCmd failing = mock(InspectImageCmd.class);
+        when(dockerClient.inspectImageCmd("present")).thenReturn(present);
+        when(dockerClient.inspectImageCmd("missing")).thenReturn(missing);
+        when(dockerClient.inspectImageCmd("failing")).thenReturn(failing);
+        when(present.exec()).thenReturn(mock(InspectImageResponse.class));
+        when(missing.exec()).thenThrow(new NotFoundException("No such image"));
+        when(failing.exec()).thenThrow(new InternalServerErrorException("daemon busy"));
+
+        assertTrue(manager.imageExists("present"));
+        assertFalse(manager.imageExists("missing"));
+        assertThrows(InternalServerErrorException.class, () -> manager.imageExists("failing"));
     }
 
     @Test

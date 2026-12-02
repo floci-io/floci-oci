@@ -112,6 +112,16 @@ class ComputeInstanceManagerTest {
     }
 
     @Test
+    void aFailedBootImageInspectionFailsTheStartInsteadOfUsingTheCleanImage() {
+        when(lifecycle.imageExists(anyString())).thenThrow(new IllegalStateException("daemon busy"));
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of(), List.of()));
+        verify(builder, never()).newContainer(anyString());
+        verify(lifecycle, never()).removeIfExists(anyString());
+    }
+
+    @Test
     void commitBootVolumeCommitsTheContainerToTheBootVolumeImage() {
         when(lifecycle.findByName(anyString())).thenReturn(Optional.of(new Container()));
 
