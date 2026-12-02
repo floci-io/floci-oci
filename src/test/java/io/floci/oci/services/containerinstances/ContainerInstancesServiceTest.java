@@ -417,6 +417,27 @@ class ContainerInstancesServiceTest {
     }
 
     @Test
+    void aKillThatDockerRefusesIsTriedAgainAtTheNextFailingRun() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "intervalInSeconds", 1,
+                "failureThreshold", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()), Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 143, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(manager).killContainer(any(), any());
+
+        real.refreshActive();
+        assertEquals(0, real.containersOf(real.get(id)).get(0).getContainerRestartAttemptCount());
+        assertEquals(1, real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getFailures());
+
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        verify(manager, times(2)).killContainer(any(), any());
+        verify(manager).restartContainer(any(), any());
+        assertEquals(1, real.containersOf(real.get(id)).get(0).getContainerRestartAttemptCount());
+    }
+
+    @Test
     void aKilledContainerUnderNeverBecomesInactive() {
         Map<String, Object> d = details();
         d.put("containerRestartPolicy", "NEVER");

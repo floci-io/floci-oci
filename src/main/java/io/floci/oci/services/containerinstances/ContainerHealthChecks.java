@@ -66,8 +66,9 @@ final class ContainerHealthChecks {
      * succeeded again after it was in failure state", as the SDK puts it). A failure clears the
      * successes, and {@code failureThreshold} consecutive failures make it UNHEALTHY.
      *
-     * @return true when this run is the one that reached the failure threshold, so the failure
-     *         action fires once per streak
+     * @return true while the check is at or past its failure threshold, so a failure action that
+     *         Docker refused is tried again at the next failing run until it succeeds (the
+     *         container's restart clears the streak)
      */
     static boolean record(HealthState state, Settings settings, Result result, Instant now) {
         state.setLastRun(now.toString());
@@ -88,7 +89,7 @@ final class ContainerHealthChecks {
             state.setStatus("UNHEALTHY");
             state.setStatusDetails(result.details());
         }
-        return state.getFailures() == settings.failureThreshold();
+        return state.getFailures() >= settings.failureThreshold();
     }
 
     /**
