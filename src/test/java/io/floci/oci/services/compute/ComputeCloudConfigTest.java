@@ -119,6 +119,25 @@ class ComputeCloudConfigTest {
         assertTrue(script.text().contains("echo 'all set'"));
     }
 
+    /** Runs a generated script with {@code sh} and returns its output. */
+    private static String run(String script) throws Exception {
+        Process process = new ProcessBuilder("sh").redirectErrorStream(true).start();
+        try (OutputStream in = process.getOutputStream()) {
+            in.write(script.getBytes(StandardCharsets.UTF_8));
+        }
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aFailedCommandReportsItsExitCode() throws Exception {
+        String output = run(ComputeCloudConfig.toScript(
+                "#cloud-config\nruncmd:\n  - [sh, -c, 'exit 3']\n  - echo after\n", "opc").text());
+
+        assertTrue(output.contains("floci-oci: runcmd command failed with exit 3"), output);
+        assertTrue(output.contains("after"), "the next command still runs: " + output);
+    }
+
     @Test
     void unreadableConfigIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> ComputeCloudConfig.toScript("#cloud-config\n- a\n- b\n", "opc"));

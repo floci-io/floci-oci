@@ -115,7 +115,7 @@ final class ComputeCloudConfig {
             }
         }
         for (String command : body) {
-            lines.add(command + " || echo " + quote("floci-oci: " + module + " command failed with $?"));
+            lines.add(command + " || echo " + quote("floci-oci: " + module + " command failed with exit") + " \"$?\"");
         }
     }
 
