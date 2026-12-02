@@ -1,7 +1,7 @@
 package io.floci.oci.services.monitoring;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.monitoring.model.StoredAlarm;
@@ -12,6 +12,7 @@ import io.floci.oci.services.streaming.StreamingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -58,7 +59,7 @@ class MonitoringServiceTest {
         service = new MonitoringService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 config, null, null, notifications, mock(StreamingService.class));
         evaluator = new AlarmEvaluator(service, config, notifications, mock(StreamingService.class), null,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
     }
 
     private static Map<String, Object> metric(String host, Instant at, double value) {
@@ -297,10 +298,10 @@ class MonitoringServiceTest {
 
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         verify(notifications, times(2)).publishInternal(eq(TOPIC), anyString(), messages.capture(), anyString());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Set<String> keys = new HashSet<>();
         for (String message : messages.getAllValues()) {
-            keys.add(mapper.readTree(message).get("dedupekey").asText());
+            keys.add(mapper.readTree(message).get("dedupekey").asString());
         }
         assertEquals(2, keys.size(), messages.getAllValues().toString());
     }
@@ -369,7 +370,7 @@ class MonitoringServiceTest {
     void anEvaluationOfAnAlarmChangedMeanwhileIsDropped() {
         StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
         post(metric("a", minutesAgo(4), 95));
-        StoredAlarm before = new ObjectMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
+        StoredAlarm before = JacksonConfig.jsonMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
         service.updateAlarm(alarm.getId(), Map.of("displayName", "renamed"), null);
 
         evaluator.evaluate(before, Instant.now());
@@ -383,7 +384,7 @@ class MonitoringServiceTest {
     void anEvaluationOfAnAlarmDeletedMeanwhileIsDropped() {
         StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
         post(metric("a", minutesAgo(4), 95));
-        StoredAlarm before = new ObjectMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
+        StoredAlarm before = JacksonConfig.jsonMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
         service.deleteAlarm(alarm.getId(), null);
 
         evaluator.evaluate(before, Instant.now());

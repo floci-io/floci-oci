@@ -1,9 +1,7 @@
 package io.floci.oci.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.core.common.FunctionInvoker;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -12,8 +10,10 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
@@ -57,7 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ApiGatewayAuthenticator implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayAuthenticator.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
     private static final Duration MIN_CACHE = Duration.ofSeconds(60);
     private static final Duration MAX_CACHE = Duration.ofHours(1);
@@ -331,7 +331,7 @@ public class ApiGatewayAuthenticator implements Resettable {
         try {
             key = deploymentId + "|" + functionId + "|" + MAPPER.writeValueAsString(keyParts);
             body = MAPPER.writeValueAsBytes(payload);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode the authorizer function input", e);
         }
         Instant now = clock.instant();
@@ -374,7 +374,7 @@ public class ApiGatewayAuthenticator implements Resettable {
         Map<String, Object> answer;
         try {
             answer = MAPPER.readValue(result.body(), JSON_OBJECT);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Authorizer function {0} answered something that is not a JSON object: {1}", functionId,
                     e.getMessage());
             return null;

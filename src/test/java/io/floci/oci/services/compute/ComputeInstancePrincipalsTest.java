@@ -1,13 +1,13 @@
 package io.floci.oci.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.core.auth.OciSignatureParser;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -119,10 +119,10 @@ class ComputeInstancePrincipalsTest {
 
         String[] parts = token.split("\\.");
         assertEquals(3, parts.length);
-        JsonNode claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
-        assertEquals(TENANCY, claims.get("tenant").asText());
-        assertEquals(INSTANCE, claims.get("sub").asText());
-        assertEquals("instance", claims.get("ptype").asText());
+        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
+        assertEquals(TENANCY, claims.get("tenant").asString());
+        assertEquals(INSTANCE, claims.get("sub").asString());
+        assertEquals("instance", claims.get("ptype").asString());
         assertEquals(clock.instant().plus(ComputeInstancePrincipals.TOKEN_VALIDITY).getEpochSecond(),
                 claims.get("exp").asLong());
         String authorization = "Signature version=\"1\",keyId=\"ST$" + token + "\",algorithm=\"rsa-sha256\","

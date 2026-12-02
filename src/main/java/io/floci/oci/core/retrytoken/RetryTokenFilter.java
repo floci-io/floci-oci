@@ -1,9 +1,6 @@
 package io.floci.oci.core.retrytoken;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.OciException;
@@ -30,6 +27,10 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -109,8 +110,9 @@ public class RetryTokenFilter implements ContainerRequestFilter, ContainerRespon
             HttpHeaders.CONTENT_TYPE.toLowerCase(Locale.ROOT), HttpHeaders.CONTENT_LENGTH.toLowerCase(Locale.ROOT),
             HttpHeaders.DATE.toLowerCase(Locale.ROOT), "access-control-allow-origin",
             "access-control-allow-credentials", "access-control-expose-headers", "vary");
-    private static final ObjectMapper CANONICAL = new ObjectMapper()
-            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+    private static final ObjectMapper CANONICAL = JacksonConfig.jsonMapperBuilder()
+            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
+            .build();
 
     /** Requests with a token still being served, by tenancy-qualified key. */
     private static final ConcurrentHashMap<String, CompletableFuture<Void>> IN_FLIGHT = new ConcurrentHashMap<>();
@@ -244,11 +246,11 @@ public class RetryTokenFilter implements ContainerRequestFilter, ContainerRespon
                 JsonNode tree = objectMapper.get().readTree(body);
                 for (String field : List.of("id", "topicId")) {
                     JsonNode id = tree.path(field);
-                    if (id.isTextual() && id.asText().startsWith(OCID_PREFIX)) {
-                        return Optional.of(id.asText());
+                    if (id.isString() && id.asString().startsWith(OCID_PREFIX)) {
+                        return Optional.of(id.asString());
                     }
                 }
-            } catch (IOException notJson) {
+            } catch (JacksonException notJson) {
                 LOG.debugv("Retry-token response body is not JSON: {0}", notJson.getMessage());
             }
         }
@@ -347,7 +349,7 @@ public class RetryTokenFilter implements ContainerRequestFilter, ContainerRespon
         }
         try {
             return Optional.of(objectMapper.get().writeValueAsBytes(entity));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Not recording opc-retry-token response: {0}", e.getMessage());
             return Optional.empty();
         }
@@ -442,7 +444,7 @@ public class RetryTokenFilter implements ContainerRequestFilter, ContainerRespon
         try {
             JsonNode tree = CANONICAL.readTree(body);
             return CANONICAL.writeValueAsString(CANONICAL.treeToValue(tree, Object.class));
-        } catch (IOException notJson) {
+        } catch (JacksonException notJson) {
             // A body that is not JSON is compared byte for byte.
             return Base64.getEncoder().encodeToString(body);
         }

@@ -1,5 +1,6 @@
 package io.floci.oci.services.functions;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -13,7 +14,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.Comparator;
@@ -28,7 +28,7 @@ import java.util.Set;
  */
 @Path("/20260325/workRequests")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class FunctionsWorkRequestController {
 
     private static final Set<String> STATUSES = Set.of("ACCEPTED", "IN_PROGRESS", "WAITING", "NEEDS_ATTENTION",

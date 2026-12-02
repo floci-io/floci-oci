@@ -1,6 +1,5 @@
 package io.floci.oci.services.database;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
@@ -11,8 +10,8 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
-import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceConfigAccess;
+import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -29,6 +28,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;

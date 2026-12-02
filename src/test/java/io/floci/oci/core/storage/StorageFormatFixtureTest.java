@@ -1,11 +1,11 @@
 package io.floci.oci.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.retrytoken.StoredRetryReceipt;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.oke.model.StoredNodePool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;

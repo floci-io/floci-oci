@@ -1,5 +1,6 @@
 package io.floci.oci.services.organizations;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.services.organizations.model.StoredSubscriptionMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -24,7 +25,7 @@ import java.util.Map;
  */
 @Path("/20230401")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SubscriptionsController {
 

@@ -1,12 +1,14 @@
 package io.floci.oci.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.tls.CertificateGenerator;
 import io.floci.oci.core.tls.KeyAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -48,7 +50,7 @@ public class TlsConfigSource implements ConfigSource {
     public static final String SELF_SIGNED_KEY_NAME = "floci-selfsigned.key";
     private static final String SELF_SIGNED_METADATA_NAME = "floci-selfsigned.metadata.json";
     private static final String TLS_DIR = "tls";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // host.docker.internal: how Lambda containers reach Floci when it runs on the host (not in a container).
     private static final List<String> DEFAULT_SAN_HOSTNAMES = List.of(
@@ -302,7 +304,7 @@ public class TlsConfigSource implements ConfigSource {
             
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Log warning but don't fail startup - metadata is for optimization, not critical
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
@@ -364,7 +366,7 @@ public class TlsConfigSource implements ConfigSource {
             LOG.debugv("TLS: hostname configuration unchanged, reusing certificate");
             return false;
             
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Handle read/parse failures gracefully - trigger regeneration
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;

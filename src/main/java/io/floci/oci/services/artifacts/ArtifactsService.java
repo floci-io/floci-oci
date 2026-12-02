@@ -1,12 +1,10 @@
 package io.floci.oci.services.artifacts;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
@@ -27,6 +25,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -84,7 +86,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     private final ServiceRegistry serviceRegistry;
     private final ArtifactsRegistryManager registry;
     private final ObjectStorageService objectStorage;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     public ArtifactsService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
@@ -521,8 +523,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         requireSuccess(response, "list the tags of " + backendName);
         List<String> tags = new ArrayList<>();
         try {
-            mapper.readTree(response.body()).path("tags").forEach(t -> tags.add(t.asText()));
-        } catch (IOException e) {
+            mapper.readTree(response.body()).path("tags").forEach(t -> tags.add(t.asString()));
+        } catch (JacksonException e) {
             throw invalidResponse("The registry returned an unreadable tag list for " + backendName, e);
         }
         return tags;
@@ -548,7 +550,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         JsonNode root;
         try {
             root = mapper.readTree(response.body());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw invalidResponse("The registry returned an unreadable manifest " + backendName + ":" + reference, e);
         }
         List<Map<String, Object>> layers = new ArrayList<>();
@@ -557,7 +559,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         for (JsonNode layer : root.path("layers")) {
             Map<String, Object> l = new LinkedHashMap<>();
             long size = layer.path("size").asLong();
-            l.put("digest", layer.path("digest").asText());
+            l.put("digest", layer.path("digest").asString());
             l.put("sizeInBytes", size);
             l.put("timeCreated", Instant.now().toString());
             layers.add(l);
@@ -565,7 +567,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         if (followIndex) {
             for (JsonNode child : root.path("manifests")) {
-                String childDigest = child.path("digest").asText(null);
+                String childDigest = child.path("digest").asString(null);
                 if (childDigest == null) {
                     continue;
                 }

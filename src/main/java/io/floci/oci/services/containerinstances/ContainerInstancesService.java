@@ -1,12 +1,10 @@
 package io.floci.oci.services.containerinstances;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.KeyedSerialExecutor;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
@@ -34,6 +32,9 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -79,7 +80,7 @@ import java.util.function.UnaryOperator;
 public class ContainerInstancesService implements Resettable, CompartmentUsage {
 
     private static final Logger LOG = Logger.getLogger(ContainerInstancesService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String WR_SERVICE = "containerinstances";
     static final String API_PREFIX = "/20210415";
@@ -438,7 +439,7 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
                 throw OciException.invalidParameter("Secret " + secretId + " must hold {\"username\": ..., \"password\": ...}");
             }
             return new StoredContainerInstance.PullCredential(endpoint, username, password);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.invalidParameter("Secret " + secretId + " must hold {\"username\": ..., \"password\": ...}");
         }
     }

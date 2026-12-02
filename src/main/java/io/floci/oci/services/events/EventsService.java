@@ -1,8 +1,5 @@
 package io.floci.oci.services.events;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
@@ -27,6 +24,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -247,7 +247,7 @@ public class EventsService implements OciEvents, CompartmentUsage {
                             ? contextPropagation.withCurrentContext(delivery) : delivery);
                 }
             }
-        } catch (RuntimeException | JsonProcessingException e) {
+        } catch (RuntimeException e) {
             // An event must never fail the request that produced it.
             LOG.warnv("Could not process event {0} for {1}: {2}", event.eventType(), event.resourceName(),
                     e.getMessage());
@@ -397,7 +397,7 @@ public class EventsService implements OciEvents, CompartmentUsage {
                 throw OciException.invalidParameter("condition must be a JSON object, got " + condition);
             }
             return parsed;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.invalidParameter("condition must be a JSON object: " + e.getOriginalMessage());
         }
     }

@@ -1,12 +1,12 @@
 package io.floci.oci.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -39,7 +39,7 @@ import java.util.Set;
 final class JwtValidator {
 
     private static final Logger LOG = Logger.getLogger(JwtValidator.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
     private static final Map<String, String> ALGORITHMS = Map.of(
             "RS256", "SHA256withRSA", "RS384", "SHA384withRSA", "RS512", "SHA512withRSA");
@@ -93,7 +93,7 @@ final class JwtValidator {
             byte[] signature = decoder.decode(parts[2]);
             return new Jwt(header, claims, (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
                     signature);
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new InvalidToken("the token is not a JWT: " + e.getMessage());
         }
     }
@@ -193,7 +193,7 @@ final class JwtValidator {
             } else if (value != null) {
                 try {
                     table.put(key, MAPPER.writeValueAsString(value));
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     table.put(key, String.valueOf(value));
                 }
             }
@@ -247,7 +247,7 @@ final class JwtValidator {
         Map<String, Object> jwks;
         try {
             jwks = MAPPER.readValue(document, JSON_OBJECT);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new GeneralSecurityException("the JWKS is not JSON", e);
         }
         if (!(jwks.get("keys") instanceof List<?> entries)) {

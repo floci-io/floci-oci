@@ -1,12 +1,13 @@
 package io.floci.oci.services.streaming;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -121,7 +122,7 @@ public class KafkaRestClient {
     private static RecordOffset toOffset(JsonNode node, long offset) {
         int partition = node.path("partition").asInt(-1);
         if (node.hasNonNull("error_code") || offset < 0) {
-            String error = node.path("error").asText(node.path("error_code").asText("offset missing"));
+            String error = node.path("error").asString(node.path("error_code").asString("offset missing"));
             return new RecordOffset(partition, -1, error);
         }
         return new RecordOffset(partition, offset, null);
@@ -146,6 +147,9 @@ public class KafkaRestClient {
             return response.body().length == 0 ? NullNode.getInstance() : objectMapper.readTree(response.body());
         } catch (IOException e) {
             throw new UncheckedIOException("Kafka REST Proxy " + method + " " + uri + " failed: " + e.getMessage(), e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException("Kafka REST Proxy " + method + " " + uri + " failed: " + e.getMessage(),
+                    new IOException(e.getMessage(), e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted calling Kafka REST Proxy " + method + " " + uri, e);

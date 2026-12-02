@@ -1,6 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
@@ -51,7 +52,7 @@ import java.util.Set;
  */
 @Path("/")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ObjectStorageController {
 
     private static final String VERSION_ID = "version-id";

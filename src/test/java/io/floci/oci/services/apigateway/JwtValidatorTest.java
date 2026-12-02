@@ -1,6 +1,6 @@
 package io.floci.oci.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.security.GeneralSecurityException;
@@ -163,7 +163,7 @@ class JwtValidatorTest {
         Map<String, Object> signing = TestJwts.jwk(KEYS, "k1");
         Map<String, Object> encryption = TestJwts.jwk(OTHER, "k2");
         encryption.put("use", "enc");
-        byte[] document = new ObjectMapper().writeValueAsBytes(
+        byte[] document = JacksonConfig.jsonMapper().writeValueAsBytes(
                 Map.of("keys", List.of(signing, encryption, Map.of("kty", "EC", "kid", "k3"))));
 
         List<JwtValidator.VerificationKey> keys = JwtValidator.fromJwks(document);

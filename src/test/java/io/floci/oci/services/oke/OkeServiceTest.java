@@ -1,7 +1,7 @@
 package io.floci.oci.services.oke;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
@@ -14,6 +14,7 @@ import io.floci.oci.services.oke.model.StoredNodePool;
 import io.floci.oci.services.oke.model.StoredOkeCluster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -379,7 +380,7 @@ class OkeServiceTest {
         cluster.setName("test-cluster");
         cluster.setHostPort(16443);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String json = mapper.writeValueAsString(cluster);
         assertTrue(json.contains("\"hostPort\":16443"), "Jackson storage serialization must include hostPort");
 

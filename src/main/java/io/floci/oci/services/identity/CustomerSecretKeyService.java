@@ -1,6 +1,5 @@
 package io.floci.oci.services.identity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.auth.AccessKeyResolver;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.common.Etags;
@@ -12,6 +11,7 @@ import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.identity.model.StoredCustomerSecretKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;

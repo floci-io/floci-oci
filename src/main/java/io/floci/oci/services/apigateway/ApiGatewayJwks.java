@@ -1,11 +1,13 @@
 package io.floci.oci.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -32,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ApiGatewayJwks implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayJwks.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REFETCH_GAP = Duration.ofMinutes(1);
 
@@ -101,7 +103,7 @@ public class ApiGatewayJwks implements Resettable {
         Map<String, Object> document;
         try {
             document = MAPPER.readValue(get(discoveryUri, insecure), new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new Unavailable("the discovery document at " + discoveryUri + " is not JSON");
         }
         if (!(document.get("jwks_uri") instanceof String jwksUri) || jwksUri.isBlank()) {

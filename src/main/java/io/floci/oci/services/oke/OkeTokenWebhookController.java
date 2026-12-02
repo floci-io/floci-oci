@@ -1,6 +1,7 @@
 package io.floci.oci.services.oke;
 
 import io.floci.oci.core.auth.AuthContext;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.services.oke.model.StoredOkeCluster;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -28,7 +29,7 @@ import java.util.Optional;
  */
 @Path("/_floci/oke/token-webhook/{tenancyId}/{clusterId}")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class OkeTokenWebhookController {
 
     static final String DEFAULT_API_VERSION = "authentication.k8s.io/v1";

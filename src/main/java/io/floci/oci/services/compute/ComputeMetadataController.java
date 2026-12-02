@@ -1,7 +1,6 @@
 package io.floci.oci.services.compute;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContext;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -15,6 +14,8 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -40,7 +41,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class ComputeMetadataController {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ComputeService service;
     private final ComputeVnics vnics;
@@ -91,7 +92,7 @@ public class ComputeMetadataController {
         }
         try {
             return Response.ok(MAPPER.writeValueAsString(value), MediaType.APPLICATION_JSON_TYPE).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return plain(500, "Could not render " + path);
         }
     }

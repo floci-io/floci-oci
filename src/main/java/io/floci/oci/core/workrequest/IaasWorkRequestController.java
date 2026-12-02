@@ -1,5 +1,6 @@
 package io.floci.oci.core.workrequest;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -10,7 +11,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.ArrayList;
@@ -30,7 +30,7 @@ import java.util.Set;
  */
 @Path("/20160918")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class IaasWorkRequestController {
 
     private static final Set<String> SERVICES = Set.of("identity", "networking", "database", "compute");

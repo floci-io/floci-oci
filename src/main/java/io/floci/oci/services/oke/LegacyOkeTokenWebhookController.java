@@ -1,5 +1,6 @@
 package io.floci.oci.services.oke;
 
+import io.floci.oci.core.common.MediaTypes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -22,7 +23,7 @@ import java.util.Map;
  */
 @Path("/_floci-oci/oke/token-webhook/{tenancyId}/{clusterId}")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class LegacyOkeTokenWebhookController {
 
     private final OkeTokenWebhookController webhook;

@@ -1,10 +1,11 @@
 package io.floci.oci.core.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.security.PublicKey;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -38,7 +39,7 @@ public final class OciSignatureParser {
     private static final Logger LOG = Logger.getLogger(OciSignatureParser.class);
     private static final Pattern PARAM = Pattern.compile("(\\w+)=\"([^\"]*)\"");
     private static final String SECURITY_TOKEN_PREFIX = "ST$";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private OciSignatureParser() {
     }
@@ -95,10 +96,10 @@ public final class OciSignatureParser {
         }
         Optional<JsonNode> claims = claims(keyId.substring(SECURITY_TOKEN_PREFIX.length()));
         JsonNode jwk = claims.map(found -> found.get("jwk")).orElse(null);
-        if (jwk != null && jwk.isTextual()) {
+        if (jwk != null && jwk.isString()) {
             try {
-                jwk = JSON.readTree(jwk.asText());
-            } catch (IOException e) {
+                jwk = JSON.readTree(jwk.asString());
+            } catch (JacksonException e) {
                 LOG.debugv("Security token jwk claim is not JSON: {0}", e.getMessage());
                 return Optional.empty();
             }
@@ -113,7 +114,7 @@ public final class OciSignatureParser {
         }
         try {
             return Optional.ofNullable(JSON.readTree(Base64.getUrlDecoder().decode(segments[1])));
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.debugv("Security token keyId has an unreadable JWT payload: {0}", e.getMessage());
             return Optional.empty();
         }
@@ -121,7 +122,7 @@ public final class OciSignatureParser {
 
     private static String textClaim(JsonNode claims, String name) {
         JsonNode claim = claims == null ? null : claims.get(name);
-        return claim != null && claim.isTextual() && !claim.asText().isBlank() ? claim.asText() : null;
+        return claim != null && claim.isString() && !claim.asString().isBlank() ? claim.asString() : null;
     }
 
     /**

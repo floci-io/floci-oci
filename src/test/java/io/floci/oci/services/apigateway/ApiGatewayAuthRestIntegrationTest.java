@@ -1,9 +1,8 @@
 package io.floci.oci.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.oci.core.common.FunctionInvoker;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
@@ -14,6 +13,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -45,7 +46,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApiGatewayAuthRestIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String AUTHORIZER = "ocid1.fnfunc.oc1.iad.itauthorizer";
     private static final KeyPair KEYS = TestJwts.rsa();
     private static final KeyPair REMOTE_KEYS = TestJwts.rsa();

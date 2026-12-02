@@ -1,8 +1,5 @@
 package io.floci.oci.services.notifications;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
@@ -24,6 +21,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -428,7 +428,7 @@ public class NotificationsService implements CompartmentUsage {
         String body;
         try {
             body = mapper.writeValueAsString(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.internalServerError("Could not build the confirmation message: " + e.getMessage());
         }
         dispatcher.deliver(
@@ -542,7 +542,7 @@ public class NotificationsService implements CompartmentUsage {
         Map<String, Object> parsed;
         try {
             parsed = mapper.readValue(text, JSON_OBJECT);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.invalidParameter("A JSON message body must be a JSON object: " + e.getOriginalMessage());
         }
         if (parsed == null || !(parsed.get("default") instanceof String)) {

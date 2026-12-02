@@ -1,15 +1,15 @@
 package io.floci.oci.lifecycle;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.ServiceRegistry;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 @Path("/health")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class HealthController {
 
     private final ServiceRegistry serviceRegistry;

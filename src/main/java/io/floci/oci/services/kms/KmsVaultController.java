@@ -1,5 +1,6 @@
 package io.floci.oci.services.kms;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.kms.model.StoredVault;
@@ -27,7 +28,7 @@ import java.util.Map;
  */
 @Path("/20180608/vaults")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KmsVaultController {
 

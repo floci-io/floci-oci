@@ -1,14 +1,11 @@
 package io.floci.oci.services.functions;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.FunctionInvoker;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
@@ -32,6 +29,10 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -63,7 +64,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
 
     private static final Logger LOG = Logger.getLogger(FunctionsService.class);
     private static final String HTTP_HEADER_PREFIX = "Fn-Http-H-";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, StoredApplication> applications;
     private final StorageBackend<String, StoredFunction> functions;
@@ -703,7 +704,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             ObjectNode fnConfig = body.putObject("config");
             wanted.config().forEach(fnConfig::put);
             JsonNode created = fnPost("/v2/fns", body);
-            fn.setFnFnId(created.get("id").asText());
+            fn.setFnFnId(created.get("id").asString());
             wanted.recordOn(fn);
             functions.put(fn.getId(), fn);
         }
@@ -718,7 +719,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                 ObjectNode body = MAPPER.createObjectNode();
                 body.put("name", sanitize(app.getDisplayName()) + "-" + shortId(app.getId()));
                 JsonNode created = fnPost("/v2/apps", body);
-                app.setFnAppId(created.get("id").asText());
+                app.setFnAppId(created.get("id").asString());
                 applications.put(app.getId(), app);
             }
             return app.getFnAppId();

@@ -1,11 +1,11 @@
 package io.floci.oci.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.auth.OciSignatureParser;
 import io.floci.oci.core.auth.RequestAuthenticator;
 import io.floci.oci.core.auth.SignatureVerifier;
+import io.floci.oci.core.common.JacksonConfig;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RequestContext;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -20,8 +20,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Clock;
 import java.util.Map;
 
@@ -43,7 +45,7 @@ import java.util.Map;
 @ApplicationScoped
 public class ComputeFederationController {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private final ComputeService service;
     private final ComputeInstancePrincipals principals;
@@ -62,16 +64,16 @@ public class ComputeFederationController {
 
     @POST
     @Consumes(MediaType.WILDCARD)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response federate(byte[] body, @Context HttpHeaders headers, @Context UriInfo uri) {
         JsonNode details;
         byte[] raw = body != null ? body : new byte[0];
         try {
             details = raw.length == 0 ? JSON.createObjectNode() : JSON.readTree(raw);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw OciException.invalidParameter("The request body is not JSON");
         }
-        ComputeInstancePrincipals.Caller caller = principals.verify(details.path("certificate").asText(null));
+        ComputeInstancePrincipals.Caller caller = principals.verify(details.path("certificate").asString(null));
         if (authenticator.mode() != SignatureVerificationMode.OFF) {
             verifySignature(caller, raw, headers, uri);
         }
@@ -80,7 +82,7 @@ public class ComputeFederationController {
                         + " is not running in floci-oci"));
         requestContext.setTenancyId(instance.getTenancyId());
         requestContext.setRegion(instance.getRegion());
-        String token = principals.token(caller, details.path("publicKey").asText(null));
+        String token = principals.token(caller, details.path("publicKey").asString(null));
         return Response.ok(Map.of("token", token)).build();
     }
 

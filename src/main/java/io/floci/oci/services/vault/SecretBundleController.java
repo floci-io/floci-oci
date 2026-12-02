@@ -1,6 +1,7 @@
 package io.floci.oci.services.vault;
 
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.vault.model.StoredVaultSecret.StoredSecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,7 +27,7 @@ import java.util.Map;
  */
 @Path("/20190301/secretbundles")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SecretBundleController {
 

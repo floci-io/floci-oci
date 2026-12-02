@@ -1,5 +1,6 @@
 package io.floci.oci.services.kms;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.services.kms.model.StoredVault;
 import io.floci.oci.services.kms.model.StoredWrappingKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -7,7 +8,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashMap;
@@ -20,7 +20,7 @@ import java.util.Map;
  */
 @Path("/20180608/wrappingKeys")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class KmsWrappingKeyController {
 
     private final KmsService service;

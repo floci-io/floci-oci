@@ -1,7 +1,6 @@
 package io.floci.oci.services.compute;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -23,6 +22,8 @@ import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -79,7 +80,7 @@ public class ComputeInstancePrincipals implements Resettable {
     static final String OPC_INSTANCE = "opc-instance:";
     static final String OPC_COMPARTMENT = "opc-compartment:";
     private static final String SIGNATURE_ALGORITHM = "SHA256withRSA";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /** A leaf certificate and its unencrypted PKCS#1 key, both PEM. */
     public record Leaf(String certificatePem, String privateKeyPem, Instant notAfter, String compartmentId) {
@@ -223,7 +224,7 @@ public class ComputeInstancePrincipals implements Resettable {
             signer.initSign(authority().keys().getPrivate());
             signer.update((header + "." + payload).getBytes(StandardCharsets.US_ASCII));
             return header + "." + payload + "." + encode(signer.sign());
-        } catch (JsonProcessingException | GeneralSecurityException e) {
+        } catch (JacksonException | GeneralSecurityException e) {
             throw new IllegalStateException("Could not sign the security token", e);
         }
     }
