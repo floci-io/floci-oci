@@ -4,6 +4,7 @@ import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.auth.PublicKeys;
 import io.floci.oci.core.auth.RequestAuthenticator;
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.services.oke.model.StoredOkeCluster;
 import io.floci.oci.testing.OciRequestSigner;
 import io.floci.oci.testing.SecurityTokens;
@@ -46,7 +47,8 @@ class OkeTokenValidatorTest {
     private static OkeTokenValidator validatorIn(SignatureVerificationMode mode, List<PublicKey> trustedKeys) {
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         return new OkeTokenValidator(clock,
-                new RequestAuthenticator(mode, trustedKeys, caller -> Optional.empty(), clock));
+                new RequestAuthenticator(mode, trustedKeys, caller -> Optional.empty(), new SecurityTokenAuthority(),
+                        clock));
     }
 
     @Test

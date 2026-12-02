@@ -1,0 +1,11 @@
+# Overlay for `make compat-docker-strict`: the emulator verifies every request signature.
+# COMPAT_STRICT_KEYS is the host directory holding the suite key pair the target generates;
+# the public half is the one trusted key, so the suites can sign as any tenancy and user.
+services:
+  floci-oci:
+    environment:
+      FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION: strict
+      FLOCI_OCI_AUTH_REQUIRE_SIGNATURE: "true"
+      FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS: /keys/compat_key.pub
+    volumes:
+      - ${COMPAT_STRICT_KEYS:?set COMPAT_STRICT_KEYS to the strict leg key directory}:/keys:ro

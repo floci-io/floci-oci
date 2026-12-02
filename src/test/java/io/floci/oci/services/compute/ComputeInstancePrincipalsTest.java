@@ -3,6 +3,7 @@ package io.floci.oci.services.compute;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.core.auth.OciSignatureParser;
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.testing.MutableClock;
@@ -31,13 +32,15 @@ class ComputeInstancePrincipalsTest {
             "ocid1.instance.oc1.iad.anuwcljtq3jxv7ycsmnd5xb6pz3q7g7ndfglc4pzyk7rqxvrbjmhvw2obxyq";
 
     private MutableClock clock;
+    private SecurityTokenAuthority tokens;
     private ComputeInstancePrincipals principals;
     private StoredInstance instance;
 
     @BeforeEach
     void setUp() {
         clock = new MutableClock();
-        principals = new ComputeInstancePrincipals(clock);
+        tokens = new SecurityTokenAuthority();
+        principals = new ComputeInstancePrincipals(clock, tokens);
         instance = new StoredInstance();
         instance.setId(INSTANCE);
         instance.setTenancyId(TENANCY);
@@ -97,7 +100,7 @@ class ComputeInstancePrincipalsTest {
 
     @Test
     void verifyRefusesAForeignOrExpiredCertificate() {
-        String foreign = new ComputeInstancePrincipals(clock).leaf(instance).certificatePem();
+        String foreign = new ComputeInstancePrincipals(clock, tokens).leaf(instance).certificatePem();
         OciException e = assertThrows(OciException.class, () -> principals.verify(base64(foreign)));
         assertEquals(401, e.getHttpStatus());
         assertEquals("NotAuthenticated", e.getCode());
@@ -125,6 +128,8 @@ class ComputeInstancePrincipalsTest {
         assertEquals("instance", claims.get("ptype").asText());
         assertEquals(clock.instant().plus(ComputeInstancePrincipals.TOKEN_VALIDITY).getEpochSecond(),
                 claims.get("exp").asLong());
+        assertTrue(tokens.issued(token), "floci-oci's token key signs it, so strict mode can check it on use");
+        assertFalse(new SecurityTokenAuthority().issued(token));
         String authorization = "Signature version=\"1\",keyId=\"ST$" + token + "\",algorithm=\"rsa-sha256\","
                 + "headers=\"date\",signature=\"x\"";
         Optional<PublicKey> key = OciSignatureParser.securityTokenPublicKey(authorization);

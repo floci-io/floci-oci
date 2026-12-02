@@ -69,9 +69,22 @@ class OciSignatureParserTest {
                 header("ST$" + SecurityTokens.jwt("{\"tenant\":\"" + TENANCY + "\",\"sub\":\"\"}"))).isEmpty());
         assertTrue(OciSignatureParser.parse(
                 header("ST$" + SecurityTokens.jwt("{\"tenant\":42,\"sub\":\"" + USER + "\"}"))).isEmpty());
-        // Resource principal tokens name their tenancy res_tenant, so they stay unidentified.
         assertTrue(OciSignatureParser.parse(header("ST$" + SecurityTokens.jwt(
-                "{\"res_tenant\":\"" + TENANCY + "\",\"sub\":\"ocid1.fnfunc.oc1..fn\"}"))).isEmpty());
+                "{\"res_tenant\":\"" + TENANCY + "\"}"))).isEmpty());
+    }
+
+    @Test
+    void parsesAResourcePrincipalTokenAsItsResourceTenancyAndResource() {
+        String token = SecurityTokens.jwt("{\"res_tenant\":\"" + TENANCY + "\",\"sub\":\"ocid1.fnfunc.oc1..fn\","
+                + "\"ptype\":\"resource\"}");
+
+        AuthContext caller = OciSignatureParser.parse(header("ST$" + token)).orElseThrow();
+
+        assertEquals(TENANCY, caller.tenancyId());
+        assertEquals("ocid1.fnfunc.oc1..fn", caller.userId());
+        assertEquals(PrincipalKind.SECURITY_TOKEN, caller.kind());
+        assertTrue(OciSignatureParser.isPrincipalToken(token));
+        assertFalse(OciSignatureParser.isPrincipalToken(SecurityTokens.session(TENANCY, USER)));
     }
 
     @Test

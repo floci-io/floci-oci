@@ -105,3 +105,38 @@ compat-docker: ## Build the emulator + suite images and run every suite on a sha
 			floci-oci-compat-$$suite; \
 	done
 	docker compose down
+
+# The strict leg: the same compose emulator with signature-verification=strict and
+# require-signature=true. A throwaway key pair is generated per run; the emulator trusts its
+# public half (trusted-public-keys), and each suite signs with it through FLOCI_OCI_KEY_FILE and
+# FLOCI_OCI_KEY_FINGERPRINT. Set MAVEN_ARGS (Java) or BATS_TESTS (CLI) to narrow a suite. Every
+# suite runs, and an exit trap tears the emulator down on every path (a failing suite, a failed
+# start or an interrupted run): a leftover emulator would still trust the previous run's key.
+
+COMPAT_STRICT_SUITES ?= sdk-test-java sdk-test-cli
+COMPAT_STRICT_KEYS   ?= $(CURDIR)/test-results/strict-keys
+COMPOSE_STRICT        = COMPAT_STRICT_KEYS=$(COMPAT_STRICT_KEYS) docker compose -f docker-compose.yml -f compatibility-tests/docker-compose.strict.yml
+
+compat-docker-strict: ## Run the Java and CLI suites against an emulator in strict signature verification mode
+	@mkdir -p $(COMPAT_STRICT_KEYS)
+	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $(COMPAT_STRICT_KEYS)/compat_key.pem 2>/dev/null
+	openssl pkey -in $(COMPAT_STRICT_KEYS)/compat_key.pem -pubout -out $(COMPAT_STRICT_KEYS)/compat_key.pub
+	chmod 644 $(COMPAT_STRICT_KEYS)/compat_key.pem $(COMPAT_STRICT_KEYS)/compat_key.pub
+	@trap '$(COMPOSE_STRICT) down' EXIT INT TERM; \
+	FLOCI_OCI_SERVICES_OKE_ENDPOINT_MODE=network FLOCI_OCI_SERVICES_DATABASE_MOCK=true $(COMPOSE_STRICT) up -d --build --force-recreate || exit 1; \
+	status=0; \
+	fingerprint=$$(openssl pkey -in $(COMPAT_STRICT_KEYS)/compat_key.pem -pubout -outform DER | openssl md5 -c | awk '{print $$NF}'); \
+	for suite in $(COMPAT_STRICT_SUITES); do \
+		echo "=== $$suite (strict) ==="; \
+		docker build -t floci-oci-compat-$$suite compatibility-tests/$$suite || status=1; \
+		mkdir -p test-results/$$suite-strict; \
+		docker run --rm --network $(COMPAT_NETWORK) \
+			-e FLOCI_OCI_ENDPOINT=http://floci-oci:4599 \
+			-e FLOCI_OCI_KEY_FILE=/keys/compat_key.pem \
+			-e FLOCI_OCI_KEY_FINGERPRINT=$$fingerprint \
+			-e MAVEN_ARGS -e BATS_TESTS \
+			-v $(COMPAT_STRICT_KEYS):/keys:ro \
+			-v $(CURDIR)/test-results/$$suite-strict:/results \
+			floci-oci-compat-$$suite || status=1; \
+	done; \
+	exit $$status

@@ -29,15 +29,20 @@ import java.util.regex.Pattern;
  * ({@code cli_session.py}) and oci-go-sdk returns as {@code TenancyOCID()} and
  * {@code UserOCID()}.
  *
+ * A resource principal session token names its tenancy {@code res_tenant} instead
+ * (oci-go-sdk {@code resource_principal_key_provider.go} {@code TenancyOCIDClaimKey}, which
+ * {@code TenancyOCID()} returns); its caller is that tenancy and the resource in {@code sub}.
+ *
  * Only the structure is validated here. {@link RequestAuthenticator} verifies the signature when
- * {@code floci-oci.auth.signature-verification} is not {@code off}; the JWT's own signature is never
- * verified, because Oracle's token issuer key is not available.
+ * {@code floci-oci.auth.signature-verification} is not {@code off}, and in {@code strict} mode also
+ * checks that a principal token was issued by floci-oci ({@link SecurityTokenAuthority}).
  */
 public final class OciSignatureParser {
 
     private static final Logger LOG = Logger.getLogger(OciSignatureParser.class);
     private static final Pattern PARAM = Pattern.compile("(\\w+)=\"([^\"]*)\"");
     private static final String SECURITY_TOKEN_PREFIX = "ST$";
+    private static final String RESOURCE_TENANT = "res_tenant";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private OciSignatureParser() {
@@ -66,8 +71,8 @@ public final class OciSignatureParser {
 
     /**
      * The caller named by an unverified security-token JWT, or empty when it is not a JWT or lacks a
-     * {@code tenant} or {@code sub} claim. Resource principal tokens carry {@code res_tenant}
-     * instead, so they stay unidentified, as before. A security token has no key fingerprint.
+     * {@code sub} claim and a {@code tenant} or, for a resource principal, {@code res_tenant} claim.
+     * A security token has no key fingerprint.
      */
     private static Optional<AuthContext> fromSecurityToken(String token) {
         Optional<JsonNode> claims = claims(token);
@@ -75,6 +80,9 @@ public final class OciSignatureParser {
             return Optional.empty();
         }
         String tenant = textClaim(claims.get(), "tenant");
+        if (tenant == null) {
+            tenant = textClaim(claims.get(), RESOURCE_TENANT);
+        }
         String subject = textClaim(claims.get(), "sub");
         if (tenant == null || subject == null) {
             return Optional.empty();
@@ -89,11 +97,7 @@ public final class OciSignatureParser {
      * absent or not an RSA JWK.
      */
     public static Optional<PublicKey> securityTokenPublicKey(String authorizationHeader) {
-        String keyId = parameters(authorizationHeader).get("keyid");
-        if (keyId == null || !keyId.startsWith(SECURITY_TOKEN_PREFIX)) {
-            return Optional.empty();
-        }
-        Optional<JsonNode> claims = claims(keyId.substring(SECURITY_TOKEN_PREFIX.length()));
+        Optional<JsonNode> claims = securityToken(authorizationHeader).flatMap(OciSignatureParser::claims);
         JsonNode jwk = claims.map(found -> found.get("jwk")).orElse(null);
         if (jwk != null && jwk.isTextual()) {
             try {
@@ -104,6 +108,37 @@ public final class OciSignatureParser {
             }
         }
         return PublicKeys.fromJwk(jwk);
+    }
+
+    /** The JWT of a {@code keyId="ST$<jwt>"} signature, or empty for any other keyId. */
+    public static Optional<String> securityToken(String authorizationHeader) {
+        String keyId = parameters(authorizationHeader).get("keyid");
+        if (keyId == null || !keyId.startsWith(SECURITY_TOKEN_PREFIX)) {
+            return Optional.empty();
+        }
+        return Optional.of(keyId.substring(SECURITY_TOKEN_PREFIX.length()));
+    }
+
+    /**
+     * Whether a security token names a principal floci-oci issues tokens for: an instance
+     * ({@code ptype=instance}) or a resource ({@code ptype=resource}, or a {@code res_tenant} claim).
+     * The {@code ptype} values are the ones in oci-go-sdk's {@code jwt_test.go} and
+     * {@code resource_principal_key_provider_test.go}. A user session token is neither.
+     */
+    public static boolean isPrincipalToken(String token) {
+        Optional<JsonNode> claims = claims(token);
+        if (claims.isEmpty()) {
+            return false;
+        }
+        String type = textClaim(claims.get(), "ptype");
+        return "instance".equals(type) || "resource".equals(type) || textClaim(claims.get(), RESOURCE_TENANT) != null;
+    }
+
+    /** A numeric claim of a JWT, such as {@code exp}, or empty when it is absent or not a number. */
+    public static Optional<Long> numericClaim(String token, String name) {
+        return claims(token).map(found -> found.get(name))
+                .filter(JsonNode::isNumber)
+                .map(JsonNode::asLong);
     }
 
     private static Optional<JsonNode> claims(String token) {

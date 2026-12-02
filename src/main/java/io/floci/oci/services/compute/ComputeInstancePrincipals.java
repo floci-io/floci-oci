@@ -1,11 +1,11 @@
 package io.floci.oci.services.compute;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.services.compute.model.StoredInstance;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.bouncycastle.asn1.ASN1String;
 import org.bouncycastle.asn1.x500.AttributeTypeAndValue;
 import org.bouncycastle.asn1.x500.RDN;
@@ -28,7 +28,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -36,7 +35,6 @@ import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.SecureRandom;
-import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPublicKey;
@@ -60,14 +58,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * service's {@code /v1/x509} exchanges them for (federation_client.go {@code x509FederationClient}).
  *
  * <p>floci-oci is its own certificate authority: one RSA key, made at first use and kept for the
- * life of the process, signs every instance's leaf certificate and every token. The leaf's subject
+ * life of the process, signs every instance's leaf certificate. The leaf's subject
  * carries {@code OU=opc-tenant:<tenancy>}, which is where all three SDKs read the tenancy
  * (oci-go-sdk {@code extractTenancyIDFromCertificate}, oci-java-sdk {@code AuthUtils},
  * oci-python-sdk {@code auth_utils}), and {@code OU=opc-instance:} and {@code OU=opc-compartment:},
  * from which floci-oci knows the caller. The token is a JWT whose {@code tenant} and {@code sub}
  * claims name the tenancy and the instance, as {@code OciSignatureParser} reads every security token,
- * and whose {@code jwk} claim is the session key the SDK sent, which strict signature verification
- * checks requests against. The other claims mirror Oracle's tokens and are inferred.
+ * and whose {@code jwk} claim is the session key the SDK sent, which signature verification checks
+ * requests against. {@link SecurityTokenAuthority} signs it, and {@code strict} mode checks that
+ * signature when the token is used. The other claims mirror Oracle's tokens and are inferred.
  */
 @ApplicationScoped
 public class ComputeInstancePrincipals implements Resettable {
@@ -79,7 +78,6 @@ public class ComputeInstancePrincipals implements Resettable {
     static final String OPC_INSTANCE = "opc-instance:";
     static final String OPC_COMPARTMENT = "opc-compartment:";
     private static final String SIGNATURE_ALGORITHM = "SHA256withRSA";
-    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** A leaf certificate and its unencrypted PKCS#1 key, both PEM. */
     public record Leaf(String certificatePem, String privateKeyPem, Instant notAfter, String compartmentId) {
@@ -94,6 +92,7 @@ public class ComputeInstancePrincipals implements Resettable {
     }
 
     private final Clock clock;
+    private final SecurityTokenAuthority tokens;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Leaf> leaves = new ConcurrentHashMap<>();
     // One key per instance for the life of the process: a renewal changes only the certificate, so a
@@ -101,12 +100,14 @@ public class ComputeInstancePrincipals implements Resettable {
     private final Map<String, KeyPair> keys = new ConcurrentHashMap<>();
     private volatile Authority authority;
 
-    public ComputeInstancePrincipals() {
-        this(Clock.systemUTC());
+    @Inject
+    public ComputeInstancePrincipals(SecurityTokenAuthority tokens) {
+        this(Clock.systemUTC(), tokens);
     }
 
-    ComputeInstancePrincipals(Clock clock) {
+    ComputeInstancePrincipals(Clock clock, SecurityTokenAuthority tokens) {
         this.clock = clock;
+        this.tokens = tokens;
     }
 
     /** {@code identity/intermediate.pem}: floci-oci's authority certificate. */
@@ -129,7 +130,7 @@ public class ComputeInstancePrincipals implements Resettable {
         });
     }
 
-    /** Forgets every leaf; the authority stays, so tokens already issued keep naming their callers. */
+    /** Forgets every leaf; the authority and the token key stay, so tokens already issued keep verifying. */
     @Override
     public void clear() {
         leaves.clear();
@@ -191,13 +192,6 @@ public class ComputeInstancePrincipals implements Resettable {
     public String token(Caller caller, String sessionPublicKey) {
         RSAPublicKey session = sessionKey(sessionPublicKey);
         Instant now = clock.instant();
-        Map<String, Object> jwk = new LinkedHashMap<>();
-        jwk.put("kid", "floci-oci-session");
-        jwk.put("n", unsigned(session.getModulus()));
-        jwk.put("e", unsigned(session.getPublicExponent()));
-        jwk.put("kty", "RSA");
-        jwk.put("alg", "RS256");
-        jwk.put("use", "sig");
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("sub", caller.instanceId());
         claims.put("opc-certtype", "instance");
@@ -214,18 +208,8 @@ public class ComputeInstancePrincipals implements Resettable {
         claims.put("iat", now.getEpochSecond());
         claims.put("exp", now.plus(TOKEN_VALIDITY).getEpochSecond());
         claims.put("jti", UUID.randomUUID().toString());
-        try {
-            claims.put("jwk", JSON.writeValueAsString(jwk));
-            String header = encode(JSON.writeValueAsBytes(Map.of("alg", "RS256", "typ", "JWT",
-                    "kid", "floci-oci-instance-principals")));
-            String payload = encode(JSON.writeValueAsBytes(claims));
-            Signature signer = Signature.getInstance(SIGNATURE_ALGORITHM);
-            signer.initSign(authority().keys().getPrivate());
-            signer.update((header + "." + payload).getBytes(StandardCharsets.US_ASCII));
-            return header + "." + payload + "." + encode(signer.sign());
-        } catch (JsonProcessingException | GeneralSecurityException e) {
-            throw new IllegalStateException("Could not sign the security token", e);
-        }
+        claims.put("jwk", SecurityTokenAuthority.jwk(session));
+        return tokens.issue(claims);
     }
 
     private Leaf issue(StoredInstance instance, Instant now) {
@@ -368,17 +352,4 @@ public class ComputeInstancePrincipals implements Resettable {
         return Optional.empty();
     }
 
-    private static String unsigned(BigInteger value) {
-        byte[] bytes = value.toByteArray();
-        if (bytes.length > 1 && bytes[0] == 0) {
-            byte[] trimmed = new byte[bytes.length - 1];
-            System.arraycopy(bytes, 1, trimmed, 0, trimmed.length);
-            bytes = trimmed;
-        }
-        return encode(bytes);
-    }
-
-    private static String encode(byte[] bytes) {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
 }
