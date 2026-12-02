@@ -47,6 +47,34 @@ class PolicyStatementParserTest {
     }
 
     @Test
+    void identityDomainInFrontOfAGroupNeedsNoQuotes() {
+        List<Principal> expected = List.of(new Principal("Default", "floci-probe-nonexistent", false));
+        assertEquals(expected,
+                parse("Allow group Default/floci-probe-nonexistent to read buckets in tenancy").subject().names());
+        assertEquals(expected,
+                parse("Allow group 'Default'/floci-probe-nonexistent to read buckets in tenancy").subject().names());
+        assertEquals(expected,
+                parse("Allow group Default / floci-probe-nonexistent to read buckets in tenancy").subject().names());
+        assertEquals(expected, parse("Allow dynamic-group Default/floci-probe-nonexistent to read buckets in tenancy")
+                .subject().names());
+        assertEquals(List.of(new Principal("Default", "floci probe nonexistent", false)),
+                parse("Allow group Default/'floci probe nonexistent' to read buckets in tenancy").subject().names());
+        assertEquals(List.of(new Principal("Default", "floci-probe-nonexistent", false),
+                        new Principal("Default", "floci-probe-nonexistent2", false)),
+                parse("Allow group Default/floci-probe-nonexistent, Default/floci-probe-nonexistent2 "
+                        + "to read buckets in tenancy").subject().names());
+    }
+
+    @Test
+    void slashOpensAPatternOnlyWhereAConditionValueStarts() {
+        assertEquals(new Match("request.operation", "=", List.of(new Value("Get*", true))),
+                parse("Allow group A/B to read buckets in tenancy where request.operation=/Get*/").condition());
+        assertEquals(new Match("request.operation", "in", List.of(new Value("Get*", true), new Value("List*", true))),
+                parse("Allow group A to read buckets in tenancy where request.operation in (/Get*/, /List*/)")
+                        .condition());
+    }
+
+    @Test
     void locationsByNameByPathAndById() {
         assertEquals(new Location("dev", false),
                 parse("Allow any-user to read buckets in compartment dev").location());
