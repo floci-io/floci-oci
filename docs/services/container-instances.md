@@ -40,6 +40,20 @@ back for `oci_container_instances_container_instance`.
 - **Containers.** `command` replaces the image's entrypoint and `arguments` its command, as the
   SDK describes them; `environmentVariables` and `workingDirectory` pass through.
   `resourceConfig.vcpusLimit` and `memoryLimitInGBs` become Docker CPU and memory limits.
+- **Security context.** A container's `securityContext` (`LINUX`) applies to its Docker
+  container: `runAsUser` and `runAsGroup` are the process user (`runAsGroup` needs `runAsUser`,
+  as the SDK says, or the create is `400 InvalidParameter`), `isRootFileSystemReadonly` makes `/`
+  read-only, and `capabilities.dropCapabilities` and `addCapabilities` are dropped and added by
+  Docker's names (`CAP_NET_RAW` is `NET_RAW`, `ALL` is all). With `isNonRootUserCheckEnabled`, a
+  container that would run as UID 0 (`runAsUser: 0`, or no `runAsUser` and an image without a
+  non-root `USER`) fails the start: the instance is `FAILED` with the reason in
+  `lifecycleDetails`, as the SDK describes. An image `USER` given by name counts as non-root
+  unless it is `root` (inferred: floci-oci does not read the image's passwd file). The
+  instance's `securityContext.fsGroup` is a supplementary group of every container.
+- **DNS.** The instance's `dnsConfig` goes on the pause container, whose `/etc/resolv.conf`
+  every container of the pod shares: `nameservers` replace floci-oci's embedded DNS (which
+  stands in for the subnet's resolver when they are left out), and `searches` and `options` are
+  the `search` and `options` lines.
 - **Volumes.** Each volume of the instance is one named Docker volume, shared by every container
   that mounts it and removed with the instance: `EMPTYDIR` on disk, or on tmpfs for
   `backingStore: MEMORY`; `CONFIGFILE` filled with its files before any container starts, so they
@@ -122,7 +136,7 @@ A1), are not on that page: they follow the Compute shapes of the same series and
 
 - `OCI_FSS_FILE_SYSTEM` volumes (`400 InvalidParameter`).
 - Health checks are stored and returned with `status: UNKNOWN`; they are not run.
-- `securityContext` and `dnsConfig` are stored and returned, and not applied to the containers.
+- `fsGroupChangePolicy` is stored and returned; ownership of `EMPTYDIR` and `CONFIGFILE` volumes is not changed, as the SDK says fsGroup has no effect on ephemeral volumes.
 - `subPath` on a volume mount is stored and ignored.
 
 ## Quickstart

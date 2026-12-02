@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Reads the polymorphic parts of CreateContainerInstanceDetails
@@ -22,6 +23,15 @@ final class ContainerInstancesRequests {
     static final Set<String> RESTART_POLICIES = Set.of("ALWAYS", "NEVER", "ON_FAILURE");
     private static final Set<String> BACKING_STORES = Set.of("EPHEMERAL_STORAGE", "MEMORY");
     private static final Set<String> FAILURE_ACTIONS = Set.of("KILL", "NONE");
+    private static final Set<String> FS_GROUP_CHANGE_POLICIES = Set.of("ALWAYS", "ON_ROOT_MISMATCH");
+    /** ContainerCapabilityTypeEnum, oci-go-sdk/containerinstances/container_capability_type.go. */
+    static final Set<String> CAPABILITIES = Set.of("CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FSETID", "CAP_FOWNER",
+            "CAP_MKNOD", "CAP_NET_RAW", "CAP_SETGID", "CAP_SETUID", "CAP_SETFCAP", "CAP_SETPCAP",
+            "CAP_NET_BIND_SERVICE", "CAP_SYS_CHROOT", "CAP_KILL", "CAP_AUDIT_WRITE", "ALL");
+    private static final long MAX_ID = 4_294_967_294L;
+    private static final Pattern IPV4 = Pattern.compile(
+            "((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)");
+    private static final Pattern IPV6 = Pattern.compile("[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*");
 
     /** A container to create, its read-shape attributes already built. */
     record ContainerRequest(String displayName, String imageUrl, Map<String, Object> attributes,
@@ -285,16 +295,132 @@ final class ContainerInstancesRequests {
         }
     }
 
-    /** CreateLinuxSecurityContextDetails, the one {@code securityContextType}, echoed as sent. */
+    /**
+     * CreateLinuxSecurityContextDetails (oci-go-sdk/containerinstances/create_linux_security_context_details.go),
+     * the one {@code securityContextType} of a container, read as LinuxSecurityContext. The SDK
+     * says runAsUser "must be provided if runAsGroup is provided".
+     */
     static Map<String, Object> securityContext(Map<String, Object> requested) {
         if (requested == null) {
             return null;
         }
-        String type = requireString(requested, "securityContextType", "securityContext.securityContextType");
-        if (!"LINUX".equals(type)) {
-            throw OciException.invalidParameter("Invalid securityContext.securityContextType: " + type);
+        requireLinux(requested, "containers.securityContext");
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("securityContextType", "LINUX");
+        Long user = id(requested, "runAsUser", "containers.securityContext.runAsUser");
+        Long group = id(requested, "runAsGroup", "containers.securityContext.runAsGroup");
+        if (group != null && user == null) {
+            throw OciException.invalidParameter(
+                    "containers.securityContext.runAsUser must be provided if runAsGroup is provided");
         }
-        return new LinkedHashMap<>(requested);
+        if (user != null) {
+            read.put("runAsUser", user);
+        }
+        if (group != null) {
+            read.put("runAsGroup", group);
+        }
+        for (String flag : List.of("isNonRootUserCheckEnabled", "isRootFileSystemReadonly")) {
+            Object value = requested.get(flag);
+            if (value != null) {
+                if (!(value instanceof Boolean)) {
+                    throw OciException.invalidParameter("containers.securityContext." + flag + " must be a boolean");
+                }
+                read.put(flag, value);
+            }
+        }
+        Map<String, Object> capabilities = map(requested, "capabilities");
+        if (capabilities != null) {
+            Map<String, Object> readCapabilities = new LinkedHashMap<>();
+            for (String key : List.of("addCapabilities", "dropCapabilities")) {
+                List<String> names = strings(capabilities, key);
+                if (names != null) {
+                    for (String name : names) {
+                        requireEnum(name, CAPABILITIES, "containers.securityContext.capabilities." + key);
+                    }
+                    readCapabilities.put(key, names);
+                }
+            }
+            read.put("capabilities", readCapabilities);
+        }
+        return read;
+    }
+
+    /**
+     * CreateLinuxContainerInstanceSecurityContextDetails
+     * (oci-go-sdk/containerinstances/create_linux_container_instance_security_context_details.go),
+     * the instance's {@code securityContext}: {@code fsGroup} and {@code fsGroupChangePolicy}.
+     */
+    static Map<String, Object> instanceSecurityContext(Map<String, Object> requested) {
+        if (requested == null) {
+            return null;
+        }
+        requireLinux(requested, "securityContext");
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("securityContextType", "LINUX");
+        Long fsGroup = id(requested, "fsGroup", "securityContext.fsGroup");
+        if (fsGroup != null) {
+            read.put("fsGroup", fsGroup);
+        }
+        String policy = string(requested, "fsGroupChangePolicy");
+        requireEnum(policy, FS_GROUP_CHANGE_POLICIES, "securityContext.fsGroupChangePolicy");
+        if (policy != null) {
+            read.put("fsGroupChangePolicy", policy);
+        }
+        return read;
+    }
+
+    private static void requireLinux(Map<String, Object> requested, String path) {
+        String type = requireString(requested, "securityContextType", path + ".securityContextType");
+        if (!"LINUX".equals(type)) {
+            throw OciException.invalidParameter("Invalid " + path + ".securityContextType: " + type);
+        }
+    }
+
+    /** A user or group id: a whole number from 0 up. */
+    private static Long id(Map<String, Object> body, String key, String path) {
+        Object value = body.get(key);
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() < 0
+                || ((Number) value).longValue() > MAX_ID) {
+            throw OciException.invalidParameter(path + " must be a whole number from 0 to " + MAX_ID + ": " + value);
+        }
+        return ((Number) value).longValue();
+    }
+
+    /**
+     * CreateContainerDnsConfigDetails (oci-go-sdk/containerinstances/create_container_dns_config_details.go):
+     * {@code nameservers} are IPv4 or IPv6 addresses, {@code searches} and {@code options} are
+     * resolv.conf entries.
+     */
+    static Map<String, Object> dnsConfig(Map<String, Object> requested) {
+        if (requested == null) {
+            return null;
+        }
+        Map<String, Object> read = new LinkedHashMap<>();
+        List<String> nameservers = strings(requested, "nameservers");
+        if (nameservers != null) {
+            for (String nameserver : nameservers) {
+                if (!IPV4.matcher(nameserver).matches() && !IPV6.matcher(nameserver).matches()) {
+                    throw OciException.invalidParameter("dnsConfig.nameservers must be IP addresses: " + nameserver);
+                }
+            }
+            read.put("nameservers", nameservers);
+        }
+        for (String key : List.of("searches", "options")) {
+            List<String> values = strings(requested, key);
+            if (values != null) {
+                for (String value : values) {
+                    if (value.isBlank() || value.chars().anyMatch(Character::isWhitespace)) {
+                        throw OciException.invalidParameter("dnsConfig." + key + " entries must be single words: '"
+                                + value + "'");
+                    }
+                }
+                read.put(key, values);
+            }
+        }
+        return read;
     }
 
     private static void copyIfPresent(Map<String, Object> from, Map<String, Object> to, String key) {

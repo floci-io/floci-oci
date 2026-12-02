@@ -54,16 +54,43 @@ class ContainerLifecycleManagerCapabilitiesTest {
     }
 
     @Test
+    void droppedCapabilitiesAReadOnlyRootAndResolverSettingsReachTheHostConfig() {
+        ContainerSpec spec = builder()
+                .withCapDrop("ALL", "ALL")
+                .withCapAdd("NET_BIND_SERVICE")
+                .withReadonlyRootfs(true)
+                .withDnsServers(List.of("10.0.0.2"))
+                .withDnsSearch(List.of("corp.example"))
+                .withDnsOptions(List.of("ndots:2", "edns0"))
+                .build();
+        assertEquals(List.of("ALL"), spec.capDrop());
+
+        HostConfig hostConfig = create(spec);
+
+        assertArrayEquals(new Capability[]{Capability.ALL}, hostConfig.getCapDrop());
+        assertArrayEquals(new Capability[]{Capability.NET_BIND_SERVICE}, hostConfig.getCapAdd());
+        assertEquals(Boolean.TRUE, hostConfig.getReadonlyRootfs());
+        assertArrayEquals(new String[]{"10.0.0.2"}, hostConfig.getDns());
+        assertArrayEquals(new String[]{"corp.example"}, hostConfig.getDnsSearch());
+        assertEquals(List.of("ndots:2", "edns0"), hostConfig.getDnsOptions());
+    }
+
+    @Test
     void aContainerWithoutThemGetsNone() {
         HostConfig hostConfig = create(builder().build());
 
         assertNull(hostConfig.getCapAdd());
         assertNull(hostConfig.getDevices());
+        assertNull(hostConfig.getCapDrop());
+        assertNull(hostConfig.getReadonlyRootfs());
+        assertNull(hostConfig.getDnsSearch());
+        assertNull(hostConfig.getDnsOptions());
     }
 
     @Test
     void anUnknownCapabilityOrARelativeDeviceIsRejectedByTheBuilder() {
         assertThrows(IllegalArgumentException.class, () -> builder().withCapAdd("CAP_SYS_ADMIN"));
+        assertThrows(IllegalArgumentException.class, () -> builder().withCapDrop("CAP_NET_RAW"));
         assertThrows(IllegalArgumentException.class, () -> builder().withDevice("dev/fuse"));
     }
 

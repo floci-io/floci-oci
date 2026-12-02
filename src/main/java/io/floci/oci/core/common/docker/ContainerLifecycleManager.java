@@ -7,11 +7,13 @@ import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -532,6 +534,18 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * The {@code USER} of a local image's config, blank when the image sets none (it then runs as
+     * root).
+     *
+     * @throws NotFoundException when the image has not been pulled
+     */
+    public String imageUser(String image) {
+        InspectImageResponse inspect = dockerClient.inspectImageCmd(image).exec();
+        ContainerConfig imageConfig = inspect.getConfig();
+        return imageConfig == null || imageConfig.getUser() == null ? "" : imageConfig.getUser();
+    }
+
+    /**
      * Stops a running container, killing it after {@code timeoutSeconds}. The container is not
      * removed.
      *
@@ -872,6 +886,12 @@ public class ContainerLifecycleManager {
         if (spec.capAdd() != null && !spec.capAdd().isEmpty()) {
             hostConfig.withCapAdd(spec.capAdd().stream().map(Capability::valueOf).toArray(Capability[]::new));
         }
+        if (spec.capDrop() != null && !spec.capDrop().isEmpty()) {
+            hostConfig.withCapDrop(spec.capDrop().stream().map(Capability::valueOf).toArray(Capability[]::new));
+        }
+        if (spec.readonlyRootfs()) {
+            hostConfig.withReadonlyRootfs(true);
+        }
         if (spec.devices() != null && !spec.devices().isEmpty()) {
             hostConfig.withDevices(spec.devices().stream().map(path -> new Device("rwm", path, path)).toList());
         }
@@ -946,6 +966,12 @@ public class ContainerLifecycleManager {
         // can resolve *.localhost.floci.io to Floci's Docker network IP.
         if (spec.dnsServers() != null && !spec.dnsServers().isEmpty()) {
             hostConfig.withDns(spec.dnsServers().toArray(new String[0]));
+        }
+        if (spec.dnsSearch() != null && !spec.dnsSearch().isEmpty()) {
+            hostConfig.withDnsSearch(spec.dnsSearch().toArray(new String[0]));
+        }
+        if (spec.dnsOptions() != null && !spec.dnsOptions().isEmpty()) {
+            hostConfig.withDnsOptions(spec.dnsOptions());
         }
 
         return hostConfig;

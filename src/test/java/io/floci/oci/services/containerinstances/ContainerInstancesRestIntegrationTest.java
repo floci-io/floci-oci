@@ -271,6 +271,45 @@ class ContainerInstancesRestIntegrationTest {
     }
 
     @Test
+    void theSecurityContextsAndDnsConfigReadBackAsTheSdkModelsThem() {
+        Map<String, Object> d = details("it-security");
+        d.put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000));
+        d.put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2")));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "securityContext", Map.of(
+                "securityContextType", "LINUX", "runAsUser", 1000, "runAsGroup", 2000,
+                "isRootFileSystemReadonly", true,
+                "capabilities", Map.of("dropCapabilities", List.of("ALL"))))));
+        Response created = given().contentType("application/json").body(d)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(200)
+                .body("securityContext.securityContextType", equalTo("LINUX"))
+                .body("securityContext.fsGroup", equalTo(3000))
+                .body("dnsConfig.nameservers", contains("10.0.0.2"))
+                .body("dnsConfig.searches", contains("corp.example"))
+                .body("dnsConfig.options", contains("ndots:2"))
+                .extract().response();
+
+        given().when().get("/20210415/containers/" + created.path("containers[0].containerId"))
+            .then().statusCode(200)
+                .body("securityContext.securityContextType", equalTo("LINUX"))
+                .body("securityContext.runAsUser", equalTo(1000))
+                .body("securityContext.runAsGroup", equalTo(2000))
+                .body("securityContext.isRootFileSystemReadonly", equalTo(true))
+                .body("securityContext.capabilities.dropCapabilities", contains("ALL"));
+
+        Map<String, Object> groupOnly = details("it-security-bad");
+        groupOnly.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsGroup", 2000))));
+        given().contentType("application/json").body(groupOnly)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("containers.securityContext.runAsUser must be provided if runAsGroup is provided"));
+    }
+
+    @Test
     void aReservedPrivateIpOrAnotherVcnsGroupIsRejected() {
         Map<String, Object> router = details("it-reserved");
         router.put("vnics", List.of(Map.of("subnetId", network.subnetId(), "privateIp", "10.0.0.1")));

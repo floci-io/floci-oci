@@ -119,18 +119,22 @@ public class ContainerInstanceManager {
                     UnaryOperator<String> pullable) {
         try {
             for (StoredContainer container : containers) {
-                pull(instance, containerBuilder.resolveImage(pullable.apply(container.getImageUrl())));
+                String image = containerBuilder.resolveImage(pullable.apply(container.getImageUrl()));
+                pull(instance, image);
+                requireNonRoot(container, image);
             }
             String pause = podName(instance);
             lifecycle.removeIfExists(pause);
-            ContainerSpec pauseSpec = containerBuilder.newContainer(config.services().containerinstances().pauseImage())
+            ContainerBuilder.Builder pauseBuilder = containerBuilder.newContainer(
+                            config.services().containerinstances().pauseImage())
                     .withName(pause)
                     .withDockerNetwork(Optional.empty())
                     // The containers join this network namespace and so its resolver: Docker
                     // refuses --dns on a container started with --network container:<pause>.
                     .withEmbeddedDns()
-                    .withLabels(labels(instance, instance.getId()))
-                    .build();
+                    .withLabels(labels(instance, instance.getId()));
+            applyDnsConfig(pauseBuilder, instance);
+            ContainerSpec pauseSpec = pauseBuilder.build();
             lifecycle.createAndStart(pauseSpec);
             seedConfigVolumes(instance);
             for (StoredContainer container : containers) {
@@ -147,6 +151,106 @@ public class ContainerInstanceManager {
             }
             throw e;
         }
+    }
+
+    /**
+     * The instance's dnsConfig on the pause container, whose resolv.conf every container of the
+     * pod shares: {@code nameservers} replace Floci's embedded DNS (which stands in for the
+     * subnet's resolver when they are left out), {@code searches} and {@code options} are added.
+     */
+    private static void applyDnsConfig(ContainerBuilder.Builder pause, StoredContainerInstance instance) {
+        if (!(instance.getAttributes().get("dnsConfig") instanceof Map<?, ?> dns)) {
+            return;
+        }
+        List<String> nameservers = stringList(dns.get("nameservers"));
+        if (!nameservers.isEmpty()) {
+            pause.withDnsServers(nameservers);
+        }
+        List<String> searches = stringList(dns.get("searches"));
+        if (!searches.isEmpty()) {
+            pause.withDnsSearch(searches);
+        }
+        List<String> options = stringList(dns.get("options"));
+        if (!options.isEmpty()) {
+            pause.withDnsOptions(options);
+        }
+    }
+
+    /**
+     * {@code isNonRootUserCheckEnabled}: the SDK says the service "validates the container image at
+     * runtime to ensure that it is not going to run with UID 0 (root) and fails the container
+     * instance creation if the validation fails". The user is runAsUser when set, otherwise the
+     * image's {@code USER}; a named user other than {@code root} counts as non-root (inferred: the
+     * image's passwd file is not read).
+     */
+    private void requireNonRoot(StoredContainer container, String image) {
+        Map<String, Object> security = securityContext(container);
+        if (!Boolean.TRUE.equals(security.get("isNonRootUserCheckEnabled"))) {
+            return;
+        }
+        boolean root;
+        if (security.get("runAsUser") instanceof Number uid) {
+            root = uid.longValue() == 0;
+        } else {
+            String user = lifecycle.imageUser(image).trim();
+            String name = user.contains(":") ? user.substring(0, user.indexOf(':')) : user;
+            root = name.isEmpty() || "root".equals(name) || "0".equals(name);
+        }
+        if (root) {
+            throw new IllegalStateException("Container " + container.getDisplayName() + " (" + container.getId()
+                    + ") would run as root (UID 0), and its securityContext has isNonRootUserCheckEnabled");
+        }
+    }
+
+    private static Map<String, Object> securityContext(StoredContainer container) {
+        return container.getAttributes().get("securityContext") instanceof Map<?, ?> security
+                ? castMap(security) : Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Map<?, ?> map) {
+        return (Map<String, Object>) map;
+    }
+
+    /**
+     * The container's LinuxSecurityContext and the instance's {@code fsGroup}: runAsUser and
+     * runAsGroup as the Docker user, a read-only root filesystem, capabilities dropped and added by
+     * Docker's names (without {@code CAP_}), and fsGroup as a supplementary group of every
+     * container.
+     */
+    private static void applySecurityContext(ContainerBuilder.Builder builder, StoredContainerInstance instance,
+                                             StoredContainer container) {
+        Map<String, Object> security = securityContext(container);
+        if (security.get("runAsUser") instanceof Number uid) {
+            builder.withUser(security.get("runAsGroup") instanceof Number gid
+                    ? uid.longValue() + ":" + gid.longValue() : String.valueOf(uid.longValue()));
+        }
+        if (Boolean.TRUE.equals(security.get("isRootFileSystemReadonly"))) {
+            builder.withReadonlyRootfs(true);
+        }
+        if (security.get("capabilities") instanceof Map<?, ?> capabilities) {
+            List<String> drop = dockerCapabilities(capabilities.get("dropCapabilities"));
+            if (!drop.isEmpty()) {
+                builder.withCapDrop(drop.toArray(new String[0]));
+            }
+            List<String> add = dockerCapabilities(capabilities.get("addCapabilities"));
+            if (!add.isEmpty()) {
+                builder.withCapAdd(add.toArray(new String[0]));
+            }
+        }
+        if (instance.getAttributes().get("securityContext") instanceof Map<?, ?> podSecurity
+                && podSecurity.get("fsGroup") instanceof Number fsGroup) {
+            builder.withGroupAdd(String.valueOf(fsGroup.longValue()));
+        }
+    }
+
+    /** ContainerCapabilityTypeEnum names as Docker's: {@code CAP_NET_RAW} is {@code NET_RAW}. */
+    static List<String> dockerCapabilities(Object names) {
+        List<String> docker = new ArrayList<>();
+        for (String name : stringList(names)) {
+            docker.add(name.startsWith("CAP_") ? name.substring(4) : name);
+        }
+        return docker;
     }
 
     /**
@@ -250,6 +354,7 @@ public class ContainerInstanceManager {
                 builder.withNanoCpus((long) (vcpus.doubleValue() * 1_000_000_000L));
             }
         }
+        applySecurityContext(builder, instance, container);
         for (Map<String, Object> mount : mapList(a.get("volumeMounts"))) {
             String mountPath = String.valueOf(mount.get("mountPath"));
             Map<String, Object> volume = volume(instance, String.valueOf(mount.get("volumeName")));

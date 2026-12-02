@@ -184,6 +184,46 @@ class ContainerInstancesServiceTest {
         assertEquals(0, instances.scan(k -> true).size(), "nothing is stored for a rejected create");
     }
 
+    @Test
+    void securityContextsAndDnsConfigAreValidatedAndReadBack() {
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsGroup", 10)))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsUser", -1)))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX",
+                        "capabilities", Map.of("addCapabilities", List.of("CAP_SYS_ADMIN")))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "isRootFileSystemReadonly", "yes")))));
+        assertRejected("MissingParameter", d -> d.put("securityContext", Map.of("fsGroup", 10)));
+        assertRejected("InvalidParameter", d -> d.put("securityContext", Map.of("securityContextType", "LINUX",
+                "fsGroupChangePolicy", "SOMETIMES")));
+        assertRejected("InvalidParameter", d -> d.put("dnsConfig", Map.of("nameservers", List.of("dns.example"))));
+        assertRejected("InvalidParameter", d -> d.put("dnsConfig", Map.of("options", List.of("ndots: 2"))));
+
+        Map<String, Object> d = details();
+        d.put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000,
+                "fsGroupChangePolicy", "ON_ROOT_MISMATCH"));
+        d.put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2", "fd00::53"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2", "edns0")));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "securityContext", Map.of(
+                "securityContextType", "LINUX", "runAsUser", 1000, "runAsGroup", 2000,
+                "isNonRootUserCheckEnabled", true, "isRootFileSystemReadonly", true,
+                "capabilities", Map.of("dropCapabilities", List.of("ALL"),
+                        "addCapabilities", List.of("CAP_NET_BIND_SERVICE"))))));
+        StoredContainerInstance instance = mock.create(d).instance();
+
+        assertEquals(Map.of("securityContextType", "LINUX", "fsGroup", 3000L, "fsGroupChangePolicy", "ON_ROOT_MISMATCH"),
+                instance.getAttributes().get("securityContext"));
+        assertEquals(Map.of("nameservers", List.of("10.0.0.2", "fd00::53"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2", "edns0")), instance.getAttributes().get("dnsConfig"));
+        assertEquals(Map.of("securityContextType", "LINUX", "runAsUser", 1000L, "runAsGroup", 2000L,
+                        "isNonRootUserCheckEnabled", true, "isRootFileSystemReadonly", true,
+                        "capabilities", Map.of("dropCapabilities", List.of("ALL"),
+                                "addCapabilities", List.of("CAP_NET_BIND_SERVICE"))),
+                mock.containersOf(instance).get(0).getAttributes().get("securityContext"));
+    }
+
     private void assertRejected(String code, Consumer<Map<String, Object>> change) {
         Map<String, Object> d = details();
         change.accept(d);

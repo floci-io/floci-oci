@@ -28,6 +28,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -108,6 +110,92 @@ class ContainerInstanceManagerTest {
         verify(spec).withNamedVolume(volume, "/data", false);
         verify(lifecycle).startCreated(eq("created-id"), any());
         assertEquals(manager.containerName(container), container.getDockerName());
+    }
+
+    @Test
+    void theSecurityContextAndFsGroupReachTheContainer() {
+        StoredContainerInstance instance = instance(List.of());
+        instance.getAttributes().put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000L));
+        StoredContainer container = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                "runAsUser", 1000L, "runAsGroup", 2000L, "isRootFileSystemReadonly", true,
+                "capabilities", Map.of("dropCapabilities", List.of("ALL"),
+                        "addCapabilities", List.of("CAP_NET_BIND_SERVICE", "CAP_CHOWN")))));
+
+        manager.startPod(instance, List.of(container), image -> image);
+
+        verify(spec).withUser("1000:2000");
+        verify(spec).withReadonlyRootfs(true);
+        verify(spec).withCapDrop("ALL");
+        verify(spec).withCapAdd("NET_BIND_SERVICE", "CHOWN");
+        verify(spec).withGroupAdd("3000");
+    }
+
+    @Test
+    void runAsUserAloneIsTheDockerUserAndNothingElseIsSet() {
+        StoredContainer container = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                "runAsUser", 1000L)));
+
+        manager.startPod(instance(List.of()), List.of(container), image -> image);
+
+        verify(spec).withUser("1000");
+        verify(spec, never()).withReadonlyRootfs(anyBoolean());
+        verify(spec, never()).withCapDrop(any(String[].class));
+        verify(spec, never()).withGroupAdd(anyString());
+    }
+
+    @Test
+    void theDnsConfigGoesOnThePauseContainer() {
+        StoredContainerInstance instance = instance(List.of());
+        instance.getAttributes().put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2"),
+                "searches", List.of("corp.example"), "options", List.of("ndots:2", "edns0")));
+
+        manager.startPod(instance, List.of(container(Map.of())), image -> image);
+
+        InOrder order = inOrder(spec);
+        order.verify(spec).withEmbeddedDns();
+        order.verify(spec).withDnsServers(List.of("10.0.0.2"));
+        order.verify(spec).withDnsSearch(List.of("corp.example"));
+        order.verify(spec).withDnsOptions(List.of("ndots:2", "edns0"));
+        order.verify(spec).build();
+    }
+
+    @Test
+    void withoutNameserversThePodKeepsTheEmbeddedDns() {
+        manager.startPod(instance(List.of()), List.of(container(Map.of())), image -> image);
+
+        verify(spec).withEmbeddedDns();
+        verify(spec, never()).withDnsServers(anyList());
+    }
+
+    @Test
+    void theNonRootCheckFailsTheStartOfAnImageThatRunsAsRoot() {
+        StoredContainer checked = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                "isNonRootUserCheckEnabled", true)));
+        for (String user : List.of("", "root", "0", "0:0", "root:staff")) {
+            when(lifecycle.imageUser(anyString())).thenReturn(user);
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> manager.startPod(instance(List.of()), List.of(checked), image -> image), user);
+            assertTrue(e.getMessage().contains("isNonRootUserCheckEnabled"), e.getMessage());
+        }
+        verify(lifecycle, never()).createAndStart(any());
+
+        when(lifecycle.imageUser(anyString())).thenReturn("nginx");
+        manager.startPod(instance(List.of()), List.of(checked), image -> image);
+        when(lifecycle.imageUser(anyString())).thenReturn("101:101");
+        manager.startPod(instance(List.of()), List.of(checked), image -> image);
+    }
+
+    @Test
+    void theNonRootCheckUsesRunAsUserOverTheImage() {
+        when(lifecycle.imageUser(anyString())).thenReturn("");
+        StoredContainer nonRoot = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                "isNonRootUserCheckEnabled", true, "runAsUser", 1000L)));
+        manager.startPod(instance(List.of()), List.of(nonRoot), image -> image);
+
+        StoredContainer root = container(Map.of("securityContext", Map.of("securityContextType", "LINUX",
+                "isNonRootUserCheckEnabled", true, "runAsUser", 0L)));
+        assertThrows(IllegalStateException.class,
+                () -> manager.startPod(instance(List.of()), List.of(root), image -> image));
     }
 
     @Test

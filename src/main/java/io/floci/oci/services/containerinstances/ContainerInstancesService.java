@@ -284,9 +284,9 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
         List<StoredContainerInstance.PullCredential> credentials = new ArrayList<>();
         List<Map<String, Object>> pullSecrets = imagePullSecrets(ContainerInstancesRequests.objects(d, "imagePullSecrets"),
                 credentials);
-        Map<String, Object> securityContext = ContainerInstancesRequests.securityContext(
+        Map<String, Object> securityContext = ContainerInstancesRequests.instanceSecurityContext(
                 ContainerInstancesRequests.map(d, "securityContext"));
-        Map<String, Object> dnsConfig = ContainerInstancesRequests.map(d, "dnsConfig");
+        Map<String, Object> dnsConfig = ContainerInstancesRequests.dnsConfig(ContainerInstancesRequests.map(d, "dnsConfig"));
         Map<String, String> freeformTags = ContainerInstancesRequests.stringMap(d, "freeformTags");
         Map<String, Map<String, Object>> definedTags = ContainerInstancesRequests.definedTags(d);
 

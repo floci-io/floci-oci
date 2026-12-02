@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -191,13 +192,94 @@ class ContainerInstancesDockerTest {
 
     @Test
     @Order(6)
+    void theSecurityContextAndDnsConfigApplyToTheContainers() throws Exception {
+        Map<String, Object> details = baseDetails("ci-docker-security");
+        details.put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000));
+        details.put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:3", "edns0")));
+        details.put("containers", List.of(Map.of(
+                "imageUrl", "busybox:1.36",
+                "command", List.of("sleep", "3600"),
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsUser", 1234, "runAsGroup", 2345,
+                        "isNonRootUserCheckEnabled", true, "isRootFileSystemReadonly", true,
+                        "capabilities", Map.of("dropCapabilities", List.of("CAP_NET_RAW"))))));
+        Response created = createInstance(details);
+        awaitWorkRequest(created.header("opc-work-request-id"), 120);
+        String app = runningContainer(created.path("containers[0].containerId"));
+
+        assertEquals("1234", docker("exec", app, "id", "-u").trim());
+        assertEquals("2345", docker("exec", app, "id", "-g").trim());
+        assertTrue(List.of(docker("exec", app, "id", "-G").trim().split(" ")).contains("3000"),
+                "fsGroup is a supplementary group");
+        assertTrue(docker("exec", app, "sh", "-c", "touch /probe 2>&1 || true").contains("Read-only file system"),
+                "isRootFileSystemReadonly makes / read-only");
+        assertTrue(docker("inspect", "-f", "{{.HostConfig.CapDrop}}", app).contains("NET_RAW"));
+        String resolvConf = docker("exec", app, "cat", "/etc/resolv.conf");
+        assertTrue(resolvConf.contains("nameserver 10.0.0.2"), resolvConf);
+        assertTrue(resolvConf.contains("search corp.example"), resolvConf);
+        assertTrue(resolvConf.contains("options ndots:3 edns0"), resolvConf);
+
+        deleteInstance(created.path("id"));
+    }
+
+    @Test
+    @Order(7)
+    void theNonRootCheckFailsAnImageThatRunsAsRoot() throws Exception {
+        Map<String, Object> details = baseDetails("ci-docker-root");
+        details.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "command", List.of("sleep", "3600"),
+                "securityContext", Map.of("securityContextType", "LINUX", "isNonRootUserCheckEnabled", true))));
+        Response created = createInstance(details);
+
+        assertEquals("FAILED", awaitWorkRequestStatus(created.header("opc-work-request-id"), 120));
+        given().when().get("/20210415/containerInstances/" + created.path("id"))
+            .then().statusCode(200)
+                .body("lifecycleState", equalTo("FAILED"))
+                .body("lifecycleDetails", containsString("isNonRootUserCheckEnabled"));
+        assertTrue(docker("ps", "-aq", "--filter", "label=" + LABEL + "=" + created.path("containers[0].containerId"))
+                .isBlank(), "no container was started");
+
+        deleteInstance(created.path("id"));
+    }
+
+    @Test
+    @Order(99)
     void cleanup() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=containerinstances").lines().toList()) {
             docker("rm", "-f", id);
         }
     }
 
-    private void awaitWorkRequest(String workRequestId, int seconds) throws InterruptedException {
+    private Map<String, Object> baseDetails(String name) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", name);
+        details.put("shape", "CI.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("containerRestartPolicy", "NEVER");
+        details.put("vnics", List.of(Map.of("subnetId", network.subnetId())));
+        return details;
+    }
+
+    private static Response createInstance(Map<String, Object> details) {
+        return given().contentType("application/json").body(details)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(200).extract().response();
+    }
+
+    private void deleteInstance(String id) throws InterruptedException {
+        String delete = given().when().delete("/20210415/containerInstances/" + id)
+            .then().statusCode(202).extract().header("opc-work-request-id");
+        awaitWorkRequest(delete, 60);
+    }
+
+    private static String runningContainer(String containerId) throws Exception {
+        String id = docker("ps", "-q", "--filter", "label=" + LABEL + "=" + containerId).trim();
+        assertFalse(id.isBlank(), "container " + containerId + " runs");
+        return id;
+    }
+
+    private String awaitWorkRequestStatus(String workRequestId, int seconds) throws InterruptedException {
         String status = "";
         for (int i = 0; i < seconds * 2; i++) {
             status = given().when().get("/20210415/workRequests/" + workRequestId)
@@ -207,6 +289,11 @@ class ContainerInstancesDockerTest {
             }
             Thread.sleep(500);
         }
+        return status;
+    }
+
+    private void awaitWorkRequest(String workRequestId, int seconds) throws InterruptedException {
+        String status = awaitWorkRequestStatus(workRequestId, seconds);
         if (!"SUCCEEDED".equals(status)) {
             String errors = given().when().get("/20210415/workRequests/" + workRequestId + "/errors").asString();
             fail("work request " + workRequestId + " ended " + status + ": " + errors);
