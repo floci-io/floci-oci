@@ -22,6 +22,7 @@ import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
+import io.floci.oci.services.compute.model.StoredImage;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
 import io.floci.oci.services.compute.model.StoredVolume;
@@ -121,6 +122,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final StorageBackend<String, StoredBootVolumeAttachment> bootVolumeAttachments;
     private final StorageBackend<String, StoredVolume> volumes;
     private final StorageBackend<String, StoredVolumeAttachment> volumeAttachments;
+    private final StorageBackend<String, StoredImage> images;
     private final EmulatorConfig config;
     private final ServiceRegistry serviceRegistry;
     private final WorkRequestService workRequests;
@@ -153,6 +155,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                         new TypeReference<Map<String, StoredVolume>>() {}),
                 storageFactory.create("compute", "compute-volume-attachments.json",
                         new TypeReference<Map<String, StoredVolumeAttachment>>() {}),
+                storageFactory.create("compute", "compute-images.json",
+                        new TypeReference<Map<String, StoredImage>>() {}),
                 config, serviceRegistry, workRequests, manager, ociContext, NetworkReferences.of(networkReferences),
                 vnics::privateIp,
                 ad -> !config.services().identity().enabled() || identity.isAvailabilityDomain(ad),
@@ -173,6 +177,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                    StorageBackend<String, StoredBootVolumeAttachment> bootVolumeAttachments,
                    StorageBackend<String, StoredVolume> volumes,
                    StorageBackend<String, StoredVolumeAttachment> volumeAttachments,
+                   StorageBackend<String, StoredImage> images,
                    EmulatorConfig config, ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                    ComputeInstanceManager manager, OciContext ociContext, NetworkReferences networkReferences,
                    Function<String, String> vnicPrivateIp, Predicate<String> knownAvailabilityDomain,
@@ -183,6 +188,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.bootVolumeAttachments = bootVolumeAttachments;
         this.volumes = volumes;
         this.volumeAttachments = volumeAttachments;
+        this.images = images;
         this.config = config;
         this.serviceRegistry = serviceRegistry;
         this.workRequests = workRequests;
@@ -231,8 +237,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
-     * Removes every instance container, boot volume image and block volume's Docker volume, then
-     * forgets every instance, attachment and volume.
+     * Removes every instance container, boot volume image, block volume's Docker volume and custom
+     * image's Docker image, then forgets every instance, attachment, volume and image.
      */
     @Override
     public synchronized void clear() {
@@ -259,6 +265,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     LOG.warnv("Could not remove the Docker volume of volume {0}: {1}", volume.getId(), e.getMessage());
                 }
             }
+            for (StoredImage image : TenancyAwareStorageBackend.scanAll(images)) {
+                try {
+                    manager.removeCustomImage(image.getId());
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not remove the Docker image of custom image {0}: {1}", image.getId(), e.getMessage());
+                }
+            }
         }
         instances.clear();
         vnicAttachments.clear();
@@ -266,6 +279,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         bootVolumeAttachments.clear();
         volumes.clear();
         volumeAttachments.clear();
+        images.clear();
     }
 
     @Override
@@ -284,6 +298,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         for (StoredVolume volume : TenancyAwareStorageBackend.scanTenancy(volumes, tenancyId)) {
             if (compartmentId.equals(volume.getCompartmentId()) && !"TERMINATED".equals(volume.getLifecycleState())) {
                 live.add("volume " + volume.getId());
+            }
+        }
+        for (StoredImage image : TenancyAwareStorageBackend.scanTenancy(images, tenancyId)) {
+            if (compartmentId.equals(image.getCompartmentId()) && !"DELETED".equals(image.getLifecycleState())) {
+                live.add("image " + image.getId());
             }
         }
         return live;
@@ -343,10 +362,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             sourceDetails.put("sourceType", "image");
             sourceDetails.put("imageId", imageId);
         }
-        String resolvedImageId = imageId;
-        ComputeCatalog.Image image = ComputeCatalog.image(imageId, ociContext.realm(), ociContext.regionCode())
-                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
-                        "Authorization failed or requested resource not found: image " + resolvedImageId));
+        ComputeCatalog.Image image = launchableImage(imageId, sourceBootVolume != null);
         if (bootVolumeSize != null && (bootVolumeSize < 50 || bootVolumeSize > 32768)) {
             throw OciException.invalidParameter("sourceDetails.bootVolumeSizeInGBs must be between 50 and 32768: "
                     + bootVolumeSize);
@@ -621,44 +637,328 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 "Authorization failed or requested resource not found: boot volume " + id));
     }
 
-    public ComputeCatalog.Image getImage(String id) {
-        return ComputeCatalog.image(id, ociContext.realm(), ociContext.regionCode())
-                .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
-                        "Authorization failed or requested resource not found: image " + id));
+    /** A platform image or a custom one: what GetImage and ListImages answer. Exactly one is set. */
+    public record CatalogImage(ComputeCatalog.Image platform, StoredImage custom) {
+    }
+
+    /** GetImage: a platform image, or a custom image in any state (a DELETED one stays readable). */
+    public synchronized CatalogImage getImage(String id) {
+        Optional<ComputeCatalog.Image> platform = ComputeCatalog.image(id, ociContext.realm(), ociContext.regionCode());
+        if (platform.isPresent()) {
+            return new CatalogImage(platform.get(), null);
+        }
+        return new CatalogImage(null, getCustomImage(id));
+    }
+
+    private StoredImage getCustomImage(String id) {
+        return images.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                "Authorization failed or requested resource not found: image " + id));
     }
 
     /**
-     * ListImages over the platform images. An image filter on a shape keeps every image when the
-     * shape is one floci-oci offers (each image runs on each of them) and none otherwise.
+     * ListImages over the platform images and the custom images of {@code compartmentId}. An image
+     * filter on a shape keeps every image when the shape is one floci-oci offers (each image runs on
+     * each of them) and none otherwise. DELETED custom images are listed only when
+     * {@code lifecycleState} asks for them (inferred).
      */
-    public List<ComputeCatalog.Image> listImages(String compartmentId, String displayName, String operatingSystem,
-                                                 String operatingSystemVersion, String shape, String lifecycleState,
-                                                 String sortBy, String sortOrder) {
+    public synchronized List<CatalogImage> listImages(String compartmentId, String displayName,
+                                                      String operatingSystem, String operatingSystemVersion,
+                                                      String shape, String lifecycleState, String sortBy,
+                                                      String sortOrder) {
         requireCompartment(compartmentId);
         ComputeRequests.requireEnum(sortBy, Set.of("TIMECREATED", "DISPLAYNAME"), "sortBy");
         ComputeRequests.requireEnum(sortOrder, Set.of("ASC", "DESC"), "sortOrder");
         boolean byName = "DISPLAYNAME".equals(sortBy);
-        Comparator<ComputeCatalog.Image> comparator = byName
-                ? Comparator.comparing(ComputeCatalog.Image::displayName, String.CASE_INSENSITIVE_ORDER)
-                : Timestamps.<ComputeCatalog.Image>byTime(ComputeCatalog.Image::timeCreated)
-                        .thenComparing(ComputeCatalog.Image::displayName);
+        Comparator<CatalogImage> comparator = byName
+                ? Comparator.comparing(ComputeService::imageName, String.CASE_INSENSITIVE_ORDER)
+                : Timestamps.<CatalogImage>byTime(ComputeService::imageTimeCreated)
+                        .thenComparing(ComputeService::imageName);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
-        return ComputeCatalog.IMAGES.stream()
-                .filter(i -> displayName == null || displayName.equals(i.displayName()))
-                .filter(i -> operatingSystem == null || operatingSystem.equals(i.operatingSystem()))
-                .filter(i -> operatingSystemVersion == null || operatingSystemVersion.equals(i.operatingSystemVersion()))
+        List<CatalogImage> all = new ArrayList<>();
+        for (ComputeCatalog.Image platform : ComputeCatalog.IMAGES) {
+            all.add(new CatalogImage(platform, null));
+        }
+        for (StoredImage custom : images.scan(k -> true)) {
+            if (compartmentId.equals(custom.getCompartmentId())
+                    && (!"DELETED".equals(custom.getLifecycleState()) || "DELETED".equals(lifecycleState))) {
+                all.add(new CatalogImage(null, custom));
+            }
+        }
+        return all.stream()
+                .filter(i -> displayName == null || displayName.equals(imageName(i)))
+                .filter(i -> operatingSystem == null || operatingSystem.equals(i.platform() != null
+                        ? i.platform().operatingSystem() : i.custom().getOperatingSystem()))
+                .filter(i -> operatingSystemVersion == null || operatingSystemVersion.equals(i.platform() != null
+                        ? i.platform().operatingSystemVersion() : i.custom().getOperatingSystemVersion()))
                 .filter(i -> shape == null || ComputeCatalog.shape(shape).isPresent())
-                .filter(i -> lifecycleState == null || "AVAILABLE".equals(lifecycleState))
+                .filter(i -> lifecycleState == null || lifecycleState.equals(i.platform() != null
+                        ? "AVAILABLE" : i.custom().getLifecycleState()))
                 .sorted(descending ? comparator.reversed() : comparator)
                 .toList();
     }
 
-    public List<ComputeCatalog.Shape> listShapes(String compartmentId, String imageId, String shape) {
+    private static String imageName(CatalogImage image) {
+        return image.platform() != null ? image.platform().displayName()
+                : Objects.toString(image.custom().getDisplayName(), "");
+    }
+
+    private static String imageTimeCreated(CatalogImage image) {
+        return image.platform() != null ? image.platform().timeCreated() : image.custom().getTimeCreated();
+    }
+
+    public synchronized List<ComputeCatalog.Shape> listShapes(String compartmentId, String imageId, String shape) {
         requireCompartment(compartmentId);
-        if (imageId != null && ComputeCatalog.image(imageId, ociContext.realm(), ociContext.regionCode()).isEmpty()) {
+        if (imageId != null && ComputeCatalog.image(imageId, ociContext.realm(), ociContext.regionCode()).isEmpty()
+                && images.get(imageId).filter(i -> !"DELETED".equals(i.getLifecycleState())).isEmpty()) {
             return List.of();
         }
         return ComputeCatalog.SHAPES.stream().filter(s -> shape == null || shape.equals(s.name())).toList();
+    }
+
+    /**
+     * The platform image an instance of {@code imageId} runs: the image itself, or the platform image
+     * at the root of a custom image's lineage. A launch needs an AVAILABLE custom image; a launch from
+     * a boot volume takes the custom image its boot volume came from in any state, since the boot
+     * volume, not the image, holds its files.
+     */
+    private ComputeCatalog.Image launchableImage(String imageId, boolean fromBootVolume) {
+        Optional<ComputeCatalog.Image> platform = ComputeCatalog.image(imageId, ociContext.realm(),
+                ociContext.regionCode());
+        if (platform.isPresent()) {
+            return platform.get();
+        }
+        return images.get(imageId)
+                .filter(i -> fromBootVolume || "AVAILABLE".equals(i.getLifecycleState()))
+                .flatMap(i -> ComputeCatalog.image(i.getPlatformImageId(), ociContext.realm(), ociContext.regionCode()))
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: image " + imageId));
+    }
+
+    /** The platform image behind {@code imageId}, a platform or a custom image. */
+    private synchronized Optional<ComputeCatalog.Image> platformImageOf(String imageId) {
+        Optional<ComputeCatalog.Image> platform = ComputeCatalog.image(imageId, ociContext.realm(),
+                ociContext.regionCode());
+        if (platform.isPresent()) {
+            return platform;
+        }
+        return images.get(imageId)
+                .flatMap(i -> ComputeCatalog.image(i.getPlatformImageId(), ociContext.realm(), ociContext.regionCode()));
+    }
+
+    private synchronized boolean isCustomImage(String imageId) {
+        return imageId != null && images.get(imageId).isPresent();
+    }
+
+    // ── Custom images ──────────────────────────────────────────────────────────
+
+    private static final Set<String> IMAGE_LAUNCH_MODES = Set.of("NATIVE", "EMULATED", "PARAVIRTUALIZED", "CUSTOM");
+
+    /** What CreateImage returns: the image and its work request. */
+    public record ImageChange(StoredImage image, String workRequestId) {
+    }
+
+    /**
+     * CreateImage from {@code instanceId}, a RUNNING or STOPPED instance, in {@code compartmentId}.
+     * In real mode the image is PROVISIONING while the instance's filesystem is committed to a Docker
+     * image, on the instance's own queue so it never races a volume change, then AVAILABLE; the
+     * instance keeps running, where OCI stops it while the image is taken. An image the commit fails
+     * for is DELETED with its work request FAILED (OCI has no FAILED image state; inferred). Mock mode
+     * makes it AVAILABLE at once. Importing from Object Storage ({@code imageSourceDetails}) is not
+     * emulated.
+     */
+    public synchronized ImageChange createImage(Map<String, Object> details) {
+        Map<String, Object> d = details != null ? details : Map.of();
+        String compartmentId = ComputeRequests.requireString(d, "compartmentId");
+        if (d.get("imageSourceDetails") != null) {
+            throw OciException.notImplemented("Importing an image from Object Storage is not emulated by floci-oci");
+        }
+        String instanceId = ComputeRequests.requireString(d, "instanceId");
+        String launchMode = ComputeRequests.string(d, "launchMode");
+        if (launchMode != null && !IMAGE_LAUNCH_MODES.contains(launchMode)) {
+            throw OciException.invalidParameter("Invalid launchMode: " + launchMode);
+        }
+        purgeExpired();
+        StoredInstance instance = instances.get(instanceId)
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: instance " + instanceId));
+        if (!Set.of("RUNNING", "STOPPED").contains(instance.getLifecycleState())) {
+            throw incorrectState(instance);
+        }
+        ComputeCatalog.Image platform = platformImageOf(instance.getImageId())
+                .orElseThrow(() -> new IllegalStateException("Unknown image " + instance.getImageId()));
+        Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
+        Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Instant now = clock.instant();
+        StoredImage image = new StoredImage();
+        image.setId(Ocids.generate("image", ociContext.realm(), ociContext.regionCode()));
+        image.setTenancyId(ociContext.tenancyId());
+        image.setRegion(ociContext.region());
+        image.setCompartmentId(compartmentId);
+        String displayName = ComputeRequests.string(d, "displayName");
+        image.setDisplayName(displayName != null ? displayName : "image-" + NAME_STAMP.format(now));
+        image.setOperatingSystem(platform.operatingSystem());
+        image.setOperatingSystemVersion(platform.operatingSystemVersion());
+        image.setBaseImageId(instance.getImageId());
+        image.setPlatformImageId(platform.id(ociContext.realm(), ociContext.regionCode()));
+        image.setInstanceId(instanceId);
+        image.setLaunchMode(launchMode != null ? launchMode : "PARAVIRTUALIZED");
+        image.setSizeInMBs(platform.sizeInMBs());
+        image.setTimeCreated(now.toString());
+        image.setEtag(Etags.newEtag());
+        image.setFreeformTags(freeformTags != null ? freeformTags : new LinkedHashMap<>());
+        image.setDefinedTags(definedTags != null ? definedTags : new LinkedHashMap<>());
+        List<StoredWorkRequest.Resource> resources = List.of(imageResource("CREATED", image.getId()));
+        String workRequestId;
+        if (realMode()) {
+            image.setLifecycleState("PROVISIONING");
+            workRequestId = workRequests.inProgress(WR_SERVICE, "CreateImage", compartmentId, resources);
+            image.setWorkRequestId(workRequestId);
+        } else {
+            image.setLifecycleState("AVAILABLE");
+            workRequestId = workRequests.succeeded(WR_SERVICE, "CreateImage", compartmentId, resources);
+        }
+        images.put(image.getId(), image);
+        LOG.infov("createImage {0} ({1}) from instance {2}", image.getDisplayName(), image.getId(), instanceId);
+        if (realMode()) {
+            submit(instance, () -> runCreateImage(image.getId(), instanceId));
+        }
+        return new ImageChange(image, workRequestId);
+    }
+
+    private void runCreateImage(String imageId, String instanceId) {
+        StoredInstance current = snapshot(instanceId);
+        RuntimeException failure = null;
+        if (current == null || GONE.contains(current.getLifecycleState())) {
+            failure = new IllegalStateException("Instance " + instanceId + " was terminated before the image was taken");
+        } else {
+            try {
+                manager.commitImage(current, imageId);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not take image {0} from compute instance {1}: {2}", imageId, instanceId, e.getMessage());
+                failure = e;
+            }
+        }
+        synchronized (this) {
+            StoredImage image = images.get(imageId).orElse(null);
+            if (image == null || !"PROVISIONING".equals(image.getLifecycleState())) {
+                if (failure == null) {
+                    removeCustomImageLater(imageId);
+                }
+                return;
+            }
+            String workRequestId = image.getWorkRequestId();
+            image.setWorkRequestId(null);
+            image.setEtag(Etags.newEtag());
+            if (failure == null) {
+                image.setLifecycleState("AVAILABLE");
+                workRequests.finish(image.getTenancyId(), image.getRegion(), workRequestId, "SUCCEEDED");
+            } else {
+                image.setLifecycleState("DELETED");
+                image.setTimeDeleted(clock.instant().toString());
+                workRequests.finish(image.getTenancyId(), image.getRegion(), workRequestId, "FAILED",
+                        List.of(new StoredWorkRequest.ErrorEntry("InternalServerError",
+                                Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()))));
+            }
+            images.put(imageId, image);
+        }
+    }
+
+    /** UpdateImageDetails: the name, the operating system and its version, and the tags. */
+    public synchronized StoredImage updateImage(String id, Map<String, Object> details, String ifMatch) {
+        StoredImage image = ownImage(id);
+        Etags.checkIfMatch(ifMatch, image.getEtag());
+        if ("DELETED".equals(image.getLifecycleState())) {
+            throw OciException.incorrectState("Image " + id + " is DELETED");
+        }
+        Map<String, Object> d = details != null ? details : Map.of();
+        String displayName = ComputeRequests.string(d, "displayName");
+        String operatingSystem = ComputeRequests.string(d, "operatingSystem");
+        String operatingSystemVersion = ComputeRequests.string(d, "operatingSystemVersion");
+        Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
+        Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        if (displayName != null) {
+            image.setDisplayName(displayName);
+        }
+        if (operatingSystem != null) {
+            image.setOperatingSystem(operatingSystem);
+        }
+        if (operatingSystemVersion != null) {
+            image.setOperatingSystemVersion(operatingSystemVersion);
+        }
+        if (freeformTags != null) {
+            image.setFreeformTags(freeformTags);
+        }
+        if (definedTags != null) {
+            image.setDefinedTags(definedTags);
+        }
+        image.setEtag(Etags.newEtag());
+        images.put(id, image);
+        return image;
+    }
+
+    /**
+     * DeleteImage: DELETED at once, and in real mode its Docker image is removed. Instances launched
+     * from it keep their files: each started from its own copy, its boot volume's image. An image
+     * still PROVISIONING is 409 IncorrectState; deleting a DELETED one changes nothing.
+     */
+    public synchronized void deleteImage(String id, String ifMatch) {
+        StoredImage image = ownImage(id);
+        Etags.checkIfMatch(ifMatch, image.getEtag());
+        if ("DELETED".equals(image.getLifecycleState())) {
+            return;
+        }
+        if ("PROVISIONING".equals(image.getLifecycleState())) {
+            throw OciException.incorrectState("Image " + id + " is PROVISIONING");
+        }
+        image.setLifecycleState("DELETED");
+        image.setTimeDeleted(clock.instant().toString());
+        image.setEtag(Etags.newEtag());
+        images.put(id, image);
+        LOG.infov("deleteImage {0}", id);
+        removeCustomImageLater(id);
+    }
+
+    /** ChangeImageCompartment: synchronous (change_image_compartment_request_response.go has no work request). */
+    public synchronized StoredImage changeImageCompartment(String id, String compartmentId, String ifMatch) {
+        if (compartmentId == null || compartmentId.isBlank()) {
+            throw OciException.missingParameter("Missing required parameter: compartmentId");
+        }
+        StoredImage image = ownImage(id);
+        Etags.checkIfMatch(ifMatch, image.getEtag());
+        if ("DELETED".equals(image.getLifecycleState())) {
+            throw OciException.incorrectState("Image " + id + " is DELETED");
+        }
+        image.setCompartmentId(compartmentId);
+        image.setEtag(Etags.newEtag());
+        images.put(id, image);
+        return image;
+    }
+
+    /**
+     * A custom image this tenancy owns. A platform image belongs to Oracle, so changing or deleting one
+     * is 404 NotAuthorizedOrNotFound, the answer OCI gives a resource the caller may not act on
+     * (inferred).
+     */
+    private StoredImage ownImage(String id) {
+        return images.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                "Authorization failed or requested resource not found: image " + id));
+    }
+
+    private void removeCustomImageLater(String imageId) {
+        if (!realMode()) {
+            return;
+        }
+        lifecycle.execute(imageId, () -> {
+            try {
+                manager.removeCustomImage(imageId);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove the Docker image of custom image {0}: {1}", imageId, e.getMessage());
+            }
+        });
+    }
+
+    private static StoredWorkRequest.Resource imageResource(String actionType, String id) {
+        return WorkRequestService.resource("image", actionType, id, API_PREFIX + "/images/" + id);
     }
 
     // ── Update ─────────────────────────────────────────────────────────────────
@@ -1515,6 +1815,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             return;
         }
         try {
+            if (isCustomImage(current.getImageId()) && !launchedFromBootVolume(current)) {
+                manager.seedBootVolume(current.getBootVolumeId(), current.getImageId());
+            }
             startContainer(current);
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not start compute instance {0}", id);
@@ -1605,9 +1908,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     private void startContainer(StoredInstance instance, MountPlan plan) {
-        ComputeCatalog.Image image = ComputeCatalog.IMAGES.stream()
-                .filter(i -> i.id(ociContext.realm(), ociContext.regionCode()).equals(instance.getImageId()))
-                .findFirst()
+        ComputeCatalog.Image image = platformImageOf(instance.getImageId())
                 .orElseThrow(() -> new IllegalStateException("Unknown image " + instance.getImageId()));
         List<StoredVolumeAttachment> mounted = plan.mounted();
         List<ComputeInstanceManager.VolumeMount> mounts = mounted.stream()
@@ -1664,11 +1965,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * in the guest (there is no init system to start it).
      */
     private void runCloudConfig(StoredInstance instance, String userData) {
-        String defaultUser = ComputeCatalog.IMAGES.stream()
-                .filter(i -> i.id(ociContext.realm(), ociContext.regionCode()).equals(instance.getImageId()))
-                .map(ComputeCatalog.Image::defaultUser)
-                .findFirst()
-                .orElse(null);
+        String defaultUser = platformImageOf(instance.getImageId()).map(ComputeCatalog.Image::defaultUser).orElse(null);
         ComputeCloudConfig.Script script;
         try {
             script = ComputeCloudConfig.toScript(userData, defaultUser);
@@ -1917,6 +2214,27 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 partitions.runAs(instance.getTenancyId(), instance.getRegion(), () -> resume(instance.getId()));
             }
         }
+        for (StoredImage image : TenancyAwareStorageBackend.scanAll(images)) {
+            if ("PROVISIONING".equals(image.getLifecycleState()) && image.getTenancyId() != null) {
+                partitions.runAs(image.getTenancyId(), image.getRegion(), () -> abandonImage(image.getId()));
+            }
+        }
+    }
+
+    /** An image whose commit a restart of floci-oci interrupted: DELETED, its work request FAILED (inferred). */
+    private synchronized void abandonImage(String id) {
+        images.get(id).filter(i -> "PROVISIONING".equals(i.getLifecycleState())).ifPresent(image -> {
+            if (image.getWorkRequestId() != null) {
+                workRequests.finish(image.getTenancyId(), image.getRegion(), image.getWorkRequestId(), "FAILED",
+                        List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", INTERRUPTED)));
+                image.setWorkRequestId(null);
+            }
+            image.setLifecycleState("DELETED");
+            image.setTimeDeleted(clock.instant().toString());
+            image.setEtag(Etags.newEtag());
+            images.put(id, image);
+            removeCustomImageLater(id);
+        });
     }
 
     private synchronized void resume(String id) {

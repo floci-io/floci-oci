@@ -5,6 +5,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
+import io.floci.oci.services.compute.model.StoredImage;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
 import io.floci.oci.services.compute.model.StoredVolume;
@@ -334,10 +335,61 @@ public class ComputeController {
 
     // ── Images and shapes ──────────────────────────────────────────────────────
 
+    /**
+     * CreateImage: 200 with the Image, its {@code etag} and the work request
+     * (create_image_request_response.go; the status code is inferred).
+     */
+    @POST
+    @Path("/images")
+    public Response createImage(Map<String, Object> body) {
+        String compartmentId = ComputeRequests.string(body, "compartmentId");
+        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            ComputeService.ImageChange created = service.createImage(body);
+            return Response.ok(customImageWire(created.image()))
+                    .header("etag", created.image().getEtag())
+                    .header(WORK_REQUEST_ID, created.workRequestId())
+                    .build();
+        }
+    }
+
+    /** GetImage; a custom image carries its {@code etag}, a platform image none. */
     @GET
     @Path("/images/{imageId}")
     public Response getImage(@PathParam("imageId") String imageId) {
-        return Response.ok(imageWire(service.getImage(imageId))).build();
+        ComputeService.CatalogImage image = service.getImage(imageId);
+        Response.ResponseBuilder builder = Response.ok(catalogImageWire(image));
+        if (image.custom() != null) {
+            builder.header("etag", image.custom().getEtag());
+        }
+        return builder.build();
+    }
+
+    @PUT
+    @Path("/images/{imageId}")
+    public Response updateImage(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch,
+                                Map<String, Object> body) {
+        StoredImage image = service.updateImage(imageId, body, ifMatch);
+        return Response.ok(customImageWire(image)).header("etag", image.getEtag()).build();
+    }
+
+    /** DeleteImage: 204 (the SDKs declare no body; the status code is inferred). */
+    @DELETE
+    @Path("/images/{imageId}")
+    public Response deleteImage(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch) {
+        service.deleteImage(imageId, ifMatch);
+        return Response.noContent().build();
+    }
+
+    /** ChangeImageCompartment: 200 with the image's new {@code etag} and no body (inferred). */
+    @POST
+    @Path("/images/{imageId}/actions/changeCompartment")
+    public Response changeImageCompartment(@PathParam("imageId") String imageId,
+                                           @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        String compartmentId = ComputeRequests.string(body, "compartmentId");
+        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            StoredImage image = service.changeImageCompartment(imageId, compartmentId, ifMatch);
+            return Response.ok().header("etag", image.getEtag()).build();
+        }
     }
 
     @GET
@@ -354,7 +406,7 @@ public class ComputeController {
                                @QueryParam("page") String page) {
         compartments.requireInQuery(compartmentId);
         return paged(service.listImages(compartmentId, displayName, operatingSystem, operatingSystemVersion, shape,
-                lifecycleState, sortBy, sortOrder).stream().map(this::imageWire).toList(), limit, page);
+                lifecycleState, sortBy, sortOrder).stream().map(this::catalogImageWire).toList(), limit, page);
     }
 
     @GET
@@ -548,6 +600,35 @@ public class ComputeController {
         json.put("freeformTags", Map.of());
         json.put("definedTags", Map.of());
         json.put("timeCreated", image.timeCreated());
+        return json;
+    }
+
+    private Map<String, Object> catalogImageWire(ComputeService.CatalogImage image) {
+        return image.platform() != null ? imageWire(image.platform()) : customImageWire(image.custom());
+    }
+
+    /**
+     * A custom Image (image.go): it carries its {@code compartmentId} and {@code baseImageId}. Its
+     * size is the platform image's and its billable size that size in whole GB (inferred).
+     */
+    static Map<String, Object> customImageWire(StoredImage image) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", image.getId());
+        json.put("compartmentId", image.getCompartmentId());
+        json.put("displayName", image.getDisplayName());
+        json.put("operatingSystem", image.getOperatingSystem());
+        json.put("operatingSystemVersion", image.getOperatingSystemVersion());
+        json.put("baseImageId", image.getBaseImageId());
+        json.put("createImageAllowed", true);
+        json.put("lifecycleState", image.getLifecycleState());
+        json.put("launchMode", image.getLaunchMode());
+        json.put("listingType", "NONE");
+        json.put("sizeInMBs", image.getSizeInMBs());
+        json.put("billableSizeInGBs", Math.ceilDiv(image.getSizeInMBs(), 1024L));
+        json.put("agentFeatures", Map.of("isMonitoringSupported", true, "isManagementSupported", true));
+        json.put("freeformTags", image.getFreeformTags());
+        json.put("definedTags", image.getDefinedTags());
+        json.put("timeCreated", image.getTimeCreated());
         return json;
     }
 

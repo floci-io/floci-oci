@@ -328,6 +328,60 @@ public class ComputeInstanceManager {
         lifecycle.commit(name, image.substring(0, colon), image.substring(colon + 1));
     }
 
+    /**
+     * The local image that holds custom image {@code imageId}, committed from an instance's container
+     * by CreateImage.
+     */
+    String customImage(String imageId) {
+        return ContainerStorageHelper.dockerName(config, "compute-image-" + imageId).toLowerCase(Locale.ROOT)
+                + ":" + BOOT_IMAGE_TAG;
+    }
+
+    /**
+     * Commits the instance's filesystem to custom image {@code imageId}: its container, running or
+     * stopped, or else its boot volume's committed image. The container keeps running (Docker pauses
+     * it while the commit is taken).
+     *
+     * @throws IllegalStateException when the instance has neither
+     */
+    void commitImage(StoredInstance instance, String imageId) {
+        String image = customImage(imageId);
+        int colon = image.lastIndexOf(':');
+        String name = containerName(instance);
+        if (lifecycle.findByName(name).isPresent()) {
+            lifecycle.commit(name, image.substring(0, colon), image.substring(colon + 1));
+            return;
+        }
+        String bootImage = bootImage(instance.getBootVolumeId());
+        if (!lifecycle.imageExists(bootImage)) {
+            throw new IllegalStateException("Compute instance " + instance.getId()
+                    + " has no container and no boot volume image to take the image from");
+        }
+        lifecycle.tag(bootImage, image.substring(0, colon), image.substring(colon + 1));
+    }
+
+    /**
+     * Makes custom image {@code imageId} the starting filesystem of boot volume
+     * {@code bootVolumeId}, so the instance launched from it, and every container created again for
+     * it, keeps the image's files even after the custom image is deleted.
+     *
+     * @throws IllegalStateException when the custom image's Docker image is gone
+     */
+    void seedBootVolume(String bootVolumeId, String imageId) {
+        String image = customImage(imageId);
+        if (!lifecycle.imageExists(image)) {
+            throw new IllegalStateException("The Docker image " + image + " of custom image " + imageId + " is gone");
+        }
+        String bootImage = bootImage(bootVolumeId);
+        int colon = bootImage.lastIndexOf(':');
+        lifecycle.tag(image, bootImage.substring(0, colon), bootImage.substring(colon + 1));
+    }
+
+    /** Removes the Docker image of custom image {@code imageId}, if any. */
+    void removeCustomImage(String imageId) {
+        lifecycle.removeImage(customImage(imageId));
+    }
+
     /** Removes the committed image of a boot volume, if any. */
     void removeBootVolume(String bootVolumeId) {
         lifecycle.removeImage(bootImage(bootVolumeId));

@@ -214,6 +214,65 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(7)
+    void aCustomImageCarriesTheInstancesFilesToANewInstance() throws Exception {
+        docker("exec", container(), "sh", "-c", "echo golden > /etc/floci-golden");
+        Response created = given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "instanceId", instanceId, "displayName", "docker-golden"))
+            .when().post("/20160918/images")
+            .then().statusCode(200).body("lifecycleState", equalTo("PROVISIONING")).extract().response();
+        String imageId = created.path("id");
+        String imageState = "";
+        for (int i = 0; i < 300 && !"AVAILABLE".equals(imageState); i++) {
+            imageState = given().when().get("/20160918/images/" + imageId).then().statusCode(200)
+                    .extract().path("lifecycleState");
+            Thread.sleep(1000);
+        }
+        assertEquals("AVAILABLE", imageState);
+        assertFalse(container().isBlank(), "the source instance keeps running");
+
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker-from-image");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        String copy = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        String state = "";
+        for (int i = 0; i < 600 && !"RUNNING".equals(state); i++) {
+            state = given().when().get("/20160918/instances/" + copy).then().statusCode(200)
+                    .extract().path("lifecycleState");
+            Thread.sleep(1000);
+        }
+        assertEquals("RUNNING", state);
+        String copyContainer = docker("ps", "-q", "--filter", "label=" + LABEL + "=" + copy).trim();
+        assertTrue(docker("exec", copyContainer, "cat", "/etc/floci-golden").contains("golden"),
+                "an instance launched from the image has the file");
+
+        given().when().delete("/20160918/images/" + imageId).then().statusCode(204);
+        given().when().post("/20160918/instances/" + copy + "?action=STOP").then().statusCode(200);
+        for (int i = 0; i < 120 && !"STOPPED".equals(state = given().when().get("/20160918/instances/" + copy)
+                .then().extract().path("lifecycleState")); i++) {
+            Thread.sleep(1000);
+        }
+        // With its container gone, START creates it again from the boot volume's own copy of the image.
+        docker("rm", "-f", copyContainer);
+        given().when().post("/20160918/instances/" + copy + "?action=START").then().statusCode(200);
+        for (int i = 0; i < 300 && !"RUNNING".equals(state = given().when().get("/20160918/instances/" + copy)
+                .then().extract().path("lifecycleState")); i++) {
+            Thread.sleep(1000);
+        }
+        assertEquals("RUNNING", state);
+        String recreated = docker("ps", "-q", "--filter", "label=" + LABEL + "=" + copy).trim();
+        assertTrue(docker("exec", recreated, "cat", "/etc/floci-golden").contains("golden"),
+                "the instance keeps its files once the image is deleted");
+        given().when().delete("/20160918/instances/" + copy).then().statusCode(204);
+    }
+
+    @Test
     @Order(10)
     void anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount() throws Exception {
         volumeId = given().contentType("application/json")
@@ -350,7 +409,7 @@ class ComputeDockerTest {
             docker("volume", "rm", "-f", volume);
         }
         for (String image : docker("images", "--format", "{{.Repository}}:{{.Tag}}").lines()
-                .filter(i -> i.contains("compute-boot-")).toList()) {
+                .filter(i -> i.contains("compute-boot-") || i.contains("compute-image-")).toList()) {
             docker("rmi", "-f", image);
         }
     }

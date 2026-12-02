@@ -810,6 +810,12 @@ public class ContainerLifecycleManager {
         return imageId;
     }
 
+    /** Tags the local image {@code image} as {@code repository:tag}, moving that tag if it exists. */
+    public void tag(String image, String repository, String tag) {
+        dockerClient.tagImageCmd(image, repository, tag).withForce().exec();
+        LOG.debugv("Tagged {0} as {1}:{2}", image, repository, tag);
+    }
+
     /**
      * Whether the daemon has the image {@code image} locally. Only a definite not-found is absent: any
      * other inspection failure propagates, so a caller choosing between a committed image and a clean

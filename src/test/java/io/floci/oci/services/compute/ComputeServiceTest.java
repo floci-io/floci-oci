@@ -9,6 +9,7 @@ import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
+import io.floci.oci.services.compute.model.StoredImage;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
 import io.floci.oci.services.compute.model.StoredVolume;
@@ -60,6 +61,7 @@ class ComputeServiceTest {
     private InMemoryStorage<String, StoredBootVolumeAttachment> bootAttachments;
     private InMemoryStorage<String, StoredVolume> volumes;
     private InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments;
+    private InMemoryStorage<String, StoredImage> images;
     private ComputeService mock;
     private ComputeService real;
 
@@ -86,12 +88,14 @@ class ComputeServiceTest {
         bootAttachments = new InMemoryStorage<>();
         volumes = new InMemoryStorage<>();
         volumeAttachments = new InMemoryStorage<>();
+        images = new InMemoryStorage<>();
         mock = service(null);
         real = service(manager);
     }
 
     private ComputeService service(ComputeInstanceManager withManager) {
-        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments, config, null,
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments, images,
+                config, null,
                 workRequests, withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, Runnable::run);
     }
@@ -503,7 +507,7 @@ class ComputeServiceTest {
         ExecutorService pool = Executors.newCachedThreadPool();
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
-                    volumeAttachments, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                    volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptInterrupted = new CountDownLatch(1);
@@ -546,7 +550,7 @@ class ComputeServiceTest {
         ExecutorService pool = Executors.newCachedThreadPool();
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
-                    volumeAttachments, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                    volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptEnded = new CountDownLatch(1);
@@ -742,6 +746,163 @@ class ComputeServiceTest {
 
         real.update(instance.getId(), Map.of("displayName", "renamed"), null);
         verify(manager, times(1)).resize(any(), anyMap());
+    }
+
+    // ── Custom images ──────────────────────────────────────────────────────────
+
+    private static Map<String, Object> imageDetails(String instanceId) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", COMPARTMENT);
+        details.put("instanceId", instanceId);
+        details.put("displayName", "golden");
+        details.put("freeformTags", Map.of("team", "web"));
+        return details;
+    }
+
+    private Map<String, Object> launchFrom(String imageId) {
+        Map<String, Object> details = details();
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        return details;
+    }
+
+    @Test
+    void mockModeCreatesAnAvailableImageThatLaunches() {
+        StoredInstance source = mock.launch(details()).instance();
+
+        ComputeService.ImageChange created = mock.createImage(imageDetails(source.getId()));
+
+        StoredImage image = created.image();
+        assertTrue(image.getId().startsWith("ocid1.image.oc1.iad."));
+        assertEquals("AVAILABLE", image.getLifecycleState());
+        assertEquals(COMPARTMENT, image.getCompartmentId());
+        assertEquals("golden", image.getDisplayName());
+        assertEquals(IMAGE, image.getBaseImageId());
+        assertEquals("Oracle Linux", image.getOperatingSystem());
+        assertEquals("9", image.getOperatingSystemVersion());
+        assertEquals("PARAVIRTUALIZED", image.getLaunchMode());
+        assertEquals(Map.of("team", "web"), image.getFreeformTags());
+        StoredWorkRequest wr = workRequest(created.workRequestId());
+        assertEquals("SUCCEEDED", wr.getStatus());
+        assertEquals("image", wr.getResources().get(0).getEntityType());
+        assertEquals("CREATED", wr.getResources().get(0).getActionType());
+        assertEquals(image, mock.getImage(image.getId()).custom());
+        assertNull(mock.getImage(IMAGE).custom());
+        // The newest image comes first, as ListImages sorts TIMECREATED descending by default.
+        assertEquals(image.getId(), mock.listImages(COMPARTMENT, null, "Oracle Linux", "9", null, null, null, null)
+                .get(0).custom().getId());
+        assertEquals(List.of(), mock.listImages("ocid1.compartment.oc1..other", "golden", null, null, null, null, null,
+                null));
+        assertFalse(mock.listShapes(COMPARTMENT, image.getId(), null).isEmpty());
+
+        StoredInstance launched = mock.launch(launchFrom(image.getId())).instance();
+        assertEquals(image.getId(), launched.getImageId());
+        assertEquals(image.getId(), mock.getBootVolume(launched.getBootVolumeId()).imageId());
+        StoredImage again = mock.createImage(imageDetails(launched.getId())).image();
+        assertEquals(image.getId(), again.getBaseImageId());
+        assertEquals("Oracle Linux", again.getOperatingSystem());
+    }
+
+    @Test
+    void realModeCommitsTheInstanceAndSeedsTheBootVolumeOfEachLaunch() {
+        StoredInstance source = real.launch(details()).instance();
+
+        StoredImage image = real.createImage(imageDetails(source.getId())).image();
+
+        assertEquals("AVAILABLE", real.getImage(image.getId()).custom().getLifecycleState());
+        verify(manager).commitImage(argThat(i -> source.getId().equals(i.getId())), eq(image.getId()));
+        StoredInstance launched = real.launch(launchFrom(image.getId())).instance();
+        InOrder order = inOrder(manager);
+        order.verify(manager).seedBootVolume(launched.getBootVolumeId(), image.getId());
+        order.verify(manager).start(argThat(i -> launched.getId().equals(i.getId())), any(), anyMap(), anyList());
+        assertEquals("RUNNING", real.get(launched.getId()).getLifecycleState());
+
+        real.deleteImage(image.getId(), null);
+        verify(manager).removeCustomImage(image.getId());
+    }
+
+    @Test
+    void anImageTheCommitFailsForIsDeletedWithAFailedWorkRequest() {
+        StoredInstance source = real.launch(details()).instance();
+        doThrow(new IllegalStateException("commit refused")).when(manager).commitImage(any(), anyString());
+
+        ComputeService.ImageChange created = real.createImage(imageDetails(source.getId()));
+
+        assertEquals("DELETED", real.getImage(created.image().getId()).custom().getLifecycleState());
+        StoredWorkRequest wr = workRequest(created.workRequestId());
+        assertEquals("FAILED", wr.getStatus());
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> real.launch(launchFrom(created.image().getId()))).getCode());
+    }
+
+    @Test
+    void createImageRefusesWhatItCannotTake() {
+        StoredInstance source = mock.launch(details()).instance();
+
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> mock.createImage(imageDetails("ocid1.instance.oc1.iad.nope"))).getCode());
+        Map<String, Object> imported = imageDetails(source.getId());
+        imported.put("imageSourceDetails", Map.of("sourceType", "objectStorageUri", "sourceUri", "https://x"));
+        assertEquals("MethodNotImplemented", assertThrows(OciException.class, () -> mock.createImage(imported)).getCode());
+        Map<String, Object> badMode = imageDetails(source.getId());
+        badMode.put("launchMode", "WARP");
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.createImage(badMode)).getCode());
+        Map<String, Object> noCompartment = imageDetails(source.getId());
+        noCompartment.remove("compartmentId");
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> mock.createImage(noCompartment)).getCode());
+        mock.terminate(source.getId(), null, false);
+        assertEquals("IncorrectState", assertThrows(OciException.class,
+                () -> mock.createImage(imageDetails(source.getId()))).getCode());
+    }
+
+    @Test
+    void updateDeleteAndMoveACustomImageButNeverAPlatformOne() {
+        StoredInstance source = mock.launch(details()).instance();
+        StoredImage image = mock.createImage(imageDetails(source.getId())).image();
+        String etag = image.getEtag();
+
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> mock.updateImage(image.getId(), Map.of("displayName", "x"), "stale")).getCode());
+        StoredImage updated = mock.updateImage(image.getId(), Map.of("displayName", "silver",
+                "operatingSystem", "Custom Linux", "operatingSystemVersion", "1"), etag);
+        assertEquals("silver", updated.getDisplayName());
+        assertEquals("Custom Linux", updated.getOperatingSystem());
+        assertEquals("1", updated.getOperatingSystemVersion());
+        assertNotEquals(etag, updated.getEtag());
+
+        String target = "ocid1.compartment.oc1..unittesttarget";
+        mock.changeImageCompartment(image.getId(), target, null);
+        assertEquals(target, mock.getImage(image.getId()).custom().getCompartmentId());
+        assertEquals(1, mock.listImages(target, "silver", null, null, null, null, null, null).size());
+
+        mock.deleteImage(image.getId(), null);
+        assertEquals("DELETED", mock.getImage(image.getId()).custom().getLifecycleState());
+        assertEquals(List.of(), mock.listImages(target, "silver", null, null, null, null, null, null));
+        assertEquals(1, mock.listImages(target, "silver", null, null, null, "DELETED", null, null).size());
+        mock.deleteImage(image.getId(), null);
+        assertEquals("IncorrectState", assertThrows(OciException.class,
+                () -> mock.updateImage(image.getId(), Map.of("displayName", "x"), null)).getCode());
+
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> mock.deleteImage(IMAGE, null)).getCode());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> mock.updateImage(IMAGE, Map.of("displayName", "x"), null)).getCode());
+    }
+
+    @Test
+    void aRestartAbandonsAnImageStillBeingTaken() {
+        StoredInstance source = real.launch(details()).instance();
+        ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
+                volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                task -> { });
+        ComputeService.ImageChange created = stalled.createImage(imageDetails(source.getId()));
+        assertEquals("PROVISIONING", created.image().getLifecycleState());
+
+        real.restartPersisted();
+
+        assertEquals("DELETED", real.getImage(created.image().getId()).custom().getLifecycleState());
+        assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
     }
 
     private StoredInstance stored(String id, String state, int sshHostPort) {

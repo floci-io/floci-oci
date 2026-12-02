@@ -75,7 +75,7 @@ class ComputeVolumeServiceTest {
 
     private ComputeService service(ComputeInstanceManager withManager, NetworkReferences network) {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootVolumeAttachments, volumes,
-                volumeAttachments, config, null, workRequests,
+                volumeAttachments, new InMemoryStorage<>(), config, null, workRequests,
                 withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> ad.equalsIgnoreCase(AD) || ad.equalsIgnoreCase(AD2), (tenancy, region, task) -> task.run(),
                 new MutableClock(), Runnable::run);
