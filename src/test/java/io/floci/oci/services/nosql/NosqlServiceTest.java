@@ -13,12 +13,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.lenient;
@@ -576,5 +583,77 @@ class NosqlServiceTest {
         assertEquals(new NosqlService.MultiDeleteOutcome(1, false),
                 service.multiDelete(table, null, Map.of("device", "d1"), null, 3));
         assertTrue(event(table, "d2", 1).isPresent());
+    }
+
+    @Test
+    void readersWaitForAWriteMultipleAndNeverSeeItsRolledBackRows() throws Exception {
+        CountDownLatch paused = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        InMemoryStorage<String, StoredNosqlRow> pausingRows = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, StoredNosqlRow value) {
+                super.put(key, value);
+                if ("doomed".equals(value.getValue().get("kind"))) {
+                    paused.countDown();
+                    try {
+                        resume.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }
+        };
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        lenient().when(config.defaultRealm()).thenReturn("oc1");
+        lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
+        lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
+        NosqlService locked = new NosqlService(new InMemoryStorage<>(), pausingRows, config,
+                new WorkRequestService(new InMemoryStorage<>(), config), clock);
+        String table = locked.createTable("events", COMPARTMENT, EVENTS_DDL, null, null, null, null).tableId();
+        locked.putRow(table, null, event("d1", 2, "existing"), null, false, null, null, null, null);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NosqlService.WriteMultipleOutcome> batch = pool.submit(() -> locked.writeMultiple(table, null,
+                    List.of(putOp(event("d1", 1, "doomed"), null, true),
+                            putOp(event("d1", 2, "dup"), "IF_ABSENT", true))));
+            assertTrue(paused.await(5, TimeUnit.SECONDS));
+
+            Future<Optional<NosqlService.RowRead>> read = pool.submit(
+                    () -> locked.getRowByKey(table, null, Map.of("device", "d1", "seq", 1)));
+            Future<NosqlService.QueryOutcome> query = pool.submit(
+                    () -> locked.query(COMPARTMENT, "SELECT * FROM events", false, null));
+            assertThrows(TimeoutException.class, () -> read.get(300, TimeUnit.MILLISECONDS));
+            resume.countDown();
+
+            assertFalse(batch.get(5, TimeUnit.SECONDS).success());
+            assertTrue(read.get(5, TimeUnit.SECONDS).isEmpty());
+            assertEquals(List.of("existing"),
+                    query.get(5, TimeUnit.SECONDS).items().stream().map(r -> r.get("kind")).toList());
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void multiDeleteComparesTimestampKeysByInstant() {
+        String table = service.createTable("readings", COMPARTMENT, "CREATE TABLE readings (device STRING,"
+                + " at TIMESTAMP(3), PRIMARY KEY (SHARD(device), at))", null, null, null, null).tableId();
+        for (String at : List.of("2026-01-01T00:00:00Z", "2026-01-01T00:00:00.500Z", "2026-01-01T00:00:01Z")) {
+            service.putRow(table, null, Map.of("device", "d1", "at", at), null, false, null, null, null, null);
+        }
+
+        NosqlService.MultiDeleteOutcome outcome = service.multiDelete(table, null, Map.of("device", "d1"),
+                new NosqlService.KeyRange("at", "2025-12-31T23:59:59.999Z", false, "2026-01-01T00:00:00.700",
+                        true), 0);
+
+        assertEquals(new NosqlService.MultiDeleteOutcome(2, false), outcome);
+        List<Object> left = service.query(COMPARTMENT, "SELECT * FROM readings", false, null).items().stream()
+                .map(r -> r.get("at")).toList();
+        assertEquals(List.of("2026-01-01T00:00:01Z"), left);
+        assertEquals(Instant.parse("2026-01-01T00:00:00Z"), NosqlService.timestampInstant("2026-01-01"));
+        assertEquals(Instant.parse("2025-12-31T22:00:00Z"),
+                NosqlService.timestampInstant("2026-01-01T00:00:00+02:00"));
     }
 }

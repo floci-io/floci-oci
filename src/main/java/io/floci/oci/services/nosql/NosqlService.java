@@ -55,7 +55,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -86,6 +89,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     private static final int ON_DEMAND_STORAGE_GB = 25;
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,255}");
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int ISO_DATE_LENGTH = "uuuu-MM-dd".length();
 
     private final StorageBackend<String, StoredNosqlTable> tables;
     private final StorageBackend<String, StoredNosqlRow> rows;
@@ -645,13 +649,13 @@ public class NosqlService implements CompartmentUsage, Resettable {
     }
 
     /** The row with {@code key}, or empty when there is none (or it has expired). */
-    public Optional<RowRead> getRow(String tableNameOrId, String compartmentId, List<String> key) {
+    public synchronized Optional<RowRead> getRow(String tableNameOrId, String compartmentId, List<String> key) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
         return readRow(table, canonicalKey(table, parseKey(table, key)));
     }
 
     /** GetRow with the key as typed column values, as the driver protocol sends it. */
-    public Optional<RowRead> getRowByKey(String tableNameOrId, String compartmentId, Map<String, Object> key) {
+    public synchronized Optional<RowRead> getRowByKey(String tableNameOrId, String compartmentId, Map<String, Object> key) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
         return readRow(table, canonicalKey(table, typedKey(table, key)));
     }
@@ -771,7 +775,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
             List<Object> opShardKey = shardKeyOf(table, keyValues);
             if (shardKey == null) {
                 shardKey = opShardKey;
-            } else if (!sameShardKey(shardKey, opShardKey)) {
+            } else if (!sameShardKey(table, shardKey, opShardKey)) {
                 throw OciException.invalidParameter("All operations of a WriteMultiple request must share the"
                         + " same shard key " + shardKeyColumns(table) + " of table " + table.getName()
                         + ": operation " + i + " has " + opShardKey + ", operation 0 has " + shardKey);
@@ -840,9 +844,10 @@ public class NosqlService implements CompartmentUsage, Resettable {
         return key;
     }
 
-    private static boolean sameShardKey(List<Object> a, List<Object> b) {
+    private static boolean sameShardKey(StoredNosqlTable table, List<Object> a, List<Object> b) {
+        List<String> columns = shardKeyColumns(table);
         for (int i = 0; i < a.size(); i++) {
-            if (NosqlQueryEvaluator.compareValues(a.get(i), b.get(i)) != 0) {
+            if (compareKeyValues(table.column(columns.get(i)), a.get(i), b.get(i)) != 0) {
                 return false;
             }
         }
@@ -871,8 +876,9 @@ public class NosqlService implements CompartmentUsage, Resettable {
         Map<String, Object> key = checkPartialKey(table, partialKey);
         KeyRange typedRange = checkRange(table, key.size(), range);
         List<Map<String, Object>> matching = liveRows(table).stream()
-                .filter(row -> matchesPartialKey(row, key))
-                .filter(row -> typedRange == null || inRange(row.get(typedRange.column()), typedRange))
+                .filter(row -> matchesPartialKey(table, row, key))
+                .filter(row -> typedRange == null
+                        || inRange(table.column(typedRange.column()), row.get(typedRange.column()), typedRange))
                 .toList();
         int count = maxRows > 0 ? Math.min(maxRows, matching.size()) : matching.size();
         for (Map<String, Object> row : matching.subList(0, count)) {
@@ -926,27 +932,51 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 range.endInclusive());
     }
 
-    private static boolean matchesPartialKey(Map<String, Object> row, Map<String, Object> key) {
+    private static boolean matchesPartialKey(StoredNosqlTable table, Map<String, Object> row,
+                                             Map<String, Object> key) {
         for (Map.Entry<String, Object> entry : key.entrySet()) {
-            if (NosqlQueryEvaluator.compareValues(row.get(entry.getKey()), entry.getValue()) != 0) {
+            if (compareKeyValues(table.column(entry.getKey()), row.get(entry.getKey()), entry.getValue()) != 0) {
                 return false;
             }
         }
         return true;
     }
 
-    private static boolean inRange(Object value, KeyRange range) {
+    private static boolean inRange(Column column, Object value, KeyRange range) {
         if (range.start() != null) {
-            int cmp = NosqlQueryEvaluator.compareValues(value, range.start());
+            int cmp = compareKeyValues(column, value, range.start());
             if (cmp < 0 || (cmp == 0 && !range.startInclusive())) {
                 return false;
             }
         }
         if (range.end() != null) {
-            int cmp = NosqlQueryEvaluator.compareValues(value, range.end());
+            int cmp = compareKeyValues(column, value, range.end());
             return cmp < 0 || (cmp == 0 && range.endInclusive());
         }
         return true;
+    }
+
+    /**
+     * Compares two values of a key column. TIMESTAMP values are stored as the text they were
+     * written with, whose fraction digits vary, so they compare by the instant they name.
+     */
+    static int compareKeyValues(Column column, Object a, Object b) {
+        if (column != null && "TIMESTAMP".equals(column.getBaseType())
+                && a instanceof String left && b instanceof String right) {
+            return timestampInstant(left).compareTo(timestampInstant(right));
+        }
+        return NosqlQueryEvaluator.compareValues(a, b);
+    }
+
+    /** The instant of a stored TIMESTAMP: with an offset as given, otherwise in UTC. */
+    static Instant timestampInstant(String text) {
+        if (text.length() == ISO_DATE_LENGTH) {
+            return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
+        }
+        TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(text, OffsetDateTime::from,
+                LocalDateTime::from);
+        return parsed instanceof OffsetDateTime offset ? offset.toInstant()
+                : ((LocalDateTime) parsed).toInstant(ZoneOffset.UTC);
     }
 
     /** Deletes every row whose time to live has passed; the TTL sweeper calls it per partition. */
@@ -966,8 +996,8 @@ public class NosqlService implements CompartmentUsage, Resettable {
     public record QueryOutcome(List<Map<String, Object>> items, int rowsRead) {
     }
 
-    public QueryOutcome query(String compartmentId, String statement, Boolean isPrepared,
-                              Map<String, Object> variables) {
+    public synchronized QueryOutcome query(String compartmentId, String statement, Boolean isPrepared,
+                                           Map<String, Object> variables) {
         require(compartmentId, "compartmentId");
         require(statement, "statement");
         String text = Boolean.TRUE.equals(isPrepared) ? decodePrepared(statement) : statement;
@@ -1095,8 +1125,9 @@ public class NosqlService implements CompartmentUsage, Resettable {
     /**
      * A deep copy of a stored table. Every schema, index, limit, tag or state change works on a
      * copy and stores it only once every check has passed, so a rejected request leaves the
-     * stored table as it was, and a reader outside the lock (GetTable and its wire mapping,
-     * GetRow, Query) keeps a table object that no writer changes under it. PutRow advances the
+     * stored table as it was, and a reader outside the lock (GetTable and its wire mapping) keeps a
+     * table object that no writer changes under it. GetRow and Query read rows under the lock, so
+     * they never see part of a WriteMultiple or a row it rolls back. PutRow advances the
      * {@code identityNext} and {@code versionSequence} counters in place, under the lock: they
      * are scalars that no reader maps to the wire.
      */
