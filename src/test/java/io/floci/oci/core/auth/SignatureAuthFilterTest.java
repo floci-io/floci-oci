@@ -16,6 +16,7 @@ class SignatureAuthFilterTest {
         assertTrue(SignatureAuthFilter.isExempt("/_floci-oci/health"));
         assertTrue(SignatureAuthFilter.isExempt("/_floci-oci/state/reset"));
         assertTrue(SignatureAuthFilter.isExempt("/_floci-oci/oke/token-webhook/tenancy/cluster"));
+        assertTrue(SignatureAuthFilter.isExempt("/_floci/oke/token-webhook/tenancy/cluster"));
         assertTrue(SignatureAuthFilter.isExempt("/p/token/n/ns/b/bucket/o/object"));
     }
 

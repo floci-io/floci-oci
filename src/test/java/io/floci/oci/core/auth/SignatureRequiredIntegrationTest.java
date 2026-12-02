@@ -14,7 +14,8 @@ import static org.hamcrest.Matchers.notNullValue;
 
 /**
  * {@code require-signature=true}: service APIs refuse unsigned requests, while the health probe,
- * the {@code /_floci-oci} control plane and pre-authenticated requests still answer without one.
+ * the {@code /_floci} and {@code /_floci-oci} control plane, the OKE token webhook and pre-authenticated
+ * requests still answer without one.
  */
 @QuarkusTest
 @TestProfile(SignatureRequiredIntegrationTest.RequireSignatureProfile.class)
@@ -100,6 +101,22 @@ class SignatureRequiredIntegrationTest {
             .then()
                 .statusCode(404)
                 .body("error", equalTo("NotFound"));
+    }
+
+    @Test
+    void theOkeTokenWebhookAnswersUnsignedOnBothPaths() {
+        // k3s never signs its TokenReview: an unknown cluster is the webhook's own authenticated=false.
+        for (String prefix : new String[] {"/_floci", "/_floci-oci"}) {
+            given()
+                .contentType("application/json")
+                .body(Map.of("apiVersion", "authentication.k8s.io/v1", "kind", "TokenReview",
+                        "spec", Map.of("token", "unknown")))
+                .when().post(prefix + "/oke/token-webhook/{tenancy}/{cluster}", TENANCY, "ocid1.cluster.oc1.iad.unknown")
+                .then()
+                    .statusCode(200)
+                    .body("kind", equalTo("TokenReview"))
+                    .body("status.authenticated", equalTo(false));
+        }
     }
 
     @Test

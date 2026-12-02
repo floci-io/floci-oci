@@ -11,6 +11,8 @@ import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -213,8 +215,10 @@ class OkeRestIntegrationTest {
                 .body("code", equalTo("InvalidParameter"));
     }
 
-    @Test
-    void tokenWebhookAuthenticatesAGenerateTokenTokenForTheCluster() {
+    /** {@code /_floci} is where new clusters send TokenReviews; {@code /_floci-oci} is where older clusters still do. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci", "/_floci-oci"})
+    void tokenWebhookAuthenticatesAGenerateTokenTokenForTheCluster(String prefix) {
         String clusterId = createCluster("webhook-cluster");
         String tenancy = config.defaultTenancyId();
         String token = ClusterTokenMinter.mint(config.defaultRegion(), clusterId, tenancy, USER, Instant.now());
@@ -222,7 +226,7 @@ class OkeRestIntegrationTest {
         given()
             .contentType(ContentType.JSON)
             .body(tokenReview("authentication.k8s.io/v1", token))
-            .when().post("/_floci-oci/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
+            .when().post(prefix + "/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
             .then()
                 .statusCode(200)
                 .body("apiVersion", equalTo("authentication.k8s.io/v1"))
@@ -242,7 +246,7 @@ class OkeRestIntegrationTest {
         given()
             .contentType(ContentType.JSON)
             .body(tokenReview("authentication.k8s.io/v1beta1", otherCluster))
-            .when().post("/_floci-oci/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
+            .when().post("/_floci/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
             .then()
                 .statusCode(200)
                 .body("apiVersion", equalTo("authentication.k8s.io/v1beta1"))
@@ -252,7 +256,7 @@ class OkeRestIntegrationTest {
             .contentType(ContentType.JSON)
             .body(tokenReview("authentication.k8s.io/v1",
                     ClusterTokenMinter.mint(config.defaultRegion(), clusterId, tenancy, USER, Instant.now())))
-            .when().post("/_floci-oci/oke/token-webhook/{tenancy}/{cluster}", "ocid1.tenancy.oc1..wrongscope", clusterId)
+            .when().post("/_floci/oke/token-webhook/{tenancy}/{cluster}", "ocid1.tenancy.oc1..wrongscope", clusterId)
             .then()
                 .statusCode(200)
                 .body("status.authenticated", equalTo(false));
@@ -278,7 +282,7 @@ class OkeRestIntegrationTest {
         given()
             .contentType(ContentType.JSON)
             .body(tokenReview("authentication.k8s.io/v1", token))
-            .when().post("/_floci-oci/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
+            .when().post("/_floci/oke/token-webhook/{tenancy}/{cluster}", tenancy, clusterId)
             .then()
                 .statusCode(200)
                 .body("status.authenticated", equalTo(true))

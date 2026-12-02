@@ -432,7 +432,7 @@ class OkeClusterManagerTest {
         String kubeconfig = manager.webhookKubeconfig(cluster);
 
         assertTrue(kubeconfig.contains("server: http://host.docker.internal:4599"
-                + "/_floci-oci/oke/token-webhook/ocid1.tenancy.oc1..webhooktenancy/ocid1.cluster.oc1.iad.webhook001\n"),
+                + "/_floci/oke/token-webhook/ocid1.tenancy.oc1..webhooktenancy/ocid1.cluster.oc1.iad.webhook001\n"),
                 kubeconfig);
         assertFalse(kubeconfig.contains("?"), "client-go drops the query, so the scope must be in the path");
         assertFalse(kubeconfig.contains("insecure-skip-tls-verify"));
@@ -506,6 +506,26 @@ class OkeClusterManagerTest {
         when(lifecycleManager.containerEnv(anyString())).thenReturn(List.of(
                 OkeClusterManager.API_TOKEN_ENV + "=" + cluster.getApiToken(),
                 OkeClusterManager.WEBHOOK_KUBECONFIG_ENV + "=" + webhookKubeconfig,
+                OkeClusterManager.TLS_SAN_ENV + "=" + tlsSan));
+        when(lifecycleManager.containerLabels(anyString())).thenReturn(
+                Map.of(ContainerStorageHelper.REGION_LABEL, "us-ashburn-1"));
+
+        manager.startCluster(cluster);
+
+        verify(lifecycleManager, never()).createAndStart(any());
+    }
+
+    @Test
+    void startClusterAdoptsARunningSidecarCreatedWithTheLegacyWebhookPath() {
+        // Created by floci-oci 0.8 or earlier: /_floci-oci/oke/token-webhook still answers, so it is kept as it is.
+        StoredOkeCluster cluster = adoptableCluster("ocid1.cluster.oc1.iad.adopt005");
+        String legacyKubeconfig = manager.webhookKubeconfig(cluster, OkeClusterManager.LEGACY_WEBHOOK_PATH_PREFIX);
+        assertTrue(legacyKubeconfig.contains("/_floci-oci/oke/token-webhook/"), legacyKubeconfig);
+        String tlsSan = containerName(cluster);
+        when(lifecycleManager.isContainerRunning(anyString())).thenReturn(true);
+        when(lifecycleManager.containerEnv(anyString())).thenReturn(List.of(
+                OkeClusterManager.API_TOKEN_ENV + "=" + cluster.getApiToken(),
+                OkeClusterManager.WEBHOOK_KUBECONFIG_ENV + "=" + legacyKubeconfig,
                 OkeClusterManager.TLS_SAN_ENV + "=" + tlsSan));
         when(lifecycleManager.containerLabels(anyString())).thenReturn(
                 Map.of(ContainerStorageHelper.REGION_LABEL, "us-ashburn-1"));

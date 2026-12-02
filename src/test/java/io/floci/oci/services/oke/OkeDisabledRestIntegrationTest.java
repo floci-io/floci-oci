@@ -4,6 +4,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 
@@ -36,13 +38,14 @@ class OkeDisabledRestIntegrationTest {
                 .body("message", equalTo("Service oke is not enabled."));
     }
 
-    @Test
-    void disabledOkeAlsoClosesTheTokenWebhook() {
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci", "/_floci-oci"})
+    void disabledOkeAlsoClosesTheTokenWebhook(String prefix) {
         given()
             .contentType("application/json")
             .body(Map.of("apiVersion", "authentication.k8s.io/v1", "kind", "TokenReview",
                     "spec", Map.of("token", "x")))
-            .when().post("/_floci-oci/oke/token-webhook/{tenancy}/{cluster}",
+            .when().post(prefix + "/oke/token-webhook/{tenancy}/{cluster}",
                     "ocid1.tenancy.oc1..x", "ocid1.cluster.oc1.iad.x")
             .then()
                 .statusCode(503)

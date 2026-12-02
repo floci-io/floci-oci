@@ -78,7 +78,7 @@ subscription's `maxRetryDuration` runs out. The message is then discarded.
 
 ## Inspection endpoint
 
-`GET /_floci-oci/notifications/messages` (also under `/_floci`) lists every message sent to
+`GET /_floci/notifications/messages` (also under the deprecated `/_floci-oci`) lists every message sent to
 a subscription endpoint, oldest first, and keeps the last 1000. It filters on `topicId`,
 `subscriptionId` and `protocol`. `DELETE` clears the list. This is a floci-oci endpoint, not an
 OCI API.
@@ -118,7 +118,7 @@ TENANCY=ocid1.tenancy.oc1..flocilocaltenancy000000000000000000000000000000000000
 TOPIC=$(oci ons topic create $E --compartment-id "$TENANCY" --name alerts --query data.\"topic-id\" --raw-output)
 oci ons subscription create $E --compartment-id "$TENANCY" --topic-id "$TOPIC" \
   --protocol EMAIL --subscription-endpoint ops@example.com
-curl -s http://localhost:4599/_floci-oci/notifications/messages   # open the confirmationUrl
+curl -s http://localhost:4599/_floci/notifications/messages   # open the confirmationUrl
 oci ons message publish $E --topic-id "$TOPIC" --body "disk full" --title Alert
 ```
 

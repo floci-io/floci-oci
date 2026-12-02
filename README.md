@@ -95,6 +95,10 @@ Verify it is up:
 curl http://localhost:4599/_floci/health
 ```
 
+floci-oci's own endpoints (health, info, init hooks, state reset, TLS certificate) live under `/_floci`, the
+prefix every Floci emulator shares. The older `/_floci-oci` prefix still answers but is deprecated. See
+[Emulator Endpoints](https://floci.io/floci-oci/configuration/endpoints/).
+
 </details>
 
 <details>
@@ -229,7 +233,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | Logging | In-process | Log groups and logs (`/20200531`) driven by work requests, saved searches, PutLogs (`/20200831`) storing entries in Oracle's log format, SearchLogs (`/20190909`) with a subset of the Logging query language: scopes by compartment, log group and log, `where` with wildcards and functions, `sort`, `top`, `dedup`, `select`, `count` and `summarize` |
 | NoSQL Database | In-process | Tables (`/20190828`) created from CREATE TABLE DDL with shard keys, identity and UUID columns and a default TTL, altered with ALTER TABLE, read back with the DDL echoed verbatim; work requests with a `TABLE` resource that Terraform waits on; indexes on columns and JSON paths; UpdateRow with `IF_ABSENT`/`IF_PRESENT` and version conditions reported as results, GetRow and DeleteRow by `column:value` keys, row TTL; Query with a SELECT subset (WHERE, ORDER BY, LIMIT/OFFSET, `$variables`, JSON paths, aggregates), PrepareStatement and SummarizeStatement; the native driver protocol (`/V2/nosql/data`, serial version 4) for the Oracle NoSQL drivers: table DDL, get/put/delete with conditions and TTL, prepared and paged queries, over the same tables |
 | Monitoring | In-process | Custom metrics (`/20180401`) with PostMetricData validation and an MQL subset (intervals, fuzzy dimension filters, groupBy/grouping, mean/sum/count/min/max/percentile/rate/absent, conditions, arithmetic, `&&`/`||`); alarms evaluated on a one-minute tick with pending duration, slack period, overrides and per-stream notifications, sending OK_TO_FIRING, FIRING_TO_OK and REPEAT messages to Notifications topics and streams; alarm status, history, dimension states and suppressions |
-| Notifications | In-process | Topics and subscriptions (`/20181201`) with confirmation and unsubscribe links; PublishMessage with `RAW_TEXT` and `JSON` messages; real POST to HTTPS endpoints with the `X-OCI-NS-*` headers and Oracle's retry schedule; function subscriptions invoked in-process; email, Slack, PagerDuty and SMS recorded at `/_floci-oci/notifications/messages` |
+| Notifications | In-process | Topics and subscriptions (`/20181201`) with confirmation and unsubscribe links; PublishMessage with `RAW_TEXT` and `JSON` messages; real POST to HTTPS endpoints with the `X-OCI-NS-*` headers and Oracle's retry schedule; function subscriptions invoked in-process; email, Slack, PagerDuty and SMS recorded at `/_floci/notifications/messages` |
 | OKE (Container Engine) | Real Docker (k3s) / In-process | Control plane CRUD (`/20180222`), options, kubeconfig YAML generator, work requests tracking; real-mode k3s sidecar driver (`rancher/k3s:v1.30.1-k3s1`) binding dynamic host ports (`6443..6543`) and persistent volumes (`/var/lib/rancher/k3s`). `mock: true` disables sidecar |
 | Container Registry (OCIR) | Real Docker (registry:2) / In-process | Container repositories and configuration (`/20160918/container`); `docker login`/`push`/`pull` at `<region-key>.ocir.localhost.floci.io:4599/<namespace>/<repo>` proxied to a shared `registry:2` sidecar; images listed live from the registry; create-on-first-push. `mock: true` disables the sidecar |
 | Compute | Real Docker / In-process | Instances (`/20160918/instances`) as one `oraclelinux` or `ubuntu` container each on the shared Docker network, `PROVISIONING` until it runs; sshd with the image's default user and `ssh_authorized_keys`, port 22 on a host port from `12200..12299` (logged at start); `#!` `user_data` run once as root; the metadata service (`/opc/v1`, `/opc/v2`) relayed from `169.254.169.254` inside each instance; STOP/START/RESET on the container; one VNIC per instance with the container's address. `mock: true` disables Docker |
@@ -536,7 +540,7 @@ All settings are overridable through environment variables with the `FLOCI_OCI_`
 | `FLOCI_OCI_HOSTNAME` | Unset | Hostname used in returned URLs when floci-oci runs inside Docker Compose |
 | `FLOCI_OCI_STORAGE_MODE` | `memory` | Storage mode: `memory`, `persistent`, `hybrid`, or `wal` |
 | `FLOCI_OCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory used for persisted state |
-| `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE` | `false` | Reject unsigned requests with 401 `NotAuthenticated`. `/health`, `/_floci/*`, `/_floci-oci/*` and pre-authenticated requests (`/p/*`) are always exempt |
+| `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE` | `false` | Reject unsigned requests with 401 `NotAuthenticated`. `/health`, `/_floci/*`, the deprecated `/_floci-oci/*` and pre-authenticated requests (`/p/*`) are always exempt |
 | `FLOCI_OCI_TLS_ENABLED` | `false` | Serve HTTPS + HTTP on the same port |
 
 Full reference: [configuration docs](https://floci.io/floci-oci/configuration/environment-variables/)

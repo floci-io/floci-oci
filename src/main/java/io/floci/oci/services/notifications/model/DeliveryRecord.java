@@ -4,7 +4,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * One message Notifications sent, or would have sent, to one subscription endpoint. Served by
- * {@code GET /_floci-oci/notifications/messages} so tests can read what EMAIL, SLACK, PAGERDUTY and
+ * {@code GET /_floci/notifications/messages} so tests can read what EMAIL, SLACK, PAGERDUTY and
  * SMS subscriptions received without anything leaving the emulator, and see the outcome of HTTPS and
  * function deliveries.
  */

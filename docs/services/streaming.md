@@ -142,7 +142,7 @@ With `mock: false` (the default) every stream pool, the `DefaultPool` included, 
   committed offsets in floci-oci.
 - The data stays on a named volume per pool. A restart of floci-oci starts the brokers again
   (their pools are `UPDATING` until they answer); a deleted pool's volume is removed in memory
-  storage mode or with `prune-volumes-on-delete`, and `POST /_floci-oci/state/reset` removes
+  storage mode or with `prune-volumes-on-delete`, and `POST /_floci/state/reset` removes
   every broker and volume.
 
 ```bash

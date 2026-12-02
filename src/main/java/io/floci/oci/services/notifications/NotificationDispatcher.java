@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * with the fixed 5 second connect and read timeouts of create-subscription-https.htm.
  * ORACLE_FUNCTIONS subscriptions invoke the function in-process. EMAIL, SLACK, PAGERDUTY and SMS
  * are never sent anywhere: the message is only recorded. Every delivery is recorded, so
- * {@code GET /_floci-oci/notifications/messages} shows what each endpoint received.
+ * {@code GET /_floci/notifications/messages} shows what each endpoint received.
  *
  * <p>A failed delivery follows the documented retry schedule: one immediate retry, then
  * exponential backoff of 1, 2, 4, 8, 16 and 32 minutes, until the subscription's

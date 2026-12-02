@@ -34,7 +34,7 @@ public enum InitializationHook {
         return name;
     }
 
-    /** Key used in the {@code /_floci-oci/init} response body. */
+    /** Key used in the {@code /_floci/init} response body. */
     public String getResponseKey() {
         return responseKey;
     }

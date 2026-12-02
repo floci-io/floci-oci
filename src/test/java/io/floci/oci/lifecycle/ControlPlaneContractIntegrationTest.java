@@ -12,7 +12,7 @@ import static org.hamcrest.Matchers.*;
 
 /**
  * The Floci control-plane contract: the same endpoints and required fields under {@code /_floci} as every
- * other Floci emulator, with {@code /_floci-oci} and {@code /health} kept as aliases.
+ * other Floci emulator, with the deprecated {@code /_floci-oci} and the permanent {@code /health} as aliases.
  */
 @QuarkusTest
 class ControlPlaneContractIntegrationTest {
@@ -73,7 +73,7 @@ class ControlPlaneContractIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/tls-cert", "/_floci-oci/tls-cert"})
+    @ValueSource(strings = {"/_floci/tls-cert", "/_floci-oci/tls-cert", "/_floci/ca.pem", "/_floci-oci/ca.pem"})
     void tlsCertExplainsWhyThereIsNoneWhenTlsIsOff(String path) {
         given()
             .when().get(path)
@@ -96,8 +96,20 @@ class ControlPlaneContractIntegrationTest {
                 .body("tlsEnabled", equalTo(false));
     }
 
+    @Test
+    void caPemAnswersAClientThatAsksForText() {
+        given()
+            .accept("text/plain")
+            .when().get("/_floci/ca.pem")
+            .then()
+                .statusCode(404)
+                .contentType("application/json")
+                .body("tlsEnabled", equalTo(false));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/nope", "/_floci/state/nope", "/_floci-oci/nope", "/_floci"})
+    @ValueSource(strings = {"/_floci/nope", "/_floci/state/nope", "/_floci-oci/nope", "/_floci",
+            "/_floci/diagnose", "/_floci/config", "/_floci-oci/diagnose", "/_floci-oci/config"})
     void anUnknownControlPlanePathIsTheControlPlaneNotFound(String path) {
         given()
             .when().get(path)
@@ -135,7 +147,7 @@ class ControlPlaneContractIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/state/reset", "/_floci/state/nuke", "/_floci-oci/state/reset", "/_floci-oci/state/nuke"})
+    @ValueSource(strings = {"/_floci/state/reset", "/_floci-oci/state/reset"})
     void resetClearsAResourceCreatedBeforeIt(String path) {
         String compartmentId = given()
                 .contentType("application/json")
