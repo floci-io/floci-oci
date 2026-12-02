@@ -17,7 +17,7 @@ import static org.mockito.Mockito.*;
 
 class ImageCacheServiceTest {
 
-    private static final String IMAGE = "container-registry.oracle.com/database/adb-free:latest-26ai";
+    private static final String IMAGE = "container-registry.oracle.com/database/adb-free:26.11.3.1-26ai";
 
     private DockerClient docker;
     private ImageCacheService images;

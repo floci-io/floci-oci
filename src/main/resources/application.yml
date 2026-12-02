@@ -149,7 +149,7 @@ floci-oci:
     functions:
       enabled: true
       mock: false            # true = no Docker; invocations return a synthetic body
-      server-image: "fnproject/fnserver:latest"
+      server-image: "fnproject/fnserver:0.3.770"
       server-base-port: 8085
       server-max-port: 8095
       startup-timeout-seconds: 120
@@ -199,7 +199,7 @@ floci-oci:
     database:
       enabled: true
       mock: false            # true = no Docker; false = one Autonomous Database Free container (~4 GB RAM) per database
-      image: "container-registry.oracle.com/database/adb-free:latest-26ai"
+      image: "container-registry.oracle.com/database/adb-free:26.11.3.1-26ai"
       base-port: 11522       # host ports for each database's mTLS listener (container 1522)
       max-port: 11621
       ready-timeout-seconds: 600

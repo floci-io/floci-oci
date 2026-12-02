@@ -501,7 +501,7 @@ public interface EmulatorConfig {
             boolean mock();
 
             /** The Autonomous Database Free image each real database runs. */
-            @WithDefault("container-registry.oracle.com/database/adb-free:latest-26ai")
+            @WithDefault("container-registry.oracle.com/database/adb-free:26.11.3.1-26ai")
             String image();
 
             /** First host port published for a database's mTLS listener. */
@@ -612,7 +612,7 @@ public interface EmulatorConfig {
             boolean mock();
 
             /** The Fn Project server image backing real invocations. */
-            @WithDefault("fnproject/fnserver:latest")
+            @WithDefault("fnproject/fnserver:0.3.770")
             String serverImage();
 
             @WithDefault("8085")

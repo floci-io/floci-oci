@@ -9,7 +9,7 @@ Two modes:
 
 - **Real (the default).** Each Autonomous Database runs in its own
   [Autonomous Database Free](https://container-registry.oracle.com) container
-  (`container-registry.oracle.com/database/adb-free:latest-26ai`). Clients connect over mTLS with
+  (`container-registry.oracle.com/database/adb-free:26.11.3.1-26ai`). Clients connect over mTLS with
   the wallet `GenerateAutonomousDatabaseWallet` returns, as they would to OCI.
 - **Mock** (`FLOCI_OCI_SERVICES_DATABASE_MOCK=true`). No container starts: a database is a record
   that becomes `AVAILABLE` at once, with connection strings and a wallet that nothing listens
@@ -21,7 +21,7 @@ Two modes:
     - **Image:** about 12 GB, linux/amd64. The first create pulls it, which can take several
       minutes; the default 5 minute pull limit is often too short. Raise
       `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` (for example to `1800`), or pull the image
-      beforehand with `docker pull container-registry.oracle.com/database/adb-free:latest-26ai`.
+      beforehand with `docker pull container-registry.oracle.com/database/adb-free:26.11.3.1-26ai`.
     - **Memory:** each database peaks at about 4 GB. Oracle recommends 4 CPUs and 8 GB for the
       container.
     - **Start time:** about 3 minutes from a first start to `AVAILABLE`, about 20 seconds after a

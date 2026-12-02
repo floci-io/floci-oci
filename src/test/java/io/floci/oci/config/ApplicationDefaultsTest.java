@@ -53,6 +53,8 @@ class ApplicationDefaultsTest {
                 String.valueOf(config.services().streaming().kafkaMaxPort()));
         assertEquals(annotationDefault(EmulatorConfig.ServicesConfig.StreamingServiceConfig.class,
                 "readyTimeoutSeconds"), String.valueOf(config.services().streaming().readyTimeoutSeconds()));
+        assertEquals(annotationDefault(EmulatorConfig.ServicesConfig.FunctionsServiceConfig.class, "serverImage"),
+                config.services().functions().serverImage());
         assertEquals(annotationDefault(EmulatorConfig.ServicesConfig.DatabaseServiceConfig.class, "image"),
                 config.services().database().image());
         assertEquals(annotationDefault(EmulatorConfig.ServicesConfig.DatabaseServiceConfig.class, "basePort"),
