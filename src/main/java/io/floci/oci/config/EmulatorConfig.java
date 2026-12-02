@@ -201,6 +201,15 @@ public interface EmulatorConfig {
          * file is accepted too; only its public half is used.
          */
         Optional<List<String>> trustedPublicKeys();
+
+        /**
+         * Whether IAM {@code Deny} policy statements are evaluated. {@code false}: policies are stored and
+         * every request is allowed. {@code true}: a request that a deny statement matches is refused, in the
+         * services that report their operations to the policy evaluator. {@code Allow} statements are never
+         * evaluated.
+         */
+        @WithDefault("false")
+        boolean policyEnforcement();
     }
 
     interface ServicesConfig {

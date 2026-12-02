@@ -262,8 +262,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         String initialVersioning = versioning == null ? ObjectVersions.DISABLED
                 : versioningValue(versioning, List.of(ObjectVersions.ENABLED, ObjectVersions.DISABLED));
         if (buckets.get(name).isPresent()) {
-            throw OciException.bucketAlreadyExists(
-                    "Either the bucket '" + name + "' already exists or you are not authorized to create it");
+            throw bucketAlreadyExists(name);
         }
         StoredBucket b = new StoredBucket();
         b.setNamespace(namespace());
@@ -287,10 +286,19 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     }
 
     public StoredBucket getBucket(String namespaceName, String bucketName) {
-        return buckets.get(bucketName)
-                .orElseThrow(() -> OciException.bucketNotFound(
-                        "Either the bucket named '" + bucketName + "' does not exist in the namespace '"
-                                + namespace() + "' or you are not authorized to access it"));
+        return buckets.get(bucketName).orElseThrow(() -> bucketNotFound(bucketName));
+    }
+
+    /** OCI answers the same for a bucket name that is taken and for a bucket the caller may not create. */
+    OciException bucketAlreadyExists(String bucketName) {
+        return OciException.bucketAlreadyExists(
+                "Either the bucket '" + bucketName + "' already exists or you are not authorized to create it");
+    }
+
+    /** OCI answers the same for a bucket that does not exist and for one the caller may not use. */
+    OciException bucketNotFound(String bucketName) {
+        return OciException.bucketNotFound("Either the bucket named '" + bucketName
+                + "' does not exist in the namespace '" + namespace() + "' or you are not authorized to access it");
     }
 
     public List<StoredBucket> listBuckets(String namespaceName, String compartmentId) {

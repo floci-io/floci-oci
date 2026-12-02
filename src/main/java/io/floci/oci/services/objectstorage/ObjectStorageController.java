@@ -8,6 +8,7 @@ import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.CompartmentValidator;
+import io.floci.oci.services.identity.policy.PolicyEnforcer;
 import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteResult;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredLifecyclePolicy;
@@ -63,14 +64,17 @@ public class ObjectStorageController {
     private final CompartmentValidator compartments;
     private final WorkRequestService workRequests;
     private final OciContext ociContext;
+    private final PolicyEnforcer policies;
 
     @Inject
     public ObjectStorageController(ObjectStorageService service, WorkRequestService workRequests,
-                                   CompartmentValidator compartments, OciContext ociContext) {
+                                   CompartmentValidator compartments, OciContext ociContext,
+                                   PolicyEnforcer policies) {
         this.service = service;
         this.compartments = compartments;
         this.workRequests = workRequests;
         this.ociContext = ociContext;
+        this.policies = policies;
     }
 
     // ── Namespace ──────────────────────────────────────────────────────────────
@@ -96,6 +100,10 @@ public class ObjectStorageController {
     public Response createBucket(@PathParam("namespaceName") String namespaceName,
                                  Map<String, Object> body) {
         try (CompartmentValidator.Use ignored = compartments.useInBody(str(body, "compartmentId"))) {
+            ObjectStoragePermissions.Operation create = ObjectStoragePermissions.BY_METHOD.get("createBucket");
+            if (policies.denies(create.name(), create.alternatives(), str(body, "compartmentId"), Map.of())) {
+                throw service.bucketAlreadyExists(str(body, "name"));
+            }
             StoredBucket b = service.createBucket(namespaceName,
                     str(body, "name"), str(body, "compartmentId"), stringMap(body, "metadata"),
                     str(body, "publicAccessType"), str(body, "storageTier"),

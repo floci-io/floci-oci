@@ -75,6 +75,9 @@ floci-oci:
     signature-verification: "off"  # quoted: YAML 1.1 reads a bare off as false
     # trusted-public-keys:   # PEM files that verify any keyId with their fingerprint (bootstraps strict)
     #   - /keys/oci_api_key_public.pem
+    # When true, IAM Deny policy statements are evaluated and a request one matches is refused.
+    # Allow statements are never evaluated: nothing is refused for lack of one.
+    policy-enforcement: false
   security:
     disable-cors-headers: false
     cors-allow-private-network: false
