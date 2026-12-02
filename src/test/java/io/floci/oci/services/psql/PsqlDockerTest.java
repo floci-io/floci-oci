@@ -13,11 +13,11 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.postgresql.Driver;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -379,7 +379,7 @@ class PsqlDockerTest {
         properties.setProperty("password", password);
         properties.setProperty("connectTimeout", "10");
         List<String> items = new ArrayList<>();
-        try (Connection connection = DriverManager.getConnection(url, properties);
+        try (Connection connection = open(url, properties);
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT item FROM orders ORDER BY id")) {
             while (rows.next()) {
@@ -397,12 +397,18 @@ class PsqlDockerTest {
         }
     }
 
+    // Through the driver itself, not DriverManager: DriverManager loads its drivers once, with the
+    // class loader of the first test that asks, and refuses them to the next Quarkus test profile.
+    private static Connection open(String url, Properties properties) throws SQLException {
+        return new Driver().connect(url, properties);
+    }
+
     private Connection connect(String password) throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
         properties.setProperty("password", password);
         properties.setProperty("connectTimeout", "10");
-        return DriverManager.getConnection(jdbcUrl, properties);
+        return open(jdbcUrl, properties);
     }
 
     private void awaitState(String expected) throws InterruptedException {
