@@ -17,6 +17,8 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
 | Network security groups | Create, Get, List, Update, Delete, ChangeCompartment; AddNetworkSecurityGroupSecurityRules, UpdateNetworkSecurityGroupSecurityRules, RemoveNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupVnics |
 | VNICs | GetVnic, UpdateVnic (VNICs are created by the services that attach them: Container Instances, and Compute, whose VNIC attachments are on [Compute](compute.md)) |
 | DHCP options | Create, Get, List, Update, Delete, ChangeCompartment |
+| Private IPs | CreatePrivateIp, GetPrivateIp, ListPrivateIps, UpdatePrivateIp, DeletePrivateIp |
+| IPv6 | ListIpv6s (always empty), GetIpv6 (always `404`) |
 
 ## Wire notes
 
@@ -113,10 +115,41 @@ request is `400 InvalidParameter` (`nsgIds <id> belongs to another VCN`, the rul
 apply to route tables and security lists; inferred, as no source states the error). `ListNetworkSecurityGroupVnics` lists the VNICs in a group, each with the `resourceId` of the container instance it is attached to. VNIC OCIDs are regional. A subnet
 with VNICs cannot be deleted (`409 Conflict`).
 
+## Private IPs
+
+Every VNIC with an address has a primary private IP. It is a view of the VNIC, as private_ip.go
+describes it ("Only ListPrivateIps and GetPrivateIp work with primary private IPs"): its OCID is the
+VNIC's under the `privateip` type, and its `ipAddress`, `hostnameLabel`, `displayName`, tags and
+`etag` are the VNIC's. A VNIC whose address its workload has not reported yet has none.
+
+`CreatePrivateIp` adds a secondary private IP to `vnicId`, with the requested `ipAddress` or the
+next free address of the VNIC's subnet, checked as a VNIC's address is (outside the subnet or
+reserved: `400 InvalidParameter`; in use by a VNIC or another private IP: `409 Conflict`), in the
+VNIC's compartment. A VNIC holds at most 31 secondary private IPs, the documented limit of 32 per
+VNIC (`400 LimitExceeded`, inferred). Every private IP is `ipState: ASSIGNED` and
+`lifetime: EPHEMERAL`.
+
+- `ListPrivateIps` needs `subnetId`, `vnicId` or `vlanId` (`400 MissingParameter`, inferred) and
+  filters on `ipAddress`, `ipState` and `lifetime`; each VNIC's primary private IP comes first. It
+  is a bare array with `opc-next-page`. No VLAN is emulated, so a `vlanId` lists nothing.
+- `UpdatePrivateIp` changes a secondary private IP's display name, hostname label and tags, and
+  `vnicId` moves it to another VNIC on the same subnet (`400 InvalidParameter` otherwise, inferred).
+  A primary private IP is changed with `UpdateVnic` (`400 InvalidParameter`, inferred).
+- `DeletePrivateIp` answers `204`; a primary private IP goes only with its VNIC (`409 Conflict`,
+  inferred). Deleting a VNIC deletes its secondary private IPs.
+- `lifetime: RESERVED`, `routeTableId`, `cidrPrefixLength`, `vlanId` and `ipv4SubnetCidrAtCreation`
+  are `501 MethodNotImplemented`.
+- Nothing on Docker answers on a secondary private IP.
+
+No subnet has an IPv6 prefix (`ipv6CidrBlocks` is always empty), so no VNIC has an IPv6 address:
+`ListIpv6s` is an empty bare array, which the Terraform provider reads on every VNIC attachment
+refresh, and `GetIpv6` is `404 NotAuthorizedOrNotFound`.
+
 ## Notes and limitations
 
 VCN and subnet CIDR changes (add, modify and remove CIDR, IPv6), VLANs, DRGs, local peering
-gateways, and private and public IP objects are not implemented.
+gateways, public IP objects, reserved private IPs and the IPv6 address operations other than
+`ListIpv6s` and `GetIpv6` are not implemented.
 
 OKE (clusters and node pools), Functions and Database with PostgreSQL check every VCN, subnet and
 network security group OCID they receive against this service: one that does not exist in the

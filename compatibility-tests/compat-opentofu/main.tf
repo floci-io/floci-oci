@@ -1027,6 +1027,24 @@ output "secondary_vnic_state" {
   value = oci_core_vnic_attachment.tf_secondary_vnic.state
 }
 
+resource "oci_core_private_ip" "tf_secondary_ip" {
+  vnic_id      = oci_core_vnic_attachment.tf_secondary_vnic.vnic_id
+  display_name = "tf-compat-secondary-ip"
+}
+
+data "oci_core_private_ips" "tf_instance_private_ips" {
+  subnet_id  = oci_core_subnet.tf_private_subnet.id
+  ip_address = oci_core_instance.tf_instance.private_ip
+}
+
+output "secondary_private_ip_primary" {
+  value = oci_core_private_ip.tf_secondary_ip.is_primary
+}
+
+output "instance_private_ip_is_primary" {
+  value = data.oci_core_private_ips.tf_instance_private_ips.private_ips[0].is_primary
+}
+
 output "compute_shape_names" {
   value = join(",", [for shape in data.oci_core_shapes.tf_shapes.shapes : shape.name])
 }

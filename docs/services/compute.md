@@ -34,7 +34,9 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 (inferred), with the requested `privateIp` or the next free address of its subnet, and the
 attachment is `ATTACHED` at once (OCI passes through `ATTACHING`). `DetachVnic` deletes the VNIC
 and the attachment is `DETACHED` at once; terminating the instance detaches every VNIC it has. The
-metadata service's `vnics/` lists the primary VNIC first, then the secondary ones.
+metadata service's `vnics/` lists the primary VNIC first, then the secondary ones. Every VNIC's
+private IPs, including secondary ones added with `CreatePrivateIp`, are on Networking's
+[`ListPrivateIps`](networking.md#private-ips).
 
 A secondary VNIC exists in the API only: the instance's container stays on its one Docker network,
 nothing answers on the secondary VNIC's address and the guest has no interface for it.
