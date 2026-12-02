@@ -1,6 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
@@ -37,8 +38,8 @@ final class ObjectVersions {
     static final String DISABLED = "Disabled";
 
     /** Newest first; versions written in one instant are ordered by version ID so the order is stable. */
-    static final Comparator<StoredOsObject> NEWEST_FIRST = Comparator
-            .comparing((StoredOsObject o) -> Instant.parse(o.getTimeModified())).reversed()
+    static final Comparator<StoredOsObject> NEWEST_FIRST = Timestamps
+            .byTime(StoredOsObject::getTimeModified).reversed()
             .thenComparing(StoredOsObject::getVersionId);
 
     /** ListObjectVersions order: by name, then newest first. */

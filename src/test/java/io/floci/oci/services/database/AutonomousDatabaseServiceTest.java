@@ -250,6 +250,25 @@ class AutonomousDatabaseServiceTest {
     }
 
     @Test
+    void list_timeCreatedWithMixedFractionWidths_ordersByInstantNotText() {
+        databases.put("later", seededDatabase("later", "2026-01-01T00:00:00.001Z"));
+        databases.put("earlier", seededDatabase("earlier", "2026-01-01T00:00:00Z"));
+
+        assertEquals(List.of("later", "earlier"), service.list(COMPARTMENT, NO_FILTER).stream()
+                .map(StoredAutonomousDatabase::getId).toList());
+    }
+
+    private static StoredAutonomousDatabase seededDatabase(String id, String timeCreated) {
+        StoredAutonomousDatabase database = new StoredAutonomousDatabase();
+        database.setId(id);
+        database.setCompartmentId(COMPARTMENT);
+        database.setDisplayName(id);
+        database.setLifecycleState("AVAILABLE");
+        database.setTimeCreated(timeCreated);
+        return database;
+    }
+
+    @Test
     void dbNamesAreUniqueInTheTenancyUntilTheDatabaseIsTerminated() {
         StoredAutonomousDatabase first = service.create(details("Orders")).database();
 

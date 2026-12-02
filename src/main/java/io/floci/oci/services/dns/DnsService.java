@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -233,7 +234,7 @@ public class DnsService implements CompartmentUsage {
         Comparator<StoredZone> order = switch (sortBy == null ? "timeCreated" : sortBy) {
             case "name" -> Comparator.comparing(z -> z.getName().toLowerCase(Locale.ROOT));
             case "zoneType" -> Comparator.comparing(StoredZone::getZoneType);
-            case "timeCreated" -> Comparator.comparing(StoredZone::getTimeCreated);
+            case "timeCreated" -> Timestamps.byTime(StoredZone::getTimeCreated);
             default -> throw OciException.invalidParameter("sortBy must be name, zoneType or timeCreated");
         };
         return zones.scan(k -> true).stream()
@@ -670,7 +671,7 @@ public class DnsService implements CompartmentUsage {
                                       String sortBy, String sortOrder) {
         Comparator<StoredView> order = switch (sortBy == null ? "timeCreated" : sortBy) {
             case "displayName" -> Comparator.comparing(v -> v.getDisplayName().toLowerCase(Locale.ROOT));
-            case "timeCreated" -> Comparator.comparing(StoredView::getTimeCreated);
+            case "timeCreated" -> Timestamps.byTime(StoredView::getTimeCreated);
             default -> throw OciException.invalidParameter("sortBy must be displayName or timeCreated");
         };
         return views.scan(k -> true).stream()
@@ -825,7 +826,7 @@ public class DnsService implements CompartmentUsage {
                                               String lifecycleState, String sortBy, String sortOrder) {
         Comparator<StoredResolver> order = switch (sortBy == null ? "timeCreated" : sortBy) {
             case "displayName" -> Comparator.comparing(r -> r.getDisplayName().toLowerCase(Locale.ROOT));
-            case "timeCreated" -> Comparator.comparing(StoredResolver::getTimeCreated);
+            case "timeCreated" -> Timestamps.byTime(StoredResolver::getTimeCreated);
             default -> throw OciException.invalidParameter("sortBy must be displayName or timeCreated");
         };
         return resolvers.scan(k -> true).stream()

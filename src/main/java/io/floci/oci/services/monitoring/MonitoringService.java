@@ -10,6 +10,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.Wildcards;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -860,8 +861,8 @@ public class MonitoringService implements CompartmentUsage, Resettable {
         StoredAlarm alarm = alarmId == null ? null : getAlarm(alarmId);
         Comparator<StoredAlarmSuppression> order = switch (sortBy == null ? "timeCreated" : sortBy) {
             case "displayName" -> Comparator.comparing(s -> String.valueOf(s.getSpec().get("displayName")));
-            case "timeSuppressFrom" -> Comparator.comparing(s -> String.valueOf(s.getSpec().get("timeSuppressFrom")));
-            default -> Comparator.comparing(StoredAlarmSuppression::getTimeCreated);
+            case "timeSuppressFrom" -> Timestamps.byTime(s -> (String) s.getSpec().get("timeSuppressFrom"));
+            default -> Timestamps.byTime(StoredAlarmSuppression::getTimeCreated);
         };
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

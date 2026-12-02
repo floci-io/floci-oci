@@ -23,6 +23,7 @@ class QueueServiceTest {
 
     private QueueService service;
     private WorkRequestService workRequests;
+    private InMemoryStorage<String, StoredQueue> queues;
 
     @BeforeEach
     void setUp() {
@@ -31,7 +32,28 @@ class QueueServiceTest {
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
-        service = new QueueService(new InMemoryStorage<>(), config, workRequests);
+        queues = new InMemoryStorage<>();
+        service = new QueueService(queues, config, workRequests);
+    }
+
+    @Test
+    void listQueues_fractionWidthsDiffer_ordersByInstantNotText() {
+        queues.put("later", storedQueue("later", "2026-01-01T00:00:00.001Z"));
+        queues.put("earlier", storedQueue("earlier", "2026-01-01T00:00:00Z"));
+
+        List<String> ids = service.listQueues(COMPARTMENT, null, null).stream().map(StoredQueue::getId).toList();
+
+        assertEquals(List.of("earlier", "later"), ids);
+    }
+
+    private static StoredQueue storedQueue(String id, String timeCreated) {
+        StoredQueue queue = new StoredQueue();
+        queue.setId(id);
+        queue.setCompartmentId(COMPARTMENT);
+        queue.setDisplayName(id);
+        queue.setLifecycleState("ACTIVE");
+        queue.setTimeCreated(timeCreated);
+        return queue;
     }
 
     private String createQueue(Integer visibility, Integer dlqCount) {

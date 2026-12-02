@@ -8,6 +8,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Regions;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -227,7 +228,7 @@ public class PsqlBackupsService implements CompartmentUsage {
         boolean byName = "displayName".equals(sortBy);
         Comparator<StoredBackup> order = byName
                 ? Comparator.comparing(StoredBackup::getDisplayName)
-                : Comparator.comparing(StoredBackup::getTimeCreated);
+                : Timestamps.byTime(StoredBackup::getTimeCreated);
         order = order.thenComparing(StoredBackup::getId);
         String direction = sortOrder != null ? sortOrder : (byName ? "ASC" : "DESC");
         if ("DESC".equals(direction)) {
@@ -378,7 +379,7 @@ public class PsqlBackupsService implements CompartmentUsage {
         return backups.scan(k -> true).stream()
                 .filter(b -> dbSystemId.equals(b.getDbSystemId()) && "ACTIVE".equals(b.getLifecycleState()))
                 .filter(b -> !Instant.parse(b.getTimeDumped()).isAfter(time))
-                .max(Comparator.comparing(b -> Instant.parse(b.getTimeDumped())))
+                .max(Timestamps.byTime(StoredBackup::getTimeDumped))
                 .orElseThrow(() -> OciException.invalidParameter("DB system " + dbSystemId
                         + " has no backup at or before " + timeToRestore + " to recover to"));
     }

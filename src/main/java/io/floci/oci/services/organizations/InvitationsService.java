@@ -5,6 +5,7 @@ import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -172,7 +173,7 @@ public class InvitationsService {
         boolean byName = "displayName".equals(sortBy);
         Comparator<StoredSenderInvitation> order = byName
                 ? Comparator.comparing(StoredSenderInvitation::getDisplayName)
-                : Comparator.comparing(StoredSenderInvitation::getTimeCreated);
+                : Timestamps.byTime(StoredSenderInvitation::getTimeCreated);
         order = order.thenComparing(StoredSenderInvitation::getId);
         String direction = sortOrder != null ? sortOrder : (byName ? "ASC" : "DESC");
         if ("DESC".equals(direction)) {
@@ -238,7 +239,7 @@ public class InvitationsService {
                 .filter(i -> senderTenancyId == null || senderTenancyId.equals(i.getSenderTenancyId()))
                 .filter(i -> lifecycleState == null || lifecycleState.equals(i.getLifecycleState()))
                 .filter(i -> status == null || status.equals(i.getStatus()))
-                .sorted(Comparator.comparing(StoredRecipientInvitation::getTimeCreated)
+                .sorted(Timestamps.byTime(StoredRecipientInvitation::getTimeCreated)
                         .thenComparing(StoredRecipientInvitation::getId))
                 .toList();
     }

@@ -5,6 +5,7 @@ import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -317,7 +318,7 @@ public class DomainsService {
         requireEnum(sortBy, SORT_BY, "sortBy");
         requireEnum(sortOrder, OrganizationsService.SORT_ORDERS, "sortOrder");
         boolean byName = "displayName".equals(sortBy);
-        Comparator<T> order = byName ? Comparator.comparing(displayName) : Comparator.comparing(timeCreated);
+        Comparator<T> order = byName ? Comparator.comparing(displayName) : Timestamps.byTime(timeCreated);
         order = order.thenComparing(id);
         String direction = sortOrder != null ? sortOrder : (byName ? "ASC" : "DESC");
         return "DESC".equals(direction) ? order.reversed() : order;

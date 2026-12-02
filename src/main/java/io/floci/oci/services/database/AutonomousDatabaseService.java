@@ -14,6 +14,7 @@ import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -377,7 +378,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         boolean byName = "DISPLAYNAME".equals(filter.sortBy());
         Comparator<StoredAutonomousDatabase> order = byName
                 ? Comparator.comparing(StoredAutonomousDatabase::getDisplayName, String.CASE_INSENSITIVE_ORDER)
-                : Comparator.comparing(StoredAutonomousDatabase::getTimeCreated);
+                : Timestamps.byTime(StoredAutonomousDatabase::getTimeCreated);
         order = order.thenComparing(StoredAutonomousDatabase::getId);
         boolean descending = filter.sortOrder() != null ? "DESC".equals(filter.sortOrder()) : !byName;
         if (descending) {

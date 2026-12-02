@@ -18,6 +18,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -39,7 +40,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -263,7 +263,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                 .filter(a -> compartmentId.equals(a.getCompartmentId()))
                 .filter(a -> displayName == null || displayName.equals(a.getDisplayName()))
                 .filter(a -> id == null || id.equals(a.getId()))
-                .sorted(Comparator.comparing(StoredApplication::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredApplication::getTimeCreated))
                 .toList();
     }
 
@@ -406,7 +406,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                 .filter(f -> applicationId.equals(f.getApplicationId()))
                 .filter(f -> displayName == null || displayName.equals(f.getDisplayName()))
                 .filter(f -> id == null || id.equals(f.getId()))
-                .sorted(Comparator.comparing(StoredFunction::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredFunction::getTimeCreated))
                 .toList();
     }
 

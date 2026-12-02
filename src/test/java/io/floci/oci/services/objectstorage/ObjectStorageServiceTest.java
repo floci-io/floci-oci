@@ -52,6 +52,28 @@ class ObjectStorageServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), config, workRequests);
     }
 
+    @Test
+    void listMultipartUploads_ordersByInstantNotText() {
+        InMemoryStorage<String, StoredMultipartUpload> uploads = new InMemoryStorage<>();
+        ObjectStorageService seeded = new ObjectStorageService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                uploads, new InMemoryStorage<>(), config, workRequests);
+        seeded.createBucket(NS, "ordered", COMPARTMENT, null, null, null, null, null, null, null);
+        uploads.put("ordered/later", upload("later", "2026-01-01T00:00:00.001Z"));
+        uploads.put("ordered/earlier", upload("earlier", "2026-01-01T00:00:00Z"));
+        assertEquals(List.of("earlier", "later"), seeded.listMultipartUploads(NS, "ordered").stream()
+                .map(StoredMultipartUpload::getUploadId).toList());
+    }
+
+    private static StoredMultipartUpload upload(String uploadId, String timeCreated) {
+        StoredMultipartUpload upload = new StoredMultipartUpload();
+        upload.setNamespace(NS);
+        upload.setBucket("ordered");
+        upload.setObject("object-" + uploadId);
+        upload.setUploadId(uploadId);
+        upload.setTimeCreated(timeCreated);
+        return upload;
+    }
+
     private StoredBucket bucket(String name) {
         return service.createBucket(NS, name, COMPARTMENT, null, null, null, null, null, null, null);
     }

@@ -626,6 +626,24 @@ class IdentityServiceTest {
                 () -> service.faultDomains(TENANCY, null)).getCode());
     }
 
+    @Test
+    void listUsers_ordersByInstantNotText() {
+        InMemoryStorage<String, StoredUser> users = new InMemoryStorage<>();
+        IdentityService seeded = new IdentityService(new InMemoryStorage<>(), users,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), config, workRequests);
+        users.put("later", user("later", "2026-01-01T00:00:00.001Z"));
+        users.put("earlier", user("earlier", "2026-01-01T00:00:00Z"));
+        assertEquals(List.of("earlier", "later"), seeded.listUsers().stream().map(StoredUser::getId).toList());
+    }
+
+    private static StoredUser user(String id, String timeCreated) {
+        StoredUser user = new StoredUser();
+        user.setId(id);
+        user.setTimeCreated(timeCreated);
+        return user;
+    }
+
     private static List<String> ids(List<StoredCompartment> compartments) {
         return compartments.stream().map(StoredCompartment::getId).toList();
     }

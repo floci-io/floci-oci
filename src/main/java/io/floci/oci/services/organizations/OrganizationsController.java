@@ -1,6 +1,7 @@
 package io.floci.oci.services.organizations;
 
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.organizations.model.StoredLink;
@@ -216,7 +217,7 @@ public class OrganizationsController {
             throw OciException.missingParameter("Missing required parameter: compartmentId");
         }
         requireSortOrder(sortOrder);
-        Comparator<StoredWorkRequest> order = Comparator.comparing(StoredWorkRequest::getTimeAccepted)
+        Comparator<StoredWorkRequest> order = Timestamps.byTime(StoredWorkRequest::getTimeAccepted)
                 .thenComparing(StoredWorkRequest::getId);
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

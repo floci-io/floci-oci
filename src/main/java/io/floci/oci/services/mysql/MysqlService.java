@@ -13,6 +13,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -338,7 +339,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         boolean byName = "displayName".equals(sortBy);
         Comparator<StoredMysqlDbSystem> order = byName
                 ? Comparator.comparing(StoredMysqlDbSystem::getDisplayName)
-                : Comparator.comparing(StoredMysqlDbSystem::getTimeCreated);
+                : Timestamps.byTime(StoredMysqlDbSystem::getTimeCreated);
         order = order.thenComparing(StoredMysqlDbSystem::getId);
         boolean descending = sortOrder != null ? "DESC".equals(sortOrder) : !byName;
         if (descending) {

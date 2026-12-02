@@ -13,6 +13,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -399,7 +400,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         boolean byName = "displayName".equals(sortBy);
         Comparator<StoredDbSystem> order = byName
                 ? Comparator.comparing(StoredDbSystem::getDisplayName)
-                : Comparator.comparing(StoredDbSystem::getTimeCreated);
+                : Timestamps.byTime(StoredDbSystem::getTimeCreated);
         order = order.thenComparing(StoredDbSystem::getId);
         boolean descending = sortOrder != null ? "DESC".equals(sortOrder) : !byName;
         if (descending) {
@@ -914,7 +915,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                 .filter(system -> primary.getId().equals(primaryIdOf(system)))
                 .filter(system -> !"DELETED".equals(system.getLifecycleState())
                         && !"DELETING".equals(system.getLifecycleState()))
-                .sorted(Comparator.comparing(StoredDbSystem::getTimeCreated).thenComparing(StoredDbSystem::getId))
+                .sorted(Timestamps.byTime(StoredDbSystem::getTimeCreated).thenComparing(StoredDbSystem::getId))
                 .toList();
     }
 

@@ -6,6 +6,7 @@ import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.services.mysql.model.StoredMysqlConfiguration;
@@ -214,7 +215,9 @@ public class MysqlConfigurationsService implements CompartmentUsage {
                     .forEach(all::add);
         }
         String field = sortBy != null ? sortBy : "displayName";
-        Comparator<Map<String, Object>> order = Comparator.comparing(c -> String.valueOf(c.get(field)));
+        Comparator<Map<String, Object>> order = field.startsWith("time")
+                ? Timestamps.byTime(c -> (String) c.get(field))
+                : Comparator.comparing(c -> String.valueOf(c.get(field)));
         order = order.thenComparing(c -> String.valueOf(c.get("id")));
         if ("DESC".equals(sortOrder)) {
             order = order.reversed();

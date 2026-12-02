@@ -10,6 +10,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -235,7 +236,7 @@ public class StreamingService implements CompartmentUsage, Resettable {
         boolean descending = sortOrder != null ? "DESC".equalsIgnoreCase(sortOrder) : "TIMECREATED".equals(by);
         Comparator<StoredStreamPool> order = "NAME".equals(by)
                 ? Comparator.comparing(StoredStreamPool::getName)
-                : Comparator.comparing(StoredStreamPool::getTimeCreated);
+                : Timestamps.byTime(StoredStreamPool::getTimeCreated);
         return pools.scan(k -> true).stream()
                 .filter(p -> compartmentId.equals(p.getCompartmentId()))
                 .filter(p -> id == null || id.equals(p.getId()))
@@ -454,7 +455,7 @@ public class StreamingService implements CompartmentUsage, Resettable {
                 .filter(s -> compartmentId == null || compartmentId.equals(s.getCompartmentId()))
                 .filter(s -> streamPoolId == null || streamPoolId.equals(s.getStreamPoolId()))
                 .filter(s -> name == null || name.equals(s.getName()))
-                .sorted(Comparator.comparing(StoredStream::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredStream::getTimeCreated))
                 .toList();
     }
 

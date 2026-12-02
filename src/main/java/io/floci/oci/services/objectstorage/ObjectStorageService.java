@@ -12,6 +12,7 @@ import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -827,7 +828,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     public List<StoredMultipartUpload> listMultipartUploads(String namespaceName, String bucketName) {
         getBucket(namespaceName, bucketName);
         return uploads.scan(k -> k.startsWith(bucketName + "/")).stream()
-                .sorted(Comparator.comparing(StoredMultipartUpload::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredMultipartUpload::getTimeCreated))
                 .toList();
     }
 
@@ -1076,7 +1077,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         getBucket(namespaceName, bucketName);
         return pars.scan(k -> true).stream()
                 .filter(p -> bucketName.equals(p.getBucket()))
-                .sorted(Comparator.comparing(StoredPar::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredPar::getTimeCreated))
                 .toList();
     }
 

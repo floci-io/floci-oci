@@ -90,6 +90,19 @@ class NosqlServiceTest {
     }
 
     @Test
+    void listTables_wholeSecondAndOneMilliLater_ordersByInstantNotText() {
+        String later = service.createTable("test_table", COMPARTMENT, TERRAFORM_DDL, null, null, null, null).tableId();
+        String earlier = createUsers();
+        service.getTable(later, null).setTimeCreated("2026-01-01T00:00:00.001Z");
+        service.getTable(earlier, null).setTimeCreated("2026-01-01T00:00:00Z");
+
+        List<String> ids = service.listTables(COMPARTMENT, null, null, null, null).stream()
+                .map(StoredNosqlTable::getId).toList();
+
+        assertEquals(List.of(later, earlier), ids);
+    }
+
+    @Test
     void createTableIfNotExistsReturnsTheExistingTable() {
         String first = service.createTable("test_table", COMPARTMENT, TERRAFORM_DDL, null, null, null, null).tableId();
         String second = service.createTable("test_table", COMPARTMENT, TERRAFORM_DDL, null, null, null, null).tableId();

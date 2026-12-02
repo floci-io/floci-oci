@@ -3,6 +3,7 @@ package io.floci.oci.services.objectstorage;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Regions;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
@@ -13,7 +14,6 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -182,7 +182,7 @@ final class BucketReplication {
                 .filter(StoredReplicationPolicy::isActive)
                 .filter(policy -> region.equals(policy.getDestinationRegionName())
                         && bucketName.equals(policy.getDestinationBucketName()))
-                .sorted(Comparator.comparing(StoredReplicationPolicy::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredReplicationPolicy::getTimeCreated))
                 .toList();
     }
 

@@ -11,6 +11,7 @@ import io.floci.oci.core.common.RegionRestriction;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -479,7 +480,7 @@ public class IdentityService {
 
     public List<StoredUser> listUsers() {
         return users.scan(k -> true).stream()
-                .sorted(Comparator.comparing(StoredUser::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredUser::getTimeCreated))
                 .toList();
     }
 
@@ -547,7 +548,7 @@ public class IdentityService {
 
     public List<StoredGroup> listGroups() {
         return groups.scan(k -> true).stream()
-                .sorted(Comparator.comparing(StoredGroup::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredGroup::getTimeCreated))
                 .toList();
     }
 
@@ -611,7 +612,7 @@ public class IdentityService {
         return memberships.scan(k -> true).stream()
                 .filter(m -> userId == null || userId.equals(m.getUserId()))
                 .filter(m -> groupId == null || groupId.equals(m.getGroupId()))
-                .sorted(Comparator.comparing(StoredUserGroupMembership::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredUserGroupMembership::getTimeCreated))
                 .toList();
     }
 
@@ -716,7 +717,7 @@ public class IdentityService {
         String compartment = compartmentId != null ? compartmentId : tenancyId();
         return policies.scan(k -> true).stream()
                 .filter(p -> compartment.equals(p.getCompartmentId()))
-                .sorted(Comparator.comparing(StoredPolicy::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredPolicy::getTimeCreated))
                 .toList();
     }
 
@@ -976,12 +977,12 @@ public class IdentityService {
      */
     private static Comparator<StoredCompartment> compartmentOrder(String sortBy, String sortOrder) {
         if (sortBy == null) {
-            Comparator<StoredCompartment> created = Comparator.comparing(StoredCompartment::getTimeCreated);
+            Comparator<StoredCompartment> created = Timestamps.byTime(StoredCompartment::getTimeCreated);
             return "DESC".equals(sortOrder) ? created.reversed() : created;
         }
         Comparator<StoredCompartment> order = "NAME".equals(sortBy)
                 ? Comparator.comparing(StoredCompartment::getName)
-                : Comparator.comparing(StoredCompartment::getTimeCreated);
+                : Timestamps.byTime(StoredCompartment::getTimeCreated);
         String direction = sortOrder != null ? sortOrder : ("NAME".equals(sortBy) ? "ASC" : "DESC");
         return "DESC".equals(direction) ? order.reversed() : order;
     }

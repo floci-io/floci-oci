@@ -14,6 +14,7 @@ import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -208,7 +209,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         boolean wholeTenancy = inSubtree && compartmentId.equals(ociContext.tenancyId());
         Comparator<StoredContainerRepository> order = "DISPLAYNAME".equals(sortBy)
                 ? Comparator.comparing(StoredContainerRepository::getDisplayName)
-                : Comparator.comparing(StoredContainerRepository::getTimeCreated);
+                : Timestamps.byTime(StoredContainerRepository::getTimeCreated);
         boolean descending = sortOrder == null ? !"DISPLAYNAME".equals(sortBy) : "DESC".equals(sortOrder);
         if (descending) {
             order = order.reversed();

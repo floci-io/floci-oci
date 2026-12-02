@@ -15,6 +15,7 @@ import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -492,7 +493,7 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
         boolean byName = "displayName".equals(sortBy);
         Comparator<T> order = byName
                 ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), String.CASE_INSENSITIVE_ORDER)
-                : Comparator.comparing(created);
+                : Timestamps.byTime(created);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
         return descending ? order.reversed() : order;
     }

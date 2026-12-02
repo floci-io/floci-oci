@@ -45,6 +45,26 @@ class ArtifactsServiceTest {
         service = new ArtifactsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, objectStorage);
     }
 
+    @Test
+    void listRepositories_ordersByInstantNotText() {
+        InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
+        ArtifactsService seeded = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage);
+        repositories.put("later", repository("later", "2026-01-01T00:00:00.001Z"));
+        repositories.put("earlier", repository("earlier", "2026-01-01T00:00:00Z"));
+        assertEquals(List.of("later", "earlier"),
+                seeded.listRepositories(COMPARTMENT, false, null, null, null, null, null, null).stream()
+                        .map(StoredContainerRepository::getId).toList());
+    }
+
+    private static StoredContainerRepository repository(String id, String timeCreated) {
+        StoredContainerRepository repository = new StoredContainerRepository();
+        repository.setId(id);
+        repository.setCompartmentId(COMPARTMENT);
+        repository.setDisplayName(id);
+        repository.setTimeCreated(timeCreated);
+        return repository;
+    }
+
     private StoredContainerRepository create(String name) {
         return service.createRepository(Map.of("compartmentId", COMPARTMENT, "displayName", name));
     }

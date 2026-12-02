@@ -2,6 +2,7 @@ package io.floci.oci.services.functions;
 
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -368,12 +369,11 @@ public class FunctionsManagementV2Controller {
         if (sortBy == null && sortOrder == null) {
             return items;
         }
-        Function<T, String> key = switch (sortBy != null ? sortBy : "timeCreated") {
-            case "id" -> id;
-            case "displayName" -> displayName;
-            default -> timeCreated;
+        Comparator<T> order = switch (sortBy != null ? sortBy : "timeCreated") {
+            case "id" -> Comparator.comparing(id, Comparator.nullsFirst(Comparator.naturalOrder()));
+            case "displayName" -> Comparator.comparing(displayName, Comparator.nullsFirst(Comparator.naturalOrder()));
+            default -> Timestamps.byTime(timeCreated);
         };
-        Comparator<T> order = Comparator.comparing(key, Comparator.nullsFirst(Comparator.naturalOrder()));
         return items.stream().sorted("DESC".equals(sortOrder) ? order.reversed() : order).toList();
     }
 

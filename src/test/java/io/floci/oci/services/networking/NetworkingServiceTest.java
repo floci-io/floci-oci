@@ -35,6 +35,7 @@ class NetworkingServiceTest {
 
     private NetworkingService service;
     private WorkRequestService workRequests;
+    private InMemoryStorage<String, StoredNetworkResource> resources;
 
     @BeforeEach
     void setUp() {
@@ -43,7 +44,33 @@ class NetworkingServiceTest {
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
-        service = new NetworkingService(new InMemoryStorage<>(), config, workRequests);
+        resources = new InMemoryStorage<>();
+        service = new NetworkingService(resources, config, workRequests);
+    }
+
+    @Test
+    void list_fractionWidthsDiffer_ordersByInstantNotText() {
+        resources.put("earlier", storedVcn("earlier", "2026-01-01T00:00:00Z"));
+        resources.put("later", storedVcn("later", "2026-01-01T00:00:00.001Z"));
+
+        List<String> newestFirst = service.list(NetworkKind.VCN, COMPARTMENT, null, null, null, null, null).stream()
+                .map(StoredNetworkResource::getId).toList();
+        List<String> oldestFirst = service.list(NetworkKind.VCN, COMPARTMENT, null, null, null, null, "ASC").stream()
+                .map(StoredNetworkResource::getId).toList();
+
+        assertEquals(List.of("later", "earlier"), newestFirst);
+        assertEquals(List.of("earlier", "later"), oldestFirst);
+    }
+
+    private static StoredNetworkResource storedVcn(String id, String timeCreated) {
+        StoredNetworkResource vcn = new StoredNetworkResource();
+        vcn.setId(id);
+        vcn.setKind(NetworkKind.VCN);
+        vcn.setCompartmentId(COMPARTMENT);
+        vcn.setDisplayName(id);
+        vcn.setLifecycleState("AVAILABLE");
+        vcn.setTimeCreated(timeCreated);
+        return vcn;
     }
 
     private StoredNetworkResource vcn(String cidr, String dnsLabel) {

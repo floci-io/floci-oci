@@ -11,6 +11,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.retrytoken.RetryTokenStore;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
@@ -162,7 +163,7 @@ public class NotificationsService implements CompartmentUsage {
                                         String sortBy, String sortOrder) {
         Comparator<StoredTopic> order = "LIFECYCLESTATE".equals(sortBy)
                 ? Comparator.comparing(StoredTopic::getLifecycleState)
-                : Comparator.comparing(StoredTopic::getTimeCreated);
+                : Timestamps.byTime(StoredTopic::getTimeCreated);
         if (!"ASC".equals(sortOrder)) {
             order = order.reversed();
         }

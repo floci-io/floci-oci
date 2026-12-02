@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -22,7 +23,6 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -130,7 +130,7 @@ public class QueueService implements CompartmentUsage {
                 .filter(q -> compartmentId == null || compartmentId.equals(q.getCompartmentId()))
                 .filter(q -> displayName == null || displayName.equals(q.getDisplayName()))
                 .filter(q -> id == null || id.equals(q.getId()))
-                .sorted(Comparator.comparing(StoredQueue::getTimeCreated))
+                .sorted(Timestamps.byTime(StoredQueue::getTimeCreated))
                 .toList();
     }
 
