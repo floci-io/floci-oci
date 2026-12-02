@@ -767,7 +767,9 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
 
     /**
      * Removes the pod of an instance that was forgotten (a state reset) while it was starting. The
-     * reset has already wiped the stored containers, so the step passes the ones it started.
+     * reset has already wiped the stored containers, so the step passes the ones it started. The
+     * start may have recreated a File Storage export volume after the reset removed it, so that
+     * goes too, unless an instance created since then mounts the same export.
      */
     private void removeOrphan(StoredContainerInstance forgotten, List<StoredContainer> pod) {
         try {
@@ -776,6 +778,29 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
             LOG.warnv("Could not remove the pod of forgotten container instance {0}: {1}", forgotten.getId(),
                     e.getMessage());
         }
+        Set<String> inUse = liveFssVolumes();
+        for (String volume : manager.fssVolumeNames(forgotten)) {
+            if (inUse.contains(volume)) {
+                continue;
+            }
+            try {
+                manager.removeFssVolume(volume);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove File Storage volume {0} of forgotten container instance {1}: {2}",
+                        volume, forgotten.getId(), e.getMessage());
+            }
+        }
+    }
+
+    /** The File Storage export volumes of every stored instance that is not DELETED. */
+    private synchronized Set<String> liveFssVolumes() {
+        Set<String> volumes = new LinkedHashSet<>();
+        for (StoredContainerInstance instance : TenancyAwareStorageBackend.scanAll(instances)) {
+            if (!"DELETED".equals(instance.getLifecycleState())) {
+                volumes.addAll(manager.fssVolumeNames(instance));
+            }
+        }
+        return volumes;
     }
 
     /**

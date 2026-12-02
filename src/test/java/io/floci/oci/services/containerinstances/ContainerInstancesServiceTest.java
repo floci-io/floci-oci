@@ -758,6 +758,37 @@ class ContainerInstancesServiceTest {
     }
 
     @Test
+    void aStartThatFinishesAfterAResetRemovesTheExportVolumeItRecreated() {
+        when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+            real.clear();
+            return "172.18.0.9";
+        });
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+
+        real.create(d);
+
+        verify(manager, times(2)).removeFssVolume("floci-oci-ci-fss-0011");
+    }
+
+    @Test
+    void anExportVolumeThatALiveInstanceMountsSurvivesTheOrphanRemoval() {
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+        when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+            real.clear();
+            mock.create(d);
+            return "172.18.0.9";
+        });
+
+        real.create(d);
+
+        verify(manager, times(1)).removeFssVolume("floci-oci-ci-fss-0011");
+    }
+
+    @Test
     void resetAndShutdownFindTheContainersOfEveryPartition() {
         AtomicReference<String> partition = new AtomicReference<>("tenancy-a");
         TenancyAwareStorageBackend<StoredContainerInstance> partitionedInstances =
