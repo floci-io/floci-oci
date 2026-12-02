@@ -1,0 +1,39 @@
+{
+  "ocid1.tenancy.oc1..aaaaaaaafixture:us-ashburn-1/node-pool-2" : {
+    "id" : "ocid1.nodepool.oc1..two",
+    "name" : "pool-2",
+    "compartmentId" : "ocid1.compartment.oc1..two",
+    "clusterId" : "ocid1.cluster.oc1..one",
+    "kubernetesVersion" : null,
+    "nodeShape" : null,
+    "quantityPerSubnet" : 0,
+    "lifecycleState" : "CREATING",
+    "freeformTags" : null,
+    "definedTags" : null,
+    "systemTags" : { }
+  },
+  "ocid1.tenancy.oc1..aaaaaaaafixture:us-ashburn-1/node-pool-1" : {
+    "id" : "ocid1.nodepool.oc1..one",
+    "name" : "pool-1",
+    "compartmentId" : "ocid1.compartment.oc1..one",
+    "clusterId" : "ocid1.cluster.oc1..one",
+    "kubernetesVersion" : "v1.31.1",
+    "nodeShape" : "VM.Standard.E4.Flex",
+    "quantityPerSubnet" : 3,
+    "subnetIds" : [ "ocid1.subnet.oc1..a", "ocid1.subnet.oc1..b" ],
+    "nodeConfigDetails" : {
+      "size" : 3,
+      "isPvEncryptionInTransitEnabled" : false,
+      "placementConfigs" : [ {
+        "availabilityDomain" : "AD-1",
+        "subnetId" : "ocid1.subnet.oc1..a"
+      } ]
+    },
+    "lifecycleState" : "ACTIVE",
+    "freeformTags" : {
+      "env" : "dev"
+    },
+    "definedTags" : { },
+    "systemTags" : { }
+  }
+}
