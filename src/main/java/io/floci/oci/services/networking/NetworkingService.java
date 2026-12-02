@@ -1238,7 +1238,8 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
 
     /**
      * UpdatePrivateIp of a secondary private IP: names, hostname label, tags, and {@code vnicId} to
-     * move it to another VNIC on the same subnet (400 InvalidParameter otherwise, inferred). A primary
+     * move it to another VNIC on the same subnet (400 InvalidParameter otherwise, inferred) that has
+     * room for it under {@link #MAX_SECONDARY_PRIVATE_IPS} (400 LimitExceeded, inferred). A primary
      * private IP is changed through UpdateVnic (private_ip.go), so updating one is 400
      * InvalidParameter (inferred).
      */
@@ -1260,6 +1261,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             if (!Objects.equals(vnic.getAttributes().get("subnetId"), ip.getAttributes().get("subnetId"))) {
                 throw OciException.invalidParameter("VNIC " + vnicId + " is not on subnet "
                         + ip.getAttributes().get("subnetId") + " of private IP " + id);
+            }
+            if (secondaryIpsWhere(r -> vnicId.equals(r.getAttributes().get("vnicId"))).size()
+                    >= MAX_SECONDARY_PRIVATE_IPS) {
+                throw OciException.limitExceeded("VNIC " + vnicId + " already has " + MAX_SECONDARY_PRIVATE_IPS
+                        + " secondary private IPs");
             }
             ip.getAttributes().put("vnicId", vnicId);
         }

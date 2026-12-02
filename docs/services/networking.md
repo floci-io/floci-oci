@@ -133,7 +133,8 @@ VNIC (`400 LimitExceeded`, inferred). Every private IP is `ipState: ASSIGNED` an
   filters on `ipAddress`, `ipState` and `lifetime`; each VNIC's primary private IP comes first. It
   is a bare array with `opc-next-page`. No VLAN is emulated, so a `vlanId` lists nothing.
 - `UpdatePrivateIp` changes a secondary private IP's display name, hostname label and tags, and
-  `vnicId` moves it to another VNIC on the same subnet (`400 InvalidParameter` otherwise, inferred).
+  `vnicId` moves it to another VNIC on the same subnet (`400 InvalidParameter` otherwise, inferred)
+  that holds fewer than 31 secondary private IPs (`400 LimitExceeded`, inferred).
   A primary private IP is changed with `UpdateVnic` (`400 InvalidParameter`, inferred).
 - `DeletePrivateIp` answers `204`; a primary private IP goes only with its VNIC (`409 Conflict`,
   inferred). Deleting a VNIC deletes its secondary private IPs.

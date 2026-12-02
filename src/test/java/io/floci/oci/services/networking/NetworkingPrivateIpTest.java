@@ -155,6 +155,28 @@ class NetworkingPrivateIpTest {
     }
 
     @Test
+    void movingASecondaryPrivateIpRespectsTheDestinationVnicsLimit() {
+        String full = vnic(subnetId, null, true);
+        String other = vnic(subnetId, null, true);
+        for (int i = 0; i < NetworkingService.MAX_SECONDARY_PRIVATE_IPS; i++) {
+            secondary(full, null);
+        }
+        StoredNetworkResource moving = secondary(other, null);
+
+        OciException refused = assertThrows(OciException.class,
+                () -> service.updatePrivateIp(moving.getId(), Map.of("vnicId", full), null));
+
+        assertEquals("LimitExceeded", refused.getCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(other, service.getPrivateIp(moving.getId()).getAttributes().get("vnicId"));
+        assertEquals(NetworkingService.MAX_SECONDARY_PRIVATE_IPS + 1,
+                service.listPrivateIps(null, null, full, null, null, null).size());
+        // Staying on its own VNIC is not a move, whatever that VNIC holds.
+        assertEquals("kept", service.updatePrivateIp(service.listPrivateIps(null, null, full, null, null, null).get(1)
+                .getId(), Map.of("vnicId", full, "displayName", "kept"), null).getDisplayName());
+    }
+
+    @Test
     void deleteRemovesASecondaryPrivateIpAndDetachRemovesThemAll() {
         String vnicId = vnic(subnetId, null, true);
         StoredNetworkResource first = secondary(vnicId, null);
