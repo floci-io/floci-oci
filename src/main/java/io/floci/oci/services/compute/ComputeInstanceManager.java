@@ -33,8 +33,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Once it runs, {@link #provision} installs and starts sshd, creates the image's default user with
  * passwordless sudo and the instance's {@code ssh_authorized_keys}, and, with {@code metadata-proxy},
  * puts 169.254.169.254 on the loopback interface with a socat relay to floci-oci's metadata
- * endpoint (the container is privileged for that). Flag-free mechanics only: the service decides
- * when any of this runs.
+ * endpoint (the container gets {@code NET_ADMIN} for that, never privileged mode). Flag-free
+ * mechanics only: the service decides when any of this runs.
  */
 @ApplicationScoped
 public class ComputeInstanceManager {
@@ -48,6 +48,11 @@ public class ComputeInstanceManager {
     static final String USER_DATA_PATH = "/var/lib/floci/user-data";
     static final String USER_DATA_LOG = "/var/log/cloud-init-output.log";
     static final int USER_DATA_KILL_AFTER_SECONDS = 5;
+    /**
+     * What {@code ip addr add} on the loopback interface needs; socat binds port 80 with Docker's
+     * default {@code NET_BIND_SERVICE}.
+     */
+    static final String METADATA_RELAY_CAPABILITY = "NET_ADMIN";
 
     /** What a started container reports: its address on the Docker network and its SSH host port. */
     record Started(String privateIp, int sshHostPort) {
@@ -103,12 +108,14 @@ public class ComputeInstanceManager {
                     .withEmbeddedDns()
                     .withHostDockerInternalOnLinux()
                     .withLogRotation()
-                    .withPrivileged(config.services().compute().metadataProxy())
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, instance.getId(),
                             instance.getCompartmentId(), instance.getRegion()))
                     .withEnv("OCI_METADATA_BASE_URL", metadataBaseUrl())
                     .withCmd(List.of("tail", "-f", "/dev/null"))
                     .withPortBinding(SSH_PORT, hostPort);
+            if (config.services().compute().metadataProxy()) {
+                builder.withCapAdd(METADATA_RELAY_CAPABILITY);
+            }
             if (shapeConfig.get("memoryInGBs") instanceof Number memory) {
                 builder.withMemoryBytes((long) (memory.doubleValue() * BYTES_PER_GB));
             }
@@ -193,13 +200,16 @@ public class ComputeInstanceManager {
      * {@link #USER_DATA_LOG}. The guest's {@code timeout} enforces {@code user-data-timeout-seconds}:
      * it signals the script's whole process group with TERM, then KILL after
      * {@link #USER_DATA_KILL_AFTER_SECONDS}, so the script and its children stop (exit 124 or 137).
-     * Returns the exit code, or -1 when even that did not end it in time.
+     * Returns the exit code, or -1 when even that did not end it in time or the calling thread was
+     * interrupted because the instance stops.
      */
     int runUserData(StoredInstance instance, String script) {
         int limit = config.services().compute().userDataTimeoutSeconds();
         ExecResult result = exec(instance, List.of("FLOCI_USER_DATA=" + script), userDataScript(limit),
                 Duration.ofSeconds(limit + USER_DATA_KILL_AFTER_SECONDS + 10L));
-        if (!result.succeeded()) {
+        if (Thread.currentThread().isInterrupted()) {
+            LOG.infov("Stopped waiting for the user_data of compute instance {0}: the instance stops", instance.getId());
+        } else if (!result.succeeded()) {
             LOG.warnv("The user_data of compute instance {0} exited with {1}; its output is in {2}",
                     instance.getId(), String.valueOf(result.exitCode()), USER_DATA_LOG);
         } else {

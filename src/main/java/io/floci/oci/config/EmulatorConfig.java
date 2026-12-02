@@ -418,7 +418,7 @@ public interface EmulatorConfig {
             @WithDefault("12299")
             int sshMaxPort();
 
-            /** Whether 169.254.169.254 answers inside each instance (a privileged container). */
+            /** Whether 169.254.169.254 answers inside each instance (adds NET_ADMIN, never privileged mode). */
             @WithDefault("true")
             boolean metadataProxy();
 

@@ -14,6 +14,7 @@ import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -47,9 +48,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -116,6 +120,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final Clock clock;
     private final KeyedSerialExecutor lifecycle;
     private final ExecutorService ownedLifecycle;
+    private final Executor userDataRunner;
+    private final Map<String, FutureTask<Void>> userDataRuns = new ConcurrentHashMap<>();
 
     @Inject
     public ComputeService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
@@ -140,8 +146,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * Storage-injecting constructor for tests.
      *
      * @param vnicPrivateIp the private IP Networking gave a VNIC, or null
-     * @param lifecycle     runs the Docker work, serialized per instance on top of it; null for the
-     *                      service's own daemon thread pool
+     * @param lifecycle     runs the Docker work, serialized per instance on top of it, and each
+     *                      instance's user_data outside that queue; null for the service's own
+     *                      daemon thread pool
      */
     ComputeService(StorageBackend<String, StoredInstance> instances,
                    StorageBackend<String, StoredVnicAttachment> vnicAttachments,
@@ -167,7 +174,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.clock = clock;
         // No thread starts until the first task is submitted, which only real mode does.
         this.ownedLifecycle = lifecycle != null ? null : Executors.newCachedThreadPool(daemon());
-        this.lifecycle = new KeyedSerialExecutor(lifecycle != null ? lifecycle : ownedLifecycle);
+        this.userDataRunner = lifecycle != null ? lifecycle : ownedLifecycle;
+        this.lifecycle = new KeyedSerialExecutor(userDataRunner);
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -183,6 +191,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     @PreDestroy
     void shutdown() {
+        cancelAllUserData();
         if (ownedLifecycle != null) {
             ownedLifecycle.shutdownNow();
         }
@@ -202,6 +211,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /** Removes every instance container, then forgets every instance, attachment and boot volume. */
     @Override
     public synchronized void clear() {
+        cancelAllUserData();
         if (realMode()) {
             for (StoredInstance instance : TenancyAwareStorageBackend.scanAll(instances)) {
                 try {
@@ -433,7 +443,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .filter(va -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(va.availabilityDomain()))
                 .filter(va -> instanceId == null || instanceId.equals(va.instanceId()))
                 .filter(va -> vnicId == null || vnicId.equals(va.vnicId()))
-                .sorted(Comparator.comparing(StoredVnicAttachment::timeCreated).thenComparing(StoredVnicAttachment::id))
+                .sorted(Timestamps.<StoredVnicAttachment>byTime(StoredVnicAttachment::timeCreated)
+                        .thenComparing(StoredVnicAttachment::id))
                 .toList();
     }
 
@@ -454,7 +465,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .filter(ba -> availabilityDomain.equalsIgnoreCase(ba.availabilityDomain()))
                 .filter(ba -> instanceId == null || instanceId.equals(ba.instanceId()))
                 .filter(ba -> bootVolumeId == null || bootVolumeId.equals(ba.bootVolumeId()))
-                .sorted(Comparator.comparing(StoredBootVolumeAttachment::timeCreated)
+                .sorted(Timestamps.<StoredBootVolumeAttachment>byTime(StoredBootVolumeAttachment::timeCreated)
                         .thenComparing(StoredBootVolumeAttachment::id))
                 .toList();
     }
@@ -483,7 +494,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         boolean byName = "DISPLAYNAME".equals(sortBy);
         Comparator<ComputeCatalog.Image> comparator = byName
                 ? Comparator.comparing(ComputeCatalog.Image::displayName, String.CASE_INSENSITIVE_ORDER)
-                : Comparator.comparing(ComputeCatalog.Image::timeCreated)
+                : Timestamps.<ComputeCatalog.Image>byTime(ComputeCatalog.Image::timeCreated)
                         .thenComparing(ComputeCatalog.Image::displayName);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
         return ComputeCatalog.IMAGES.stream()
@@ -629,6 +640,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     return transition(instance, "STOPPED");
                 }
                 transition(instance, "STOPPING");
+                cancelUserData(id);
                 submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
             }
             case "RESET", "SOFTRESET" -> {
@@ -638,6 +650,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     return instance;
                 }
                 transition(instance, "STARTING");
+                cancelUserData(id);
                 submit(instance, () -> runPower(id, "STARTING", "RUNNING", current -> {
                     String ip = manager.restart(current);
                     if (ip != null) {
@@ -679,6 +692,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         instance.setWorkRequestId(workRequestId);
         instance.getAttributes().put("preserveBootVolume", preserve);
         transition(instance, "TERMINATING");
+        cancelUserData(id);
         submit(instance, () -> runTerminate(id, workRequestId));
         return workRequestId;
     }
@@ -710,7 +724,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * Starts the container, provisions SSH and the metadata relay and marks the instance RUNNING,
-     * then runs its user_data. A failure terminates the instance with the error in
+     * then hands its user_data to {@link #startUserData}. A failure terminates the instance with the error in
      * {@code lifecycleDetails} (OCI has no FAILED instance state; the mapping is inferred).
      */
     private void runLaunch(String id, String workRequestId) {
@@ -752,7 +766,52 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             cleanUp(current);
             return;
         }
-        runUserData(id);
+        startUserData(current);
+    }
+
+    /**
+     * Runs the user_data of a RUNNING instance outside its lifecycle queue, so a long script never
+     * holds back a later STOP, RESET or TERMINATE. Those cancel it with {@link #cancelUserData}.
+     */
+    private void startUserData(StoredInstance instance) {
+        String id = instance.getId();
+        String tenancyId = instance.getTenancyId();
+        String region = instance.getRegion();
+        FutureTask<Void> run = new FutureTask<>(
+                () -> partitions.runAs(tenancyId, region, () -> runUserData(id)), null);
+        FutureTask<Void> previous = userDataRuns.put(id, run);
+        if (previous != null) {
+            previous.cancel(true);
+        }
+        try {
+            userDataRunner.execute(() -> {
+                try {
+                    run.run();
+                } finally {
+                    userDataRuns.remove(id, run);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            userDataRuns.remove(id, run);
+            LOG.warnv("Compute instance {0}: its user_data was not run: {1}", id, e.getMessage());
+        }
+    }
+
+    /**
+     * Stops waiting for the user_data of {@code id}. The script itself ends with its container,
+     * which the STOP, RESET or TERMINATE queued after this stops, restarts or removes.
+     */
+    private void cancelUserData(String id) {
+        FutureTask<Void> run = userDataRuns.remove(id);
+        if (run != null && run.cancel(true)) {
+            LOG.infov("Compute instance {0}: its user_data is stopped with the instance", id);
+        }
+    }
+
+    private void cancelAllUserData() {
+        for (String id : List.copyOf(userDataRuns.keySet())) {
+            cancelUserData(id);
+        }
     }
 
     /** Creates and provisions the container of {@code instance} and records its address and port. */
@@ -782,15 +841,15 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * {@code #!} script runs as root, {@code #cloud-config} only on an image that has cloud-init.
      */
     private void runUserData(String id) {
-        StoredInstance instance = snapshot(id);
-        if (instance == null || instance.isUserDataRan() || instance.getMetadata().get("user_data") == null) {
-            return;
-        }
+        StoredInstance instance;
         synchronized (this) {
-            instances.get(id).ifPresent(stored -> {
-                stored.setUserDataRan(true);
-                instances.put(id, stored);
-            });
+            instance = instances.get(id).orElse(null);
+            if (instance == null || !"RUNNING".equals(instance.getLifecycleState()) || instance.isUserDataRan()
+                    || instance.getMetadata().get("user_data") == null) {
+                return;
+            }
+            instance.setUserDataRan(true);
+            instances.put(id, instance);
         }
         String script = decodeUserData(instance.getMetadata().get("user_data"));
         if (script.startsWith("#!")) {
@@ -1063,7 +1122,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         boolean byName = "DISPLAYNAME".equals(sortBy);
         Comparator<T> order = byName
                 ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), String.CASE_INSENSITIVE_ORDER)
-                : Comparator.comparing(created);
+                : Timestamps.byTime(created);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
         return descending ? order.reversed() : order;
     }

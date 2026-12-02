@@ -21,6 +21,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -88,11 +89,27 @@ class ComputeInstanceManagerTest {
         order.verify(ports).allocate(12200, 12299);
         order.verify(lifecycle).createAndStart(any());
         verify(spec).withPortBinding(22, 12201);
-        verify(spec).withPrivileged(true);
         verify(spec).withCmd(List.of("tail", "-f", "/dev/null"));
         verify(spec).withMemoryBytes(2L * 1024 * 1024 * 1024);
         verify(spec).withNanoCpus(8_000_000_000L);
         verify(spec).withEnv("OCI_METADATA_BASE_URL", "http://host.docker.internal:4599/opc/v2");
+    }
+
+    @Test
+    void theMetadataRelayGetsNetAdminAndTheGuestIsNeverPrivileged() {
+        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of());
+
+        verify(spec).withCapAdd("NET_ADMIN");
+        verify(spec, never()).withPrivileged(anyBoolean());
+    }
+
+    @Test
+    void withoutTheMetadataProxyTheGuestGetsNoExtraCapability() {
+        when(config.services().compute().metadataProxy()).thenReturn(false);
+        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of());
+
+        verify(spec, never()).withCapAdd(any(String[].class));
+        verify(spec, never()).withPrivileged(anyBoolean());
     }
 
     @Test

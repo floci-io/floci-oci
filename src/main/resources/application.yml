@@ -179,7 +179,7 @@ floci-oci:
       ubuntu-image: "ubuntu:{version}"             # {version} is the release, e.g. 24.04
       ssh-base-port: 12200   # host ports published for each instance's SSH port 22
       ssh-max-port: 12299
-      metadata-proxy: true   # 169.254.169.254 inside each instance (runs it privileged)
+      metadata-proxy: true   # 169.254.169.254 inside each instance (adds NET_ADMIN, not privileged)
       user-data-timeout-seconds: 600
       terminated-retention-seconds: 3600  # TERMINATED instances stay readable this long
     psql:

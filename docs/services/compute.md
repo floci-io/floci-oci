@@ -59,7 +59,8 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   instance's container. A stopped instance has no address there, since Docker hands it to the
   next container it starts, and an address two instances claim is answered with `404`. Inside each
   instance, `169.254.169.254` is added to the loopback interface with a `socat` relay to that
-  endpoint, which needs a privileged container (config `metadata-proxy`, on by default).
+  endpoint, for which the container gets the `NET_ADMIN` capability and is never privileged
+  (config `metadata-proxy`, on by default).
   `OCI_METADATA_BASE_URL` is set in the container too, as a fallback the OCI SDKs read. When
   floci-oci runs on the host of Docker Desktop, a container's requests reach it from the VM's
   address, not the container's, and the metadata service answers `404`; run floci-oci in a

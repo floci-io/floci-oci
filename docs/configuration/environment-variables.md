@@ -75,7 +75,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_COMPUTE_UBUNTU_IMAGE` | `ubuntu:{version}` | Docker image of an Ubuntu instance; `{version}` is the release, e.g. `24.04` |
 | `FLOCI_OCI_SERVICES_COMPUTE_SSH_BASE_PORT` | `12200` | First host port published for an instance's SSH port 22 |
 | `FLOCI_OCI_SERVICES_COMPUTE_SSH_MAX_PORT` | `12299` | Last host port for SSH |
-| `FLOCI_OCI_SERVICES_COMPUTE_METADATA_PROXY` | `true` | Answer `169.254.169.254` inside each instance (runs the container privileged) |
+| `FLOCI_OCI_SERVICES_COMPUTE_METADATA_PROXY` | `true` | Answer `169.254.169.254` inside each instance (adds the `NET_ADMIN` capability, never privileged mode) |
 | `FLOCI_OCI_SERVICES_COMPUTE_USER_DATA_TIMEOUT_SECONDS` | `600` | How long an instance's `user_data` script may run |
 | `FLOCI_OCI_SERVICES_COMPUTE_TERMINATED_RETENTION_SECONDS` | `3600` | How long a `TERMINATED` instance stays readable |
 | `FLOCI_OCI_SERVICES_PSQL_ENABLED` | `true` | Enable/disable Database with PostgreSQL |

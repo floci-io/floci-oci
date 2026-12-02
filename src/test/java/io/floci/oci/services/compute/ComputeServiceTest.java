@@ -24,6 +24,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -430,6 +434,125 @@ class ComputeServiceTest {
         assertEquals(0, mock.listImages(COMPARTMENT, null, null, null, "VM.Nope", null, null, null).size());
         assertEquals(List.of("VM.Standard.A1.Flex"), mock.listShapes(COMPARTMENT, null, "VM.Standard.A1.Flex")
                 .stream().map(ComputeCatalog.Shape::name).toList());
+    }
+
+    @Test
+    void listsSortTimeCreatedByInstantNotByText() {
+        String whole = "2026-01-01T00:00:01Z";
+        String later = "2026-01-01T00:00:01.500Z";
+        for (String time : List.of(whole, later)) {
+            StoredInstance instance = new StoredInstance();
+            instance.setId("ocid1.instance.oc1.iad." + time);
+            instance.setCompartmentId(COMPARTMENT);
+            instance.setDisplayName("web");
+            instance.setLifecycleState("RUNNING");
+            instance.setTimeCreated(time);
+            instances.put(instance.getId(), instance);
+            vnicAttachments.put("va-" + time, new StoredVnicAttachment("va-" + time, instance.getId(), COMPARTMENT,
+                    AD, SUBNET, VNIC, null, 0, "ATTACHED", time));
+            bootAttachments.put("ba-" + time, new StoredBootVolumeAttachment("ba-" + time, instance.getId(),
+                    "bv-" + time, COMPARTMENT, AD, null, "ATTACHED", time, time));
+        }
+
+        assertEquals(List.of("ocid1.instance.oc1.iad." + later, "ocid1.instance.oc1.iad." + whole),
+                ids(mock.list(COMPARTMENT, null, null, null, null, null)));
+        assertEquals(List.of("ocid1.instance.oc1.iad." + whole, "ocid1.instance.oc1.iad." + later),
+                ids(mock.list(COMPARTMENT, null, null, null, "TIMECREATED", "ASC")));
+        assertEquals(List.of("va-" + whole, "va-" + later),
+                mock.listVnicAttachments(COMPARTMENT, null, null, null).stream().map(StoredVnicAttachment::id).toList());
+        assertEquals(List.of("ba-" + whole, "ba-" + later), mock.listBootVolumeAttachments(AD, COMPARTMENT, null, null)
+                .stream().map(StoredBootVolumeAttachment::id).toList());
+    }
+
+    @Test
+    void aLongUserDataScriptNeverHoldsBackStopOrTerminate() throws Exception {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
+            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config,
+                    null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                    ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
+            CountDownLatch scriptStarted = new CountDownLatch(1);
+            CountDownLatch scriptInterrupted = new CountDownLatch(1);
+            when(manager.runUserData(any(), anyString())).thenAnswer(call -> {
+                scriptStarted.countDown();
+                try {
+                    new CountDownLatch(1).await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException expected) {
+                    // STOP cancels the run; the container stop ends the script itself.
+                    scriptInterrupted.countDown();
+                    Thread.currentThread().interrupt();
+                }
+                return -1;
+            });
+            Map<String, Object> details = details();
+            details.put("metadata", Map.of("user_data",
+                    Base64.getEncoder().encodeToString("#!/bin/sh\nsleep 900\n".getBytes(StandardCharsets.UTF_8))));
+            String id = async.launch(details).instance().getId();
+            assertTrue(scriptStarted.await(10, TimeUnit.SECONDS), "the user_data runs once the instance is RUNNING");
+            assertEquals("RUNNING", async.get(id).getLifecycleState());
+
+            async.action(id, "STOP", null);
+            assertTrue(scriptInterrupted.await(10, TimeUnit.SECONDS), "STOP cancels the user_data run");
+            awaitState(async, id, "STOPPED");
+            verify(manager).stop(any());
+
+            async.action(id, "START", null);
+            awaitState(async, id, "RUNNING");
+            String workRequestId = async.terminate(id, null, null);
+            awaitState(async, id, "TERMINATED");
+            assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
+            verify(manager, times(1)).runUserData(any(), anyString());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void userDataThatEndsAfterTerminateChangesNothing() throws Exception {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
+            ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, config,
+                    null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                    ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
+            CountDownLatch scriptStarted = new CountDownLatch(1);
+            CountDownLatch scriptEnded = new CountDownLatch(1);
+            when(manager.runUserData(any(), anyString())).thenAnswer(call -> {
+                scriptStarted.countDown();
+                try {
+                    new CountDownLatch(1).await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException expected) {
+                    // TERMINATE cancels the run; the container removal ends the script itself.
+                    Thread.currentThread().interrupt();
+                } finally {
+                    scriptEnded.countDown();
+                }
+                return 0;
+            });
+            Map<String, Object> details = details();
+            details.put("metadata", Map.of("user_data",
+                    Base64.getEncoder().encodeToString("#!/bin/sh\nsleep 900\n".getBytes(StandardCharsets.UTF_8))));
+            String id = async.launch(details).instance().getId();
+            assertTrue(scriptStarted.await(10, TimeUnit.SECONDS));
+
+            async.terminate(id, null, null);
+            awaitState(async, id, "TERMINATED");
+            assertTrue(scriptEnded.await(10, TimeUnit.SECONDS));
+            StoredInstance after = async.get(id);
+            assertEquals("TERMINATED", after.getLifecycleState());
+            assertNull(after.getWorkRequestId());
+            verify(manager).remove(any());
+            verify(manager, times(1)).start(any(), any(), anyMap());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void awaitState(ComputeService service, String id, String state) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!state.equals(service.get(id).getLifecycleState()) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(state, service.get(id).getLifecycleState());
     }
 
     @Test
