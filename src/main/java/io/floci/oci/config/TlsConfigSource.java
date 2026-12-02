@@ -42,6 +42,9 @@ import java.util.Set;
  */
 public class TlsConfigSource implements ConfigSource {
 
+    /** floci-oci's default port, the {@code @WithDefault} of {@code EmulatorConfig.port()}. */
+    static final String DEFAULT_PORT = "4599";
+
     private static final Logger LOG = Logger.getLogger(TlsConfigSource.class);
 
     public static final String SELF_SIGNED_CERT_NAME = "floci-selfsigned.crt";
@@ -119,7 +122,7 @@ public class TlsConfigSource implements ConfigSource {
         properties.put("quarkus.http.ssl.certificate.files", certPath);
         properties.put("quarkus.http.ssl.certificate.key-files", keyPath);
         // When TLS is enabled, Quarkus HTTP and HTTPS run on internal ports.
-        // A TlsProxyServer (NetServer) listens on the public Floci port (4566)
+        // A TlsProxyServer (NetServer) listens on the public floci-oci port (4599 by default)
         // and does protocol detection to route HTTP and HTTPS to the correct backend.
         properties.put("quarkus.http.insecure-requests", "enabled");
         properties.put("quarkus.http.host", "127.0.0.1");
@@ -127,7 +130,12 @@ public class TlsConfigSource implements ConfigSource {
         properties.put("quarkus.http.ssl-port", "4511");
 
         LOG.infov("TLS: HTTPS enabled — proxy will listen on port {0} (HTTP+HTTPS), cert={1}",
-                resolveProperty("floci-oci.port", "4566"), certPath);
+                publicPort(), certPath);
+    }
+
+    /** The public port the TLS proxy listens on, as configured, or floci-oci's default 4599. */
+    static String publicPort() {
+        return resolveProperty("floci-oci.port", DEFAULT_PORT);
     }
 
     /** Where the self-signed certificate and its key are kept: {@code {persistent-path}/tls}. */
