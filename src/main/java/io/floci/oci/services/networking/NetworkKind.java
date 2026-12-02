@@ -19,7 +19,12 @@ public enum NetworkKind {
     NETWORK_SECURITY_GROUP("networkSecurityGroups", "networksecuritygroup"),
     DHCP_OPTIONS("dhcps", "dhcpoptions"),
     /** Not in {@link #COLLECTIONS}: VNICs are created by the services that attach them, never by CRUD. */
-    VNIC("vnics", "vnic");
+    VNIC("vnics", "vnic"),
+    /**
+     * A VNIC's secondary private IP. Not in {@link #COLLECTIONS}: private IPs have their own
+     * operations, and a VNIC's primary private IP is a view of the VNIC, never stored.
+     */
+    PRIVATE_IP("privateIps", "privateip");
 
     /** The JAX-RS path regex matching every collection, for one generic CRUD resource. */
     public static final String COLLECTIONS =

@@ -10,13 +10,15 @@ floci-oci serves it on port 4599 with the other services.
 
 | Area | Operations |
 |---|---|
-| Instances | `LaunchInstance`, `GetInstance`, `ListInstances`, `UpdateInstance`, `TerminateInstance` |
+| Instances | `LaunchInstance`, `GetInstance`, `ListInstances`, `UpdateInstance`, `TerminateInstance`, `ChangeInstanceCompartment` |
 | Power | `InstanceAction` with `START`, `STOP`, `SOFTSTOP`, `RESET`, `SOFTRESET` |
-| Attachments | `GetVnicAttachment`, `ListVnicAttachments`, `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
+| VNIC attachments | `AttachVnic`, `GetVnicAttachment`, `ListVnicAttachments`, `DetachVnic` |
+| Boot volume attachments | `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
 | Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume`, `GetVolumeBackupPolicyAssetAssignment` (always empty) |
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
-| Catalog | `GetImage`, `ListImages`, `ListShapes` |
+| Images | `GetImage`, `ListImages`, `CreateImage`, `UpdateImage`, `DeleteImage`, `ChangeImageCompartment` |
+| Shapes | `ListShapes` |
 | Work requests | `GetWorkRequest`, `ListWorkRequestErrors`, `ListWorkRequestLogs` on `/20160918/workRequests/{id}`, `/errors` and `/logs` (logs are always empty) |
 | Metadata service | `GET /opc/v1/...` and `/opc/v2/...`: `instance/`, `instance/<field>`, `instance/metadata/<key>`, `instance/regionInfo/<key>`, `vnics/`, `identity/cert.pem`, `identity/key.pem`, `identity/intermediate.pem` |
 | Instance principals | The auth service's X.509 federation, `POST /v1/x509` |
@@ -25,6 +27,38 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 `subnetId`). Networking serves it on `GetVnic` and `UpdateVnic` (see
 [Networking](networking.md#vnics)), which is what the Terraform provider reads back for
 `private_ip`, `public_ip`, `hostname_label` and `create_vnic_details`.
+
+## Secondary VNICs
+
+`AttachVnic` adds a secondary VNIC on the subnet in `createVnicDetails.subnetId` to a `RUNNING` or
+`STOPPED` instance. Networking creates it with `isPrimary: false`, in the instance's compartment
+(inferred), with the requested `privateIp` or the next free address of its subnet, and the
+attachment is `ATTACHED` at once (OCI passes through `ATTACHING`). `DetachVnic` deletes the VNIC
+and the attachment is `DETACHED` at once; terminating the instance detaches every VNIC it has. The
+metadata service's `vnics/` lists the primary VNIC first, then the secondary ones. Every VNIC's
+private IPs, including secondary ones added with `CreatePrivateIp`, are on Networking's
+[`ListPrivateIps`](networking.md#private-ips).
+
+A secondary VNIC exists in the API only: the instance's container stays on its one Docker network,
+nothing answers on the secondary VNIC's address and the guest has no interface for it.
+
+- A virtual machine has one physical NIC, so `nicIndex` is `0` (vnic_attachment.go); another value
+  is `400 InvalidParameter`.
+- An instance holds at most its shape config's `maxVnicAttachments`, the primary VNIC included
+  (`400 LimitExceeded`, inferred).
+- The primary VNIC cannot be detached (`409 Conflict`, inferred). A VNIC on a VLAN (`vlanId`
+  without a subnet) is `501 MethodNotImplemented`.
+- `AttachVnic` answers `200` with the attachment and its `etag`, `DetachVnic` `204` (inferred).
+
+## Moving an instance
+
+`ChangeInstanceCompartment` answers `202` with the instance's new `etag` and a work request that is
+`SUCCEEDED` at once (the status code is inferred). The instance moves with its VNIC, boot volume
+and volume attachments; its VNICs, boot volume and block volumes stay in their compartments, as
+Oracle's documentation for moving instances describes. The Terraform provider finds the primary VNIC
+by listing the attachments in the instance's compartment, which is why they move (inferred). An
+instance that is `TERMINATING` or `TERMINATED` is `409 IncorrectState`. The next instance principal
+certificate names the new compartment.
 
 ## How an instance runs
 
@@ -111,8 +145,8 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   launch that was running terminates the instance; a `RUNNING` instance has its container started
   (or created) again, on its old SSH port; a terminate that was running finishes.
 - **State reset.** `POST /_floci-oci/state/reset` removes every instance container, including one
-  a power action still in flight starts after the reset, every boot volume image and every block
-  volume's Docker volume.
+  a power action still in flight starts after the reset, every boot volume image, every block
+  volume's Docker volume and every custom image's Docker image.
 
 With `FLOCI_OCI_SERVICES_COMPUTE_MOCK=true` nothing touches Docker: instances are `RUNNING` as
 soon as they are launched, power actions and terminate take effect at once, the VNIC gets the
@@ -211,7 +245,8 @@ User data that is not a YAML mapping is not run.
   `sourceDetails` is echoed with `sourceType: image`; with only the deprecated top-level `imageId`,
   it is built from it.
 - The work request resource has `entityType: instance` (`CREATED`, `UPDATED` or `DELETED`).
-  Launch's work request finishes when the instance is `RUNNING`; update's is `SUCCEEDED` at once.
+  Launch's work request finishes when the instance is `RUNNING`. Update's is `SUCCEEDED` at once,
+  except for a shape change in real mode (see below).
 - Platform images carry no `compartmentId`, which the Terraform provider expects of official
   images.
 - An instance action that is not emulated (`SENDDIAGNOSTICINTERRUPT`, `DIAGNOSTICREBOOT`,
@@ -223,7 +258,8 @@ User data that is not a YAML mapping is not run.
   (`FAULT-DOMAIN-1` when left out).
 - `shape` must be in the catalog below and `shapeConfig` within its range; a fixed shape takes no
   other size.
-- The image must be one of the platform images (`400 RelatedResourceNotAuthorizedOrNotFound`).
+- The image must be a platform image or an `AVAILABLE` custom image
+  (`400 RelatedResourceNotAuthorizedOrNotFound`).
   A `sourceType: bootVolume` launch needs a boot volume that exists and is not `TERMINATED`
   (`400 RelatedResourceNotAuthorizedOrNotFound`), in the launch's availability domain
   (`400 InvalidParameter`), and attached to no instance (`409 Conflict`).
@@ -261,6 +297,42 @@ Images (`ListImages` filters on `operatingSystem`, `operatingSystemVersion`, `di
 
 Image OCIDs are derived from the region and the name, so they are the same on every run.
 
+## Custom images
+
+`CreateImage` takes an image of a `RUNNING` or `STOPPED` instance (`instanceId`) into
+`compartmentId`. The image keeps the operating system, version and default user of the platform
+image the instance came from, and its `baseImageId` is the instance's image. `ListImages` lists a
+compartment's custom images beside the platform images, and a launch with `sourceType: image` takes
+one like a platform image.
+
+- **Real mode.** The image is `PROVISIONING` while the instance's container, running or stopped, is
+  committed to a local Docker image, then `AVAILABLE`, and the work request (`entityType: image`)
+  `SUCCEEDED`. The commit waits for the instance's pending power or volume changes and runs before
+  later ones. The instance keeps running; OCI stops it while the image is taken. An instance whose
+  container is gone is imaged from its boot volume's committed image. When the commit fails the
+  image is `DELETED` and its work request `FAILED` (OCI has no failed image state; inferred), and a
+  restart of floci-oci during a commit ends the same way.
+- **Launching from a custom image** copies the image to the new boot volume first, so the instance
+  keeps its files when the image is deleted later, and every container created again for it starts
+  from that copy.
+- **Mock mode.** The image is `AVAILABLE` at once.
+- `UpdateImage` changes the display name, `operatingSystem`, `operatingSystemVersion` and the tags,
+  and `ChangeImageCompartment` moves the image at once (`200` with its `etag`; the SDKs declare no
+  work request). Both check `if-match`.
+- `DeleteImage` makes the image `DELETED` at once and removes its Docker image; the image stays
+  readable as `DELETED`, and `ListImages` shows it only with `lifecycleState=DELETED` (inferred). An
+  image still `PROVISIONING` cannot be deleted, nor one that an instance launched from it and still
+  `PROVISIONING` has not copied yet (`409 IncorrectState`, inferred). A launch from a boot volume
+  works after its image is deleted.
+- A platform image belongs to Oracle: `UpdateImage`, `DeleteImage` and `ChangeImageCompartment` on
+  one are `404 NotAuthorizedOrNotFound` (inferred).
+- `CreateImage` answers `200` with the image, its `etag` and `opc-work-request-id`, `DeleteImage`
+  `204` (inferred). `launchMode` defaults to `PARAVIRTUALIZED`, the instances' own mode. The size is
+  the platform image's (inferred).
+- Importing an image from Object Storage (`imageSourceDetails`) is `501 MethodNotImplemented`;
+  exporting one is not served.
+- A compartment that holds a custom image that is not `DELETED` cannot be deleted.
+
 Shapes (the series come from the Compute service limits; the processor descriptions and the
 bounds are inferred):
 
@@ -292,8 +364,14 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
 
 ## Notes and limitations
 
-- Shape changes on `UpdateInstance` are recorded and returned; the running container keeps the
-  limits it was started with.
+- A shape change on `UpdateInstance` sets the container's memory and CPU limits in place, so its
+  processes keep running; on OCI a running instance reboots to change shape. Its work request is
+  `IN_PROGRESS` until Docker has applied the limits. When Docker refuses them, the work request is
+  `FAILED` with Docker's error. The instance record follows the latest shape change: when it
+  succeeds the instance has the shape it asked for, and when Docker refuses it the instance takes
+  back the shape its container last took; an earlier change that a later one overtook only closes
+  its work request (inferred). A shape change still waiting when floci-oci restarts is applied
+  after the restart, and fails its work request if the instance did not survive it.
 - The Terraform provider waits on an update's work request through its shared work request
   client, which has no host override: an update that changes `shape`, `shape_config` or
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.
@@ -301,5 +379,5 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   volumes above); on real OCI it does not.
 - Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
-  and pools, console connections and history, secondary VNICs, custom images, `ChangeInstanceCompartment`,
-  MIME multipart user data, IPv6.
+  and pools, console connections and history, image import and export, MIME multipart user data, IPv6,
+  and a data path for secondary VNICs (see [Secondary VNICs](#secondary-vnics)).

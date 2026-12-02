@@ -112,7 +112,7 @@ public class ComputeMetadataController {
         }
         Object root = switch (parts.get(0)) {
             case "instance" -> instanceDocument(instance);
-            case "vnics" -> List.of(vnics.metadata(instance.getVnicId()));
+            case "vnics" -> service.attachedVnicIds(instance).stream().map(vnics::metadata).toList();
             default -> null;
         };
         Object node = root;
