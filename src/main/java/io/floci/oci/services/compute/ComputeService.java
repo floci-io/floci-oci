@@ -1146,15 +1146,16 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private void runRemount(String id) {
         StoredInstance current = snapshot(id);
         if (current == null || !"RUNNING".equals(current.getLifecycleState())) {
-            settleAttachments(id, true);
+            settleAttachments(id, true, null);
             return;
         }
+        MountPlan plan = mountPlan(id);
         try {
             manager.commitBootVolume(current);
-            startContainer(current);
+            startContainer(current, plan);
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not change the volumes of compute instance {0}", id);
-            settleAttachments(id, false);
+            settleAttachments(id, false, plan.pending());
             if (manager.resume(current).isEmpty()) {
                 try {
                     startContainer(current);
@@ -1164,15 +1165,37 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
             return;
         }
-        settleAttachments(id, true);
+        settleAttachments(id, true, plan.pending());
+    }
+
+    /**
+     * The volumes a new container of the instance mounts, and the attachment changes (ATTACHING and
+     * DETACHING) that container carries out, read together so a change made while the container is
+     * created is left for its own remount.
+     */
+    private record MountPlan(List<StoredVolumeAttachment> mounted, Set<String> pending) {
+    }
+
+    private synchronized MountPlan mountPlan(String instanceId) {
+        Set<String> pending = new HashSet<>();
+        for (StoredVolumeAttachment attachment : attachmentsOf(instanceId)) {
+            if ("ATTACHING".equals(attachment.lifecycleState()) || "DETACHING".equals(attachment.lifecycleState())) {
+                pending.add(attachment.id());
+            }
+        }
+        return new MountPlan(mountedAttachments(instanceId), pending);
     }
 
     /**
      * Ends the instance's pending attachment changes: ATTACHING becomes ATTACHED and DETACHING
-     * DETACHED when {@code succeeded}, and the other way round when not.
+     * DETACHED when {@code succeeded}, and the other way round when not. With {@code only}, just the
+     * changes a completed remount carried out; null settles every pending change.
      */
-    private synchronized void settleAttachments(String instanceId, boolean succeeded) {
+    private synchronized void settleAttachments(String instanceId, boolean succeeded, Set<String> only) {
         for (StoredVolumeAttachment attachment : attachmentsOf(instanceId)) {
+            if (only != null && !only.contains(attachment.id())) {
+                continue;
+            }
             String settled = switch (attachment.lifecycleState()) {
                 case "ATTACHING" -> succeeded ? "ATTACHED" : "DETACHED";
                 case "DETACHING" -> succeeded ? "DETACHED" : "ATTACHED";
@@ -1384,14 +1407,15 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * ATTACHED volume attachments mounted, and records its address, port and mounts.
      */
     private void startContainer(StoredInstance instance) {
+        startContainer(instance, mountPlan(instance.getId()));
+    }
+
+    private void startContainer(StoredInstance instance, MountPlan plan) {
         ComputeCatalog.Image image = ComputeCatalog.IMAGES.stream()
                 .filter(i -> i.id(ociContext.realm(), ociContext.regionCode()).equals(instance.getImageId()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("Unknown image " + instance.getImageId()));
-        List<StoredVolumeAttachment> mounted;
-        synchronized (this) {
-            mounted = mountedAttachments(instance.getId());
-        }
+        List<StoredVolumeAttachment> mounted = plan.mounted();
         List<ComputeInstanceManager.VolumeMount> mounts = mounted.stream()
                 .map(va -> new ComputeInstanceManager.VolumeMount(va.volumeId(), va.mountPath(), va.readOnly()))
                 .toList();
@@ -1514,9 +1538,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      */
     private void startOrResume(StoredInstance current) {
         if (mountsChanged(current)) {
+            MountPlan plan = mountPlan(current.getId());
             manager.commitBootVolume(current);
-            startContainer(current);
-            settleAttachments(current.getId(), true);
+            startContainer(current, plan);
+            settleAttachments(current.getId(), true, plan.pending());
             return;
         }
         Optional<String> ip = manager.resume(current);

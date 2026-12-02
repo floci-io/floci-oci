@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -266,6 +267,31 @@ class ComputeVolumeServiceTest {
         assertEquals("SUCCEEDED", workRequests.get(ComputeService.WR_SERVICE, detachWorkRequest).getStatus());
         verify(manager, times(3)).start(any(), any(), anyMap(), mounts.capture());
         assertEquals(List.of(), mounts.getValue());
+    }
+
+    @Test
+    void aDetachMadeWhileTheContainerIsCreatedWaitsForItsOwnRemount() {
+        String instance = real.launch(launchDetails()).instance().getId();
+        String first = real.createVolume(volumeDetails()).getId();
+        String second = real.createVolume(volumeDetails()).getId();
+        String early = real.attachVolume(attach(instance, first)).attachment().id();
+        List<String> earlyStateAtItsRemount = new ArrayList<>();
+        int[] starts = {0};
+        when(manager.start(any(), any(), anyMap(), anyList())).thenAnswer(call -> {
+            starts[0]++;
+            if (starts[0] == 1) {
+                real.detachVolume(early, null);
+            } else if (starts[0] == 2) {
+                earlyStateAtItsRemount.add(real.getVolumeAttachment(early).lifecycleState());
+            }
+            return new ComputeInstanceManager.Started("172.18.0.9", 12200);
+        });
+
+        real.attachVolume(attach(instance, second));
+
+        assertEquals(List.of("DETACHING"), earlyStateAtItsRemount,
+                "the remount that started before the detach does not report it done");
+        assertEquals("DETACHED", real.getVolumeAttachment(early).lifecycleState());
     }
 
     @Test
