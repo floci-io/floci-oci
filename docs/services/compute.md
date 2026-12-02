@@ -41,7 +41,9 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   package manager if the image lacks them, so the first boot needs network access to the package
   repositories. It creates the image's default user, `opc` on Oracle Linux and `ubuntu` on
   Ubuntu (Oracle's Platform Images page), with passwordless `sudo` and
-  `metadata.ssh_authorized_keys` in its `~/.ssh/authorized_keys`, then starts `sshd`. Port 22 is
+  `metadata.ssh_authorized_keys` added to its `~/.ssh/authorized_keys` (keys already there stay, so
+  a container created again from its committed filesystem keeps keys added in the guest), then
+  starts `sshd`. Port 22 is
   published on a host port from `ssh-base-port`..`ssh-max-port` (`12200..12299`). The port is not
   part of the OCI `Instance` shape; floci-oci logs it when the instance starts:
 

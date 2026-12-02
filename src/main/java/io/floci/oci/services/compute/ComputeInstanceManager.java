@@ -418,13 +418,28 @@ public class ComputeInstanceManager {
                 "mkdir -p /etc/sudoers.d",
                 "printf '%s ALL=(ALL) NOPASSWD:ALL\\n' \"$FLOCI_USER\" > /etc/sudoers.d/90-floci-users",
                 "chmod 440 /etc/sudoers.d/90-floci-users",
-                "home=$(getent passwd \"$FLOCI_USER\" | cut -d: -f6)",
-                "mkdir -p \"$home/.ssh\"",
-                "printf '%s\\n' \"$FLOCI_SSH_KEYS\" > \"$home/.ssh/authorized_keys\"",
-                "chmod 700 \"$home/.ssh\" && chmod 600 \"$home/.ssh/authorized_keys\"",
+                "home=$(getent passwd \"$FLOCI_USER\" | cut -d: -f6)"));
+        lines.addAll(authorizedKeysLines());
+        lines.addAll(List.of(
                 "chown -R \"$FLOCI_USER\" \"$home/.ssh\"",
                 "[ -x /usr/sbin/sshd ] || exit 4"));
         return List.of("sh", "-c", String.join("\n", lines));
+    }
+
+    /**
+     * Adds each of {@code $FLOCI_SSH_KEYS} that {@code $home/.ssh/authorized_keys} lacks, keeping the
+     * keys already there: provisioning runs again whenever the container is created again from its
+     * committed filesystem, and must not drop keys that cloud-config or the guest's users added.
+     */
+    static List<String> authorizedKeysLines() {
+        return List.of(
+                "mkdir -p \"$home/.ssh\"",
+                "touch \"$home/.ssh/authorized_keys\"",
+                "printf '%s\\n' \"$FLOCI_SSH_KEYS\" | while IFS= read -r key; do",
+                "  [ -z \"$key\" ] || grep -qxF \"$key\" \"$home/.ssh/authorized_keys\""
+                        + " || printf '%s\\n' \"$key\" >> \"$home/.ssh/authorized_keys\"",
+                "done",
+                "chmod 700 \"$home/.ssh\" && chmod 600 \"$home/.ssh/authorized_keys\"");
     }
 
     static List<String> userDataScript(int timeoutSeconds) {

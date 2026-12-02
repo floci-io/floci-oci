@@ -12,13 +12,17 @@ import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -87,6 +91,24 @@ class ComputeInstanceManagerTest {
         verify(lifecycle).ensureVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.data");
         verify(spec).withNamedVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.data", "/mnt/oraclevdb", false);
         verify(spec).withNamedVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.logs", "/mnt/oraclevdc", true);
+    }
+
+    @Test
+    void provisioningAgainKeepsKeysAddedInTheGuest(@TempDir Path home) throws Exception {
+        Files.createDirectories(home.resolve(".ssh"));
+        Files.writeString(home.resolve(".ssh/authorized_keys"), "ssh-ed25519 AAAA from-cloud-config\n");
+        String script = "set -u\nhome=" + home + "\n" + String.join("\n", ComputeInstanceManager.authorizedKeysLines());
+
+        ProcessBuilder withKeys = new ProcessBuilder("sh", "-c", script).redirectErrorStream(true);
+        withKeys.environment().put("FLOCI_SSH_KEYS", "ssh-ed25519 AAAA metadata\nssh-ed25519 AAAA from-cloud-config");
+        for (int run = 0; run < 2; run++) {
+            Process process = withKeys.start();
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes()));
+        }
+
+        assertEquals(List.of("ssh-ed25519 AAAA from-cloud-config", "ssh-ed25519 AAAA metadata"),
+                Files.readAllLines(home.resolve(".ssh/authorized_keys")));
     }
 
     @Test
