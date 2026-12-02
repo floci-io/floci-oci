@@ -210,6 +210,12 @@ public class CertificateGenerator {
             // Add Basic Constraints — a trust anchor must be a CA so clients accept it as one.
             certBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(asCa));
 
+            // Subject Key Identifier: OpenSSL in strict mode (Python 3.13's default context
+            // among others) rejects a CA without one ("Missing Subject Key Identifier"), and
+            // certificates issued by this one carry an Authority Key Identifier that matches it.
+            certBuilder.addExtension(Extension.subjectKeyIdentifier, false,
+                    new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
+
             // Signed with the subject's own private key. For generateCertificate() the issuer DN is
             // a cosmetic Amazon DN (mimicking ACM); for generateSelfSignedCertificate() issuer ==
             // subject, so the cert is a valid self-signed trust anchor.

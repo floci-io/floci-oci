@@ -3,6 +3,7 @@ package io.floci.oci.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.core.tls.CertificateGenerator;
 import io.floci.oci.core.tls.KeyAlgorithm;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -65,8 +66,8 @@ public class TlsConfigSource implements ConfigSource {
 
         // BouncyCastle may not be registered yet — this ConfigSource runs before CDI (@Startup beans)
         // and before quarkus-security's runtime provider registration. Register it up front so BOTH
-        // certificate parsing (isSelfSigned/parseCertificate) and generation work; otherwise
-        // parseCertificate fails "no such provider: BC", isSelfSigned returns false, and the persisted
+        // certificate parsing (usableAsTrustAnchor/parseCertificate) and generation work; otherwise
+        // parseCertificate fails "no such provider: BC", usableAsTrustAnchor returns false, and the persisted
         // self-signed certificate is needlessly regenerated on every restart.
         ensureBouncyCastleRegistered();
 
@@ -93,9 +94,10 @@ public class TlsConfigSource implements ConfigSource {
                 currentHostnames.addAll(customHostnames);
                 
                 // Regenerate when the hostname config changed, or when the existing certificate
-                // is a legacy non-self-signed cert (issuer != subject) — those cannot serve as a
-                // trust anchor for clients that install them, so an upgrade must replace them.
-                if (hostnameConfigChanged(tlsDir, currentHostnames) || !isSelfSigned(certFile)) {
+                // cannot serve as a trust anchor: a legacy non-self-signed cert (issuer != subject),
+                // or one without a Subject Key Identifier, which strict OpenSSL clients reject as a
+                // CA. An upgrade must replace both.
+                if (hostnameConfigChanged(tlsDir, currentHostnames) || !usableAsTrustAnchor(certFile)) {
                     generateSelfSignedCert(tlsDir, certFile, keyFile);
                 } else {
                     // Configuration unchanged - reuse existing certificate
@@ -218,13 +220,16 @@ public class TlsConfigSource implements ConfigSource {
 
     /**
      * Returns {@code true} if the certificate at {@code certFile} is genuinely self-signed
-     * (issuer == subject) and therefore usable as a trust anchor. Legacy Floci certs carried a
-     * cosmetic Amazon issuer DN and return {@code false} here, triggering regeneration on upgrade.
+     * (issuer == subject) and carries a Subject Key Identifier, and is therefore usable as a trust
+     * anchor, also by strict OpenSSL clients and as the issuer of sidecar certificates. Legacy Floci
+     * certs carried a cosmetic Amazon issuer DN, and older self-signed ones no Subject Key
+     * Identifier; both return {@code false} here, triggering regeneration on upgrade.
      */
-    private boolean isSelfSigned(Path certFile) {
+    static boolean usableAsTrustAnchor(Path certFile) {
         try {
             X509Certificate cert = new CertificateGenerator().parseCertificate(Files.readString(certFile));
-            return cert.getIssuerX500Principal().equals(cert.getSubjectX500Principal());
+            return cert.getIssuerX500Principal().equals(cert.getSubjectX500Principal())
+                    && cert.getExtensionValue(Extension.subjectKeyIdentifier.getId()) != null;
         } catch (Exception e) {
             LOG.warnv("TLS: could not inspect existing certificate ({0}); regenerating", e.getMessage());
             return false;

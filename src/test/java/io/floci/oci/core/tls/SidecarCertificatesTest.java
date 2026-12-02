@@ -3,6 +3,10 @@ package io.floci.oci.core.tls;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.TlsConfigSource;
 import io.floci.oci.core.tls.SidecarCertificates.ServerCertificate;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,9 +28,11 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -72,6 +78,52 @@ class SidecarCertificatesTest {
         assertNotNull(leaf.getExtensionValue("2.5.29.35"), "authority key identifier");
         assertNotNull(leaf.getExtensionValue("2.5.29.14"), "subject key identifier");
         assertTrue(issued.privateKeyPem().contains("PRIVATE KEY"));
+    }
+
+    @Test
+    void theCaHasASubjectKeyIdentifierThatTheLeafsAuthorityKeyIdentifierNames() throws Exception {
+        ServerCertificate issued = certificates.issue(List.of("floci-oci-redis-abc"));
+        X509Certificate ca = parse(certificates.caPem());
+        X509Certificate leaf = parse(issued.certificatePem());
+
+        byte[] subjectKeyId = SubjectKeyIdentifier.getInstance(JcaX509ExtensionUtils.parseExtensionValue(
+                ca.getExtensionValue(Extension.subjectKeyIdentifier.getId()))).getKeyIdentifier();
+        byte[] authorityKeyId = AuthorityKeyIdentifier.getInstance(JcaX509ExtensionUtils.parseExtensionValue(
+                leaf.getExtensionValue(Extension.authorityKeyIdentifier.getId()))).getKeyIdentifier();
+        assertArrayEquals(subjectKeyId, authorityKeyId);
+    }
+
+    /**
+     * The chain passes OpenSSL's strict verification, which rejects a CA without a Subject Key
+     * Identifier and a leaf without an Authority Key Identifier. Runs where an OpenSSL 3 or later
+     * binary is on the PATH; LibreSSL has no equivalent check.
+     */
+    @Test
+    void theChainPassesOpensslStrictVerification(@TempDir Path dir) throws Exception {
+        assumeTrue(openssl3(), "no OpenSSL 3 or later binary on the PATH");
+        ServerCertificate issued = certificates.issue(List.of("floci-oci-redis-abc"));
+        Path ca = Files.writeString(dir.resolve("ca.pem"), issued.caPem());
+        Path leaf = Files.writeString(dir.resolve("leaf.pem"), issued.certificatePem());
+
+        Process verify = new ProcessBuilder("openssl", "verify", "-x509_strict", "-purpose", "sslserver",
+                "-CAfile", ca.toString(), leaf.toString()).redirectErrorStream(true).start();
+        String output = new String(verify.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(verify.waitFor(30, TimeUnit.SECONDS));
+        assertEquals(0, verify.exitValue(), output);
+    }
+
+    private static boolean openssl3() {
+        try {
+            Process version = new ProcessBuilder("openssl", "version").redirectErrorStream(true).start();
+            String output = new String(version.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (!version.waitFor(10, TimeUnit.SECONDS) || !output.startsWith("OpenSSL ")) {
+                return false;
+            }
+            return Integer.parseInt(output.substring("OpenSSL ".length()).split("\\.")[0]) >= 3;
+        } catch (Exception expected) {
+            // No openssl binary: the strict check is skipped.
+            return false;
+        }
     }
 
     @Test
