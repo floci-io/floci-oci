@@ -25,6 +25,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -322,11 +323,20 @@ public class ContainerInstancesController {
             }
         }
         if (a.get("healthChecks") != null) {
-            json.put("healthChecks", ContainerInstanceManager.mapList(a.get("healthChecks")).stream().map(check -> {
-                Map<String, Object> read = new LinkedHashMap<>(check);
-                read.put("status", "UNKNOWN");
-                return read;
-            }).toList());
+            List<Map<String, Object>> checks = ContainerInstanceManager.mapList(a.get("healthChecks"));
+            List<Map<String, Object>> read = new ArrayList<>();
+            for (int i = 0; i < checks.size(); i++) {
+                Map<String, Object> check = new LinkedHashMap<>(checks.get(i));
+                StoredContainer.HealthState health = i < container.getHealthStates().size()
+                        ? container.getHealthStates().get(i) : null;
+                check.put("status", health != null ? health.getStatus() : "UNKNOWN");
+                check.remove("statusDetails");
+                if (health != null && health.getStatusDetails() != null) {
+                    check.put("statusDetails", health.getStatusDetails());
+                }
+                read.add(check);
+            }
+            json.put("healthChecks", read);
         }
         if (container.getExitCode() != null) {
             json.put("exitCode", container.getExitCode());

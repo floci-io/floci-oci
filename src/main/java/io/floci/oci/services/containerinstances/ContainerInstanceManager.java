@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.UnaryOperator;
 
 /**
@@ -41,8 +42,9 @@ import java.util.function.UnaryOperator;
  * joins it with {@code --network container:<pause>}, the way containers of one OCI container
  * instance share localhost. Every volume of the instance is one named volume shared by the
  * containers that mount it: EMPTYDIR on disk, or on tmpfs for MEMORY, and CONFIGFILE seeded with
- * its files before any container starts, so {@code isReadOnly} is a read-only mount for each of
- * them. Flag-free mechanics only: the service decides when any of this runs.
+ * its files before any container starts, and an OCI_FSS_FILE_SYSTEM volume is the volume of its
+ * export, shared across instances, so {@code isReadOnly} is a read-only mount for each of them.
+ * Flag-free mechanics only: the service decides when any of this runs.
  */
 @ApplicationScoped
 public class ContainerInstanceManager {
@@ -53,9 +55,16 @@ public class ContainerInstanceManager {
     private static final int LOG_LIMIT_BYTES = 20 * 1024 * 1024;
     private static final Map<String, String> TMPFS = Map.of("type", "tmpfs", "device", "tmpfs");
     private static final String SEED_MOUNT = "/floci-config";
+    private static final String FSS = "OCI_FSS_FILE_SYSTEM";
+    /** fsGroup on a File Storage volume: rw-rw---- OR'd into the root's 0755, with setgid. */
+    private static final String FS_GROUP_PERMISSIONS = "2775";
 
     /** What Docker reports for one container. */
-    record ContainerState(boolean running, Integer exitCode, Instant finishedAt) {
+    record ContainerState(boolean running, Integer exitCode, Instant finishedAt, Instant startedAt) {
+
+        ContainerState(boolean running, Integer exitCode, Instant finishedAt) {
+            this(running, exitCode, finishedAt, null);
+        }
     }
 
     private final EmulatorConfig config;
@@ -76,6 +85,11 @@ public class ContainerInstanceManager {
         return ContainerStorageHelper.dockerName(config, "ci-" + instance.getId());
     }
 
+    /** The helper that runs the health checks in the pod's network namespace. */
+    String probeName(StoredContainerInstance instance) {
+        return podName(instance) + "-probe";
+    }
+
     String containerName(StoredContainer container) {
         return ContainerStorageHelper.dockerName(config, "ci-" + container.getId());
     }
@@ -90,10 +104,42 @@ public class ContainerInstanceManager {
         return ContainerStorageHelper.dockerName(config, "ci-" + instance.getId() + "-" + safe + "-" + shortHash(volume));
     }
 
+    /**
+     * The Docker volume of a File Storage export: one per tenancy and export OCID, so every
+     * instance of the tenancy that mounts the export shares it, and it outlives them all, as a
+     * file system outlives the instances that mount it. floci-oci has no File Storage service, so
+     * the export's contents live only here.
+     */
+    String fssVolumeName(StoredContainerInstance instance, Map<String, Object> volume) {
+        Object export = volume.get("export") instanceof Map<?, ?> reference ? reference.get("id") : null;
+        return ContainerStorageHelper.dockerName(config, "ci-fss-"
+                + hash(instance.getTenancyId() + "/" + export, 8));
+    }
+
+    /** The Docker volumes of the instance's File Storage volumes. */
+    List<String> fssVolumeNames(StoredContainerInstance instance) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
+            if (FSS.equals(volume.get("volumeType"))) {
+                names.add(fssVolumeName(instance, volume));
+            }
+        }
+        return names;
+    }
+
+    /** Removes a File Storage export's volume (a state reset); one that is gone is fine. */
+    void removeFssVolume(String name) {
+        lifecycle.deleteVolume(name);
+    }
+
     private static String shortHash(String text) {
+        return hash(text, 4);
+    }
+
+    private static String hash(String text, int bytes) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest, 0, 4);
+            return HexFormat.of().formatHex(digest, 0, bytes);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is always available", e);
         }
@@ -119,19 +165,24 @@ public class ContainerInstanceManager {
                     UnaryOperator<String> pullable) {
         try {
             for (StoredContainer container : containers) {
-                pull(instance, containerBuilder.resolveImage(pullable.apply(container.getImageUrl())));
+                String image = containerBuilder.resolveImage(pullable.apply(container.getImageUrl()));
+                pull(instance, image);
+                requireNonRoot(container, image);
             }
             String pause = podName(instance);
             lifecycle.removeIfExists(pause);
-            ContainerSpec pauseSpec = containerBuilder.newContainer(config.services().containerinstances().pauseImage())
+            ContainerBuilder.Builder pauseBuilder = containerBuilder.newContainer(
+                            config.services().containerinstances().pauseImage())
                     .withName(pause)
                     .withDockerNetwork(Optional.empty())
                     // The containers join this network namespace and so its resolver: Docker
                     // refuses --dns on a container started with --network container:<pause>.
                     .withEmbeddedDns()
-                    .withLabels(labels(instance, instance.getId()))
-                    .build();
+                    .withLabels(labels(instance, instance.getId()));
+            applyDnsConfig(pauseBuilder, instance);
+            ContainerSpec pauseSpec = pauseBuilder.build();
             lifecycle.createAndStart(pauseSpec);
+            startProbe(instance, containers);
             seedConfigVolumes(instance);
             for (StoredContainer container : containers) {
                 createAndStart(instance, container, pullable);
@@ -147,6 +198,173 @@ public class ContainerInstanceManager {
             }
             throw e;
         }
+    }
+
+    private static boolean hasHealthChecks(List<StoredContainer> containers) {
+        return containers.stream().anyMatch(container -> !mapList(container.getAttributes().get("healthChecks")).isEmpty());
+    }
+
+    /**
+     * Starts the health-check helper when any container has a health check: a container of the
+     * helper image that sleeps in the pod's network namespace, so a check reaches the containers on
+     * {@code localhost} as OCI's own checks do, whatever tools their images carry.
+     */
+    private void startProbe(StoredContainerInstance instance, List<StoredContainer> containers) {
+        if (!hasHealthChecks(containers)) {
+            return;
+        }
+        String probe = probeName(instance);
+        lifecycle.removeIfExists(probe);
+        ContainerSpec spec = containerBuilder.newContainer(config.services().containerinstances().helperImage())
+                .withName(probe)
+                .withNetworkMode("container:" + podName(instance))
+                .withEntrypoint(List.of("sleep"))
+                .withCmd(List.of("2147483647"))
+                .withLabels(labels(instance, instance.getId()))
+                .build();
+        lifecycle.createAndStart(spec);
+    }
+
+    /**
+     * Runs one HTTP or TCP health check in the helper: an HTTP GET of {@code localhost:<port><path>}
+     * with the check's headers, healthy on a 2xx or 3xx answer (busybox wget fails on 4xx and 5xx),
+     * or a TCP connect to {@code localhost:<port>}, each bounded by {@code timeoutInSeconds}.
+     */
+    ContainerHealthChecks.Result probe(StoredContainerInstance instance, Map<String, Object> check,
+                                       ContainerHealthChecks.Settings settings) {
+        int port = ((Number) check.get("port")).intValue();
+        String timeout = String.valueOf(settings.timeoutSeconds());
+        List<String> command = new ArrayList<>();
+        if ("HTTP".equals(check.get("healthCheckType"))) {
+            String path = String.valueOf(check.get("path"));
+            command.addAll(List.of("wget", "-q", "-O", "/dev/null", "-T", timeout));
+            for (Map<String, Object> header : mapList(check.get("headers"))) {
+                command.add("--header");
+                command.add(header.get("name") + ": " + header.get("value"));
+            }
+            command.add("http://127.0.0.1:" + port + (path.startsWith("/") ? path : "/" + path));
+        } else {
+            command.addAll(List.of("nc", "-z", "-w", timeout, "127.0.0.1", String.valueOf(port)));
+        }
+        ContainerLifecycleManager.ExecResult result = lifecycle.exec(probeName(instance), List.of(), command,
+                Duration.ofSeconds(settings.timeoutSeconds() + 5L));
+        if (result.succeeded()) {
+            return new ContainerHealthChecks.Result(true, null);
+        }
+        String output = (result.stderr() + " " + result.stdout()).strip();
+        String target = "HTTP".equals(check.get("healthCheckType")) ? command.get(command.size() - 1)
+                : "port " + port;
+        String details = result.exitCode() < 0 ? "timed out after " + settings.timeoutSeconds() + "s"
+                : output.isEmpty() ? "failed with exit code " + result.exitCode() : output;
+        return new ContainerHealthChecks.Result(false, settings.name() + " of " + target + ": " + details);
+    }
+
+    /**
+     * Stops a container whose health check failed under KILL, giving it the instance's
+     * gracefulShutdownTimeoutInSeconds; the restart policy then decides whether it runs again.
+     */
+    void killContainer(StoredContainerInstance instance, StoredContainer container) {
+        stop(containerName(container), shutdownTimeout(instance));
+    }
+
+    /**
+     * The instance's dnsConfig on the pause container, whose resolv.conf every container of the
+     * pod shares: {@code nameservers} replace Floci's embedded DNS (which stands in for the
+     * subnet's resolver when they are left out), {@code searches} and {@code options} are added.
+     */
+    private static void applyDnsConfig(ContainerBuilder.Builder pause, StoredContainerInstance instance) {
+        if (!(instance.getAttributes().get("dnsConfig") instanceof Map<?, ?> dns)) {
+            return;
+        }
+        List<String> nameservers = stringList(dns.get("nameservers"));
+        if (!nameservers.isEmpty()) {
+            pause.withDnsServers(nameservers);
+        }
+        List<String> searches = stringList(dns.get("searches"));
+        if (!searches.isEmpty()) {
+            pause.withDnsSearch(searches);
+        }
+        List<String> options = stringList(dns.get("options"));
+        if (!options.isEmpty()) {
+            pause.withDnsOptions(options);
+        }
+    }
+
+    /**
+     * {@code isNonRootUserCheckEnabled}: the SDK says the service "validates the container image at
+     * runtime to ensure that it is not going to run with UID 0 (root) and fails the container
+     * instance creation if the validation fails". The user is runAsUser when set, otherwise the
+     * image's {@code USER}; a named user other than {@code root} counts as non-root (inferred: the
+     * image's passwd file is not read).
+     */
+    private void requireNonRoot(StoredContainer container, String image) {
+        Map<String, Object> security = securityContext(container);
+        if (!Boolean.TRUE.equals(security.get("isNonRootUserCheckEnabled"))) {
+            return;
+        }
+        boolean root;
+        if (security.get("runAsUser") instanceof Number uid) {
+            root = uid.longValue() == 0;
+        } else {
+            String user = lifecycle.imageUser(image).trim();
+            String name = user.contains(":") ? user.substring(0, user.indexOf(':')) : user;
+            root = name.isEmpty() || "root".equals(name) || "0".equals(name);
+        }
+        if (root) {
+            throw new IllegalStateException("Container " + container.getDisplayName() + " (" + container.getId()
+                    + ") would run as root (UID 0), and its securityContext has isNonRootUserCheckEnabled");
+        }
+    }
+
+    private static Map<String, Object> securityContext(StoredContainer container) {
+        return container.getAttributes().get("securityContext") instanceof Map<?, ?> security
+                ? castMap(security) : Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Map<?, ?> map) {
+        return (Map<String, Object>) map;
+    }
+
+    /**
+     * The container's LinuxSecurityContext and the instance's {@code fsGroup}: runAsUser and
+     * runAsGroup as the Docker user, a read-only root filesystem, capabilities dropped and added by
+     * Docker's names (without {@code CAP_}), and fsGroup as a supplementary group of every
+     * container.
+     */
+    private static void applySecurityContext(ContainerBuilder.Builder builder, StoredContainerInstance instance,
+                                             StoredContainer container) {
+        Map<String, Object> security = securityContext(container);
+        if (security.get("runAsUser") instanceof Number uid) {
+            builder.withUser(security.get("runAsGroup") instanceof Number gid
+                    ? uid.longValue() + ":" + gid.longValue() : String.valueOf(uid.longValue()));
+        }
+        if (Boolean.TRUE.equals(security.get("isRootFileSystemReadonly"))) {
+            builder.withReadonlyRootfs(true);
+        }
+        if (security.get("capabilities") instanceof Map<?, ?> capabilities) {
+            List<String> drop = dockerCapabilities(capabilities.get("dropCapabilities"));
+            if (!drop.isEmpty()) {
+                builder.withCapDrop(drop.toArray(new String[0]));
+            }
+            List<String> add = dockerCapabilities(capabilities.get("addCapabilities"));
+            if (!add.isEmpty()) {
+                builder.withCapAdd(add.toArray(new String[0]));
+            }
+        }
+        if (instance.getAttributes().get("securityContext") instanceof Map<?, ?> podSecurity
+                && podSecurity.get("fsGroup") instanceof Number fsGroup) {
+            builder.withGroupAdd(String.valueOf(fsGroup.longValue()));
+        }
+    }
+
+    /** ContainerCapabilityTypeEnum names as Docker's: {@code CAP_NET_RAW} is {@code NET_RAW}. */
+    static List<String> dockerCapabilities(Object names) {
+        List<String> docker = new ArrayList<>();
+        for (String name : stringList(names)) {
+            docker.add(name.startsWith("CAP_") ? name.substring(4) : name);
+        }
+        return docker;
     }
 
     /**
@@ -250,15 +468,18 @@ public class ContainerInstanceManager {
                 builder.withNanoCpus((long) (vcpus.doubleValue() * 1_000_000_000L));
             }
         }
+        applySecurityContext(builder, instance, container);
         for (Map<String, Object> mount : mapList(a.get("volumeMounts"))) {
             String mountPath = String.valueOf(mount.get("mountPath"));
             Map<String, Object> volume = volume(instance, String.valueOf(mount.get("volumeName")));
             boolean readOnly = Boolean.TRUE.equals(mount.get("isReadOnly"));
-            String volumeName = volumeName(instance, String.valueOf(volume.get("name")));
+            String volumeName = FSS.equals(volume.get("volumeType")) ? fssVolumeName(instance, volume)
+                    : volumeName(instance, String.valueOf(volume.get("name")));
             switch (String.valueOf(volume.get("volumeType"))) {
                 case "EMPTYDIR" -> lifecycle.ensureVolume(volumeName,
                         "MEMORY".equals(volume.get("backingStore")) ? TMPFS : Map.of());
                 case "CONFIGFILE" -> lifecycle.ensureVolume(volumeName);
+                case FSS -> ensureFssVolume(instance, volumeName);
                 default -> throw new IllegalStateException("unhandled volume type " + volume.get("volumeType"));
             }
             builder.withNamedVolume(volumeName, mountPath, readOnly);
@@ -268,6 +489,23 @@ public class ContainerInstanceManager {
         lifecycle.startCreated(id, spec);
         container.setDockerName(name);
         LOG.infov("Started container {0} of container instance {1}", container.getId(), instance.getId());
+    }
+
+    /**
+     * Creates the export's volume when it is new. With the instance's {@code fsGroup}, the volume
+     * root becomes owned by that group with setgid and its permission bits OR'd with
+     * {@code rw-rw----}, as the SDK describes fsGroup for volumes that support it; only the root is
+     * changed, once per volume while floci-oci runs (inferred: fsGroupChangePolicy is not told
+     * apart).
+     */
+    private void ensureFssVolume(StoredContainerInstance instance, String volumeName) {
+        if (instance.getAttributes().get("securityContext") instanceof Map<?, ?> podSecurity
+                && podSecurity.get("fsGroup") instanceof Number fsGroup) {
+            lifecycle.ensureSharedVolume(volumeName, OptionalLong.of(0), OptionalLong.of(fsGroup.longValue()),
+                    Optional.of(FS_GROUP_PERMISSIONS), config.services().containerinstances().helperImage());
+        } else {
+            lifecycle.ensureVolume(volumeName);
+        }
     }
 
     private void copyFiles(String containerId, Map<String, byte[]> files) {
@@ -402,6 +640,7 @@ public class ContainerInstanceManager {
         for (StoredContainer container : containers) {
             failures.attempt(() -> stop(containerName(container), timeout));
         }
+        failures.attempt(() -> stop(probeName(instance), 0));
         failures.attempt(() -> stop(podName(instance), timeout));
         failures.throwIfAny();
     }
@@ -424,11 +663,15 @@ public class ContainerInstanceManager {
                       UnaryOperator<String> pullable) {
         String pause = podName(instance);
         boolean intact = lifecycle.findByName(pause).isPresent()
-                && containers.stream().allMatch(container -> lifecycle.findByName(containerName(container)).isPresent());
+                && containers.stream().allMatch(container -> lifecycle.findByName(containerName(container)).isPresent())
+                && (!hasHealthChecks(containers) || lifecycle.findByName(probeName(instance)).isPresent());
         if (!intact) {
             return startPod(instance, containers, pullable);
         }
         start(pause);
+        if (hasHealthChecks(containers)) {
+            start(probeName(instance));
+        }
         for (StoredContainer container : containers) {
             start(containerName(container));
         }
@@ -453,13 +696,17 @@ public class ContainerInstanceManager {
     }
 
     /**
-     * Removes the containers, the pause container and the instance's volumes. What is already
-     * gone is fine; any other failure is thrown once everything has been tried.
+     * Removes the containers, the pause container and the instance's volumes, keeping the volumes
+     * of File Storage exports, which other instances may mount. What is already gone is fine; any
+     * other failure is thrown once everything has been tried.
      */
     void removePod(StoredContainerInstance instance, List<StoredContainer> containers) {
         Failures failures = new Failures();
         removeContainers(failures, instance, containers);
         for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
+            if (FSS.equals(volume.get("volumeType"))) {
+                continue;
+            }
             String name = String.valueOf(volume.get("name"));
             failures.attempt(() -> lifecycle.deleteVolume(volumeName(instance, name)));
         }
@@ -472,6 +719,7 @@ public class ContainerInstanceManager {
         for (StoredContainer container : containers) {
             failures.attempt(() -> lifecycle.forceRemove(containerName(container)));
         }
+        failures.attempt(() -> lifecycle.forceRemove(probeName(instance)));
         failures.attempt(() -> lifecycle.forceRemove(podName(instance)));
         for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
             if ("CONFIGFILE".equals(volume.get("volumeType"))) {
@@ -515,7 +763,13 @@ public class ContainerInstanceManager {
             if (!running && finished != null && !finished.startsWith("0001-")) {
                 finishedAt = Instant.parse(finished);
             }
-            return new ContainerState(running, running || exitCode == null ? null : exitCode.intValue(), finishedAt);
+            Instant startedAt = null;
+            String started = state.getStartedAt();
+            if (started != null && !started.startsWith("0001-")) {
+                startedAt = Instant.parse(started);
+            }
+            return new ContainerState(running, running || exitCode == null ? null : exitCode.intValue(), finishedAt,
+                    startedAt);
         });
     }
 

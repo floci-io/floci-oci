@@ -40,12 +40,38 @@ back for `oci_container_instances_container_instance`.
 - **Containers.** `command` replaces the image's entrypoint and `arguments` its command, as the
   SDK describes them; `environmentVariables` and `workingDirectory` pass through.
   `resourceConfig.vcpusLimit` and `memoryLimitInGBs` become Docker CPU and memory limits.
+- **Security context.** A container's `securityContext` (`LINUX`) applies to its Docker
+  container: `runAsUser` and `runAsGroup` are the process user (`runAsGroup` needs `runAsUser`,
+  as the SDK says, or the create is `400 InvalidParameter`), `isRootFileSystemReadonly` makes `/`
+  read-only, and `capabilities.dropCapabilities` and `addCapabilities` are dropped and added by
+  Docker's names (`CAP_NET_RAW` is `NET_RAW`, `ALL` is all). With `isNonRootUserCheckEnabled`, a
+  container that would run as UID 0 (`runAsUser: 0`, or no `runAsUser` and an image without a
+  non-root `USER`) fails the start: the instance is `FAILED` with the reason in
+  `lifecycleDetails`, as the SDK describes. An image `USER` given by name counts as non-root
+  unless it is `root` (inferred: floci-oci does not read the image's passwd file). The
+  instance's `securityContext.fsGroup` is a supplementary group of every container.
+- **DNS.** The instance's `dnsConfig` goes on the pause container, whose `/etc/resolv.conf`
+  every container of the pod shares: `nameservers` replace floci-oci's embedded DNS (which
+  stands in for the subnet's resolver when they are left out), and `searches` and `options` are
+  the `search` and `options` lines.
 - **Volumes.** Each volume of the instance is one named Docker volume, shared by every container
   that mounts it and removed with the instance: `EMPTYDIR` on disk, or on tmpfs for
   `backingStore: MEMORY`; `CONFIGFILE` filled with its files before any container starts, so they
   appear at `<mountPath>/<path>/<fileName>`. A mount with `isReadOnly: true` is a read-only
   mount for every volume type. Volume names are case-sensitive: `Cache` and `cache` are two
   volumes. `subPath` is stored and returned but not applied.
+- **File Storage volumes.** floci-oci has no File Storage service, so an `OCI_FSS_FILE_SYSTEM`
+  volume is emulated as one named Docker volume per tenancy and export OCID (`export.id`):
+  every instance of the tenancy that mounts the same export shares its files, and the volume
+  outlives the instances, as a file system does; only a state reset removes it. The mount
+  target and export are taken by OCID as sent and not looked up (there is nothing to look them
+  up in), so two exports of one file system are two separate volumes. `security` and
+  `mountCommand` (NFS options, in-transit encryption) are stored and returned and have no
+  effect on a Docker volume; `subnetId`, when given, must exist in Networking. With the
+  instance's `securityContext.fsGroup`, the volume root is given to that group with the setgid
+  bit and `rw-rw----` added to its permissions, as the SDK describes; only the root is changed,
+  once per volume while floci-oci runs, so `fsGroupChangePolicy` makes no difference
+  (inferred).
 - **Work requests.** Create, delete, start, stop and restart return a work request that finishes
   when Docker has done the work; the instance is `CREATING` (or `UPDATING`, `DELETING`) until
   then. A pull or start failure leaves the instance `FAILED` with the error in
@@ -63,17 +89,36 @@ back for `oci_container_instances_container_instance`.
   check of an instance runs in turn with that instance's stop, start, restart and delete (each
   instance has its own queue, so a slow image pull for one never delays another), and restarts a
   container only while its instance is `ACTIVE` with nothing pending, so it never undoes a stop.
+- **Health checks.** A container's `HTTP` and `TCP` health checks (the only two types in the
+  SDK) run from a helper container (`busybox:1.36` by default, see
+  `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_HELPER_IMAGE`) that shares the pod's network namespace,
+  started only for an instance that has health checks. `HTTP` is a GET of
+  `http://localhost:<port><path>` with the check's `headers`, healthy on a 2xx or 3xx answer;
+  `TCP` is a connect to `localhost:<port>`; each gives up after `timeoutInSeconds`. A check runs
+  once the container has been up for `initialDelayInSeconds`, then every `intervalInSeconds`,
+  on the five-second check above (so an interval under five seconds acts as five). Its `status`
+  is `UNKNOWN` until the first run, `HEALTHY` after the first success, and `UNHEALTHY` after
+  `failureThreshold` consecutive failures, with the failure in `statusDetails` and in the
+  container's `lifecycleDetails`; once `UNHEALTHY` it needs `successThreshold` consecutive
+  successes to be `HEALTHY` again, as the SDK describes. Under `failureAction: KILL` (the
+  default, per the SDK) a check that reaches its failure threshold stops the container, with
+  `gracefulShutdownTimeoutInSeconds`, and the restart policy decides what happens next, as the
+  SDK says; `NONE` only reports. After a restart the streaks start again and the last status
+  stays until a run changes it. The SDK gives no defaults for the timings; floci-oci uses
+  Kubernetes' (inferred): no initial delay, every 10 seconds, a 1 second timeout, 1 success, 3
+  failures. Starting or restarting the instance resets every check to `UNKNOWN`.
 - **Logs.** `RetrieveLogs` returns the container's stdout and stderr as text (at most 20 MB).
   `isPrevious` is accepted and ignored.
 - **Restarts of floci-oci.** A create that was running is marked `FAILED`; an `ACTIVE` instance
   is started again; a delete that was running finishes.
 - **State reset.** `POST /_floci/state/reset` removes the pods and volumes of every tenancy
-  and region. A create or start still running when the reset arrives removes what it started
-  once it finishes.
+  and region, File Storage export volumes included. A create or start still running when the
+  reset arrives removes what it started once it finishes.
 
 With `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK=true` nothing touches Docker: instances and
 containers are `ACTIVE` as soon as they are created, work requests are `SUCCEEDED`, the VNIC gets
-the next free address of its subnet, and `RetrieveLogs` is empty.
+the next free address of its subnet, `RetrieveLogs` is empty, health checks stay `UNKNOWN`, and
+the security context and DNS settings are stored and returned only.
 
 ## Wire notes
 
@@ -99,6 +144,8 @@ the next free address of its subnet, and `RetrieveLogs` is empty.
   requested `privateIp` cannot be one of the subnet's reserved addresses (`400
   InvalidParameter`, see [Networking](networking.md#vnics)).
 - A volume mount must name one of the instance's volumes.
+- An `OCI_FSS_FILE_SYSTEM` volume needs `mountTarget` and `export`, each with type `OCID` and an
+  `id` (`400 MissingParameter` or `InvalidParameter`); `security.auth` can only be `SYS`.
 - A start of an instance that is not `INACTIVE`, a stop or restart of one that is not `ACTIVE`,
   and a delete of one already `DELETING` or `DELETED` are `409 IncorrectState`.
 
@@ -120,9 +167,7 @@ A1), are not on that page: they follow the Compute shapes of the same series and
 
 ## Not emulated
 
-- `OCI_FSS_FILE_SYSTEM` volumes (`400 InvalidParameter`).
-- Health checks are stored and returned with `status: UNKNOWN`; they are not run.
-- `securityContext` and `dnsConfig` are stored and returned, and not applied to the containers.
+- `fsGroup` does not change the ownership of `EMPTYDIR` and `CONFIGFILE` volumes, as the SDK says it has no effect on ephemeral volumes.
 - `subPath` on a volume mount is stored and ignored.
 
 ## Quickstart

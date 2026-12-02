@@ -25,6 +25,9 @@ teardown_file() {
         oci_json artifacts container repository delete \
             --repository-id "$(cat "$BATS_FILE_TMPDIR/ocir_repository_id")" --force > /dev/null 2>&1 || true
     fi
+    if [ -f "$BATS_FILE_TMPDIR/ocir_user_id" ]; then
+        oci_json iam user delete --user-id "$(cat "$BATS_FILE_TMPDIR/ocir_user_id")" --force > /dev/null 2>&1 || true
+    fi
     delete_test_network "$BATS_FILE_TMPDIR"
 }
 
@@ -41,7 +44,26 @@ CURL_LIMITS=(--connect-timeout 15 --max-time 120)
 # while the URL, and so the Host header the data plane routes on, keeps the OCIR host.
 ocir_curl() {
     local emulator="${ENDPOINT#*://}"
-    curl -fsS "${CURL_LIMITS[@]}" --connect-to "$OCIR_HOST:$emulator" -H "Authorization: Bearer compat" "$@"
+    local bearer=compat
+    if [ -s "$BATS_FILE_TMPDIR/ocir_bearer" ]; then bearer="$(cat "$BATS_FILE_TMPDIR/ocir_bearer")"; fi
+    curl -fsS "${CURL_LIMITS[@]}" --connect-to "$OCIR_HOST:$emulator" -H "Authorization: Bearer $bearer" "$@"
+}
+
+# ocir_login <namespace>: in the strict leg (FLOCI_OCI_KEY_FILE set), the registry takes only Bearer
+# tokens its token endpoint issued for <namespace>/<username> and an Identity auth token, as
+# `docker login` gets them. Creates such a user and writes the token to ocir_bearer. Outside the
+# strict leg the registry takes any Bearer token, so this does nothing.
+ocir_login() {
+    local namespace="$1" name user_id password emulator="${ENDPOINT#*://}"
+    [ -n "${FLOCI_OCI_KEY_FILE:-}" ] || return 0
+    name="$(unique_name cli-ocir-user)"
+    user_id="$(oci_json iam user create --name "$name" --description "ocir login" | jq -r '.data.id')"
+    [ -n "$user_id" ] && [ "$user_id" != "null" ] || return 1
+    echo "$user_id" > "$BATS_FILE_TMPDIR/ocir_user_id"
+    password="$(oci_json iam auth-token create --user-id "$user_id" --description "ocir login" | jq -r '.data.token')"
+    curl -fsS "${CURL_LIMITS[@]}" --connect-to "$OCIR_HOST:$emulator" -u "$namespace/$name:$password" \
+        "http://$OCIR_HOST/20180419/docker/token" | jq -r '.token' > "$BATS_FILE_TMPDIR/ocir_bearer"
+    [ -s "$BATS_FILE_TMPDIR/ocir_bearer" ] && [ "$(cat "$BATS_FILE_TMPDIR/ocir_bearer")" != "null" ]
 }
 
 # copy_busybox_to_ocir <namespace/repository> <tag> <architecture>: copies busybox for one
@@ -175,6 +197,7 @@ copy_busybox_to_ocir() {
         [ "$attempt" -le 60 ] || { echo "no k3s node registered" >&2; return 1; }
         sleep 2
     done
+    ocir_login "$namespace"
     copy_busybox_to_ocir "$namespace/$repository" 1 "$arch"
 
     # The controllers create the default service account a pod needs a little after the API answers.

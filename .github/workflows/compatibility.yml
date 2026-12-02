@@ -9,6 +9,13 @@ on:
       - 'docker/entrypoint.sh'
       - 'compatibility-tests/**'
       - '.github/workflows/compatibility.yml'
+  # Manual runs on any branch; `strict: true` adds the strict signature verification leg.
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: 'Also run the Java and CLI suites against an emulator in strict signature verification mode'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -151,6 +158,103 @@ jobs:
           mkdir -p test-results
           docker run --rm --network compat-net \
             -e FLOCI_OCI_ENDPOINT=http://floci-oci:4599 \
+            -v "$(pwd)/test-results:/results" \
+            compat-${{ matrix.test }}
+
+      - name: Generate test summary
+        if: always() && steps.tests.outcome != 'skipped'
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2
+        with:
+          paths: test-results/*.xml
+
+      - name: Dump floci-oci logs
+        if: failure()
+        run: docker logs floci-oci
+
+  # Opt-in (workflow_dispatch with strict: true): the same native image with
+  # signature-verification=strict and require-signature=true. A key pair made here is the one
+  # trusted public key, and the suite signs with it (make compat-docker-strict does the same).
+  native-compat-strict:
+    name: native strict / ${{ matrix.test }}
+    needs: build-native
+    if: github.event_name == 'workflow_dispatch' && inputs.strict
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          - sdk-test-java
+          - sdk-test-cli
+
+    steps:
+      - name: Download native floci-oci image
+        uses: actions/download-artifact@v8
+        with:
+          name: floci-oci-native-image
+          path: /tmp
+
+      - name: Load native floci-oci image
+        run: gunzip -c /tmp/floci-oci-native-image.tar.gz | docker load
+
+      - name: Create Docker network
+        run: docker network create compat-net
+
+      - name: Generate the suite key pair
+        id: keys
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/keys/compat_key.pem"
+          openssl pkey -in "$RUNNER_TEMP/keys/compat_key.pem" -pubout -out "$RUNNER_TEMP/keys/compat_key.pub"
+          chmod 644 "$RUNNER_TEMP/keys/compat_key.pem" "$RUNNER_TEMP/keys/compat_key.pub"
+          echo "fingerprint=$(openssl pkey -in "$RUNNER_TEMP/keys/compat_key.pem" -pubout -outform DER \
+            | openssl md5 -c | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+
+      - name: Start floci-oci in strict mode
+        run: |
+          DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
+          docker run -d --name floci-oci --network compat-net \
+            -p 4599:4599 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/keys:/keys:ro" \
+            --group-add "$DOCKER_GID" \
+            -e FLOCI_OCI_BASE_URL=http://floci-oci:4599 \
+            -e FLOCI_OCI_SERVICES_DOCKER_NETWORK=compat-net \
+            -e FLOCI_OCI_SERVICES_OKE_ENDPOINT_MODE=network \
+            -e FLOCI_OCI_SERVICES_DATABASE_MOCK=true \
+            -e FLOCI_OCI_HOSTNAME=floci-oci \
+            -e FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION=strict \
+            -e FLOCI_OCI_AUTH_REQUIRE_SIGNATURE=true \
+            -e FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS=/keys/compat_key.pub \
+            floci-oci:test-native
+
+      - name: Wait for floci-oci to be ready
+        run: timeout 60 bash -c 'until curl -sf http://localhost:4599/health >/dev/null 2>&1; do sleep 1; done'
+
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: compatibility-tests
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: compatibility-tests/${{ matrix.test }}
+          load: true
+          tags: compat-${{ matrix.test }}
+          cache-from: type=gha,scope=${{ matrix.test }}
+
+      - name: Run tests
+        id: tests
+        run: |
+          mkdir -p test-results
+          docker run --rm --network compat-net \
+            -e FLOCI_OCI_ENDPOINT=http://floci-oci:4599 \
+            -e FLOCI_OCI_KEY_FILE=/keys/compat_key.pem \
+            -e FLOCI_OCI_KEY_FINGERPRINT=${{ steps.keys.outputs.fingerprint }} \
+            -v "$RUNNER_TEMP/keys:/keys:ro" \
             -v "$(pwd)/test-results:/results" \
             compat-${{ matrix.test }}
 

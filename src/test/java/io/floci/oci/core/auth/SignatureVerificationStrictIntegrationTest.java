@@ -5,6 +5,7 @@ import io.floci.oci.testing.SecurityTokens;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
@@ -19,6 +20,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
 import java.util.Map;
 
 import static io.floci.oci.core.auth.SignedRequests.TENANCY;
@@ -54,6 +56,9 @@ class SignatureVerificationStrictIntegrationTest {
             throw new UncheckedIOException(e);
         }
     }
+
+    @Inject
+    SecurityTokenAuthority tokens;
 
     private static OciRequestSigner trustedAs(String userId) {
         return OciRequestSigner.of(TENANCY + "/" + userId + "/" + TRUSTED_FINGERPRINT, TRUSTED);
@@ -121,6 +126,25 @@ class SignatureVerificationStrictIntegrationTest {
             .then()
                 .statusCode(401)
                 .body("message", equalTo(NOT_VERIFIED + "the signature does not match the signing key."));
+    }
+
+    @Test
+    void aResourcePrincipalTokenMustBeOneFlociIssued() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        Map<String, Object> claims = SecurityTokens.resourcePrincipalClaims(TENANCY, TENANCY,
+                "ocid1.fnfunc.oc1.iad.strictrp", (RSAPublicKey) session.getPublic(), Instant.now().plusSeconds(600));
+        String target = "/20160918/users?compartmentId=" + TENANCY;
+
+        signed(OciRequestSigner.of("ST$" + tokens.issue(claims), session.getPrivate()), "GET", target)
+            .when().get(target)
+            .then().statusCode(200);
+        signed(OciRequestSigner.of("ST$" + SecurityTokens.unsigned(claims), session.getPrivate()), "GET", target)
+            .when().get(target)
+            .then()
+                .statusCode(401)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthenticated"))
+                .body("message", equalTo(NOT_VERIFIED + "the security token was not issued by floci-oci."));
     }
 
     public static class StrictProfile implements QuarkusTestProfile {

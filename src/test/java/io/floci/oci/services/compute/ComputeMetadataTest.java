@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute;
 
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.services.compute.model.StoredInstance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,7 @@ class ComputeMetadataTest {
         ComputeVnics vnics = mock(ComputeVnics.class);
         when(vnics.metadata("ocid1.vnic.oc1.iad.x")).thenReturn(Map.of("vnicId", "ocid1.vnic.oc1.iad.x",
                 "privateIp", "10.0.0.2"));
-        controller = new ComputeMetadataController(null, vnics, null, new ComputeInstancePrincipals());
+        controller = new ComputeMetadataController(null, vnics, null, new ComputeInstancePrincipals(new SecurityTokenAuthority()));
         instance = new StoredInstance();
         instance.setId("ocid1.instance.oc1.iad.x");
         instance.setTenancyId("ocid1.tenancy.oc1..t");

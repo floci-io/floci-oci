@@ -14,6 +14,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,8 +37,18 @@ class RequestAuthenticatorTest {
     private static final PublicKeyResolver IDENTITY = caller -> USER.equals(caller.userId())
             && UPLOADED_FINGERPRINT.equals(caller.fingerprint()) ? Optional.of(UPLOADED.getPublic()) : Optional.empty();
 
+    private static final SecurityTokenAuthority TOKENS = new SecurityTokenAuthority();
+    private static final String COMPARTMENT = "ocid1.compartment.oc1..c";
+    private static final String FUNCTION = "ocid1.fnfunc.oc1.iad.f";
+
     private static RequestAuthenticator authenticator(SignatureVerificationMode mode) {
-        return new RequestAuthenticator(mode, List.of(TRUSTED.getPublic()), IDENTITY, Clock.fixed(NOW, ZoneOffset.UTC));
+        return new RequestAuthenticator(mode, List.of(TRUSTED.getPublic()), IDENTITY, TOKENS,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private static Map<String, Object> resourcePrincipal(KeyPair session, Instant expiry) {
+        return SecurityTokens.resourcePrincipalClaims(TENANCY, COMPARTMENT, FUNCTION,
+                (RSAPublicKey) session.getPublic(), expiry);
     }
 
     private static RequestAuthenticator.Authentication authenticate(RequestAuthenticator authenticator,
@@ -132,6 +143,70 @@ class RequestAuthenticatorTest {
         assertEquals("the security token carries no RSA jwk claim",
                 authenticate(authenticator(SignatureVerificationMode.KNOWN_KEYS), "ST$" + token, STRANGER).rejection());
         assertFalse(authenticate(authenticator(SignatureVerificationMode.OFF), "ST$" + token, STRANGER).isRejected());
+    }
+
+    @Test
+    void strictAcceptsAResourcePrincipalTokenFlociIssuedAsItsResource() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        String token = TOKENS.issue(resourcePrincipal(session, NOW.plusSeconds(600)));
+
+        RequestAuthenticator.Authentication outcome =
+                authenticate(authenticator(SignatureVerificationMode.STRICT), "ST$" + token, session);
+
+        assertFalse(outcome.isRejected(), outcome.rejection());
+        assertTrue(outcome.caller().verified());
+        assertEquals(TENANCY, outcome.caller().tenancyId());
+        assertEquals(FUNCTION, outcome.caller().userId());
+    }
+
+    @Test
+    void strictRejectsAResourcePrincipalTokenSignedWithAnotherSessionKey() {
+        String token = TOKENS.issue(resourcePrincipal(OciRequestSigner.newKeyPair(), NOW.plusSeconds(600)));
+
+        assertEquals("the signature does not match the signing key",
+                authenticate(authenticator(SignatureVerificationMode.STRICT), "ST$" + token, STRANGER).rejection());
+    }
+
+    @Test
+    void strictRejectsAPrincipalTokenFlociDidNotIssue() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        String minted = SecurityTokens.unsigned(resourcePrincipal(session, NOW.plusSeconds(600)));
+        String resigned = new SecurityTokenAuthority().issue(resourcePrincipal(session, NOW.plusSeconds(600)));
+        Map<String, Object> instanceClaims = new LinkedHashMap<>();
+        instanceClaims.put("sub", "ocid1.instance.oc1..i");
+        instanceClaims.put("tenant", TENANCY);
+        instanceClaims.put("ptype", "instance");
+        instanceClaims.put("exp", NOW.plusSeconds(600).getEpochSecond());
+        instanceClaims.put("jwk", SecurityTokenAuthority.jwk((RSAPublicKey) session.getPublic()));
+        String instance = SecurityTokens.unsigned(instanceClaims);
+
+        RequestAuthenticator strict = authenticator(SignatureVerificationMode.STRICT);
+        assertEquals("the security token was not issued by floci-oci",
+                authenticate(strict, "ST$" + minted, session).rejection());
+        assertEquals("the security token was not issued by floci-oci",
+                authenticate(strict, "ST$" + resigned, session).rejection());
+        assertEquals("the security token was not issued by floci-oci",
+                authenticate(strict, "ST$" + instance, session).rejection());
+        assertTrue(authenticate(authenticator(SignatureVerificationMode.KNOWN_KEYS), "ST$" + minted, session)
+                .caller().verified(), "known-keys checks a principal token against its jwk only");
+    }
+
+    @Test
+    void strictRejectsAnExpiredResourcePrincipalToken() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        String token = TOKENS.issue(resourcePrincipal(session, NOW));
+
+        assertEquals("the security token has expired",
+                authenticate(authenticator(SignatureVerificationMode.STRICT), "ST$" + token, session).rejection());
+    }
+
+    @Test
+    void strictLeavesAUserSessionTokenToItsJwk() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        String token = SecurityTokens.session(TENANCY, USER, (RSAPublicKey) session.getPublic());
+
+        assertTrue(authenticate(authenticator(SignatureVerificationMode.STRICT), "ST$" + token, session)
+                .caller().verified());
     }
 
     @Test

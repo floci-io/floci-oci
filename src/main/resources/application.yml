@@ -180,6 +180,7 @@ floci-oci:
       enabled: true
       mock: false            # true = no Docker; container instances are management-plane only
       pause-image: "registry.k8s.io/pause:3.10"  # holds each instance's network namespace
+      helper-image: "busybox:1.36"               # runs the health checks in the pod's network namespace
     compute:
       enabled: true
       mock: false            # true = no Docker; instances are management-plane only

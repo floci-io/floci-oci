@@ -362,6 +362,14 @@ public interface EmulatorConfig {
             /** The image of the container that holds each container instance's network namespace. */
             @WithDefault("registry.k8s.io/pause:3.10")
             String pauseImage();
+
+            /**
+             * The image of the helper container that runs the HTTP and TCP health checks inside a
+             * container instance's network namespace. It needs {@code wget}, {@code nc} and
+             * {@code sleep}.
+             */
+            @WithDefault("busybox:1.36")
+            String helperImage();
         }
 
         interface LoadBalancerServiceConfig {

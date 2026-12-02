@@ -46,9 +46,11 @@ class MonitoringServiceTest {
     private MonitoringService service;
     private AlarmEvaluator evaluator;
     private NotificationsService notifications;
+    private Instant now;
 
     @BeforeEach
     void setUp() {
+        now = Instant.now();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
@@ -77,8 +79,8 @@ class MonitoringServiceTest {
         return service.postMetricData(Map.of("metricData", List.of(metrics)));
     }
 
-    private static Instant minutesAgo(int minutes) {
-        return Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(minutes, ChronoUnit.MINUTES).plusSeconds(10);
+    private Instant minutesAgo(int minutes) {
+        return now.truncatedTo(ChronoUnit.MINUTES).minus(minutes, ChronoUnit.MINUTES).plusSeconds(10);
     }
 
     private static Map<String, Object> streamState(StoredAlarm alarm, Map<String, String> dimensions) {
@@ -103,7 +105,7 @@ class MonitoringServiceTest {
     void postMetricDataValidatesEachMetricOnItsOwn() {
         Map<String, Object> reserved = metric("a", minutesAgo(1), 1);
         reserved.put("namespace", "oci_compute");
-        Map<String, Object> stale = metric("a", Instant.now().minus(3, ChronoUnit.HOURS), 1);
+        Map<String, Object> stale = metric("a", now.minus(3, ChronoUnit.HOURS), 1);
         Map<String, Object> noDimensions = metric("a", minutesAgo(1), 1);
         noDimensions.put("dimensions", Map.of());
 
@@ -219,7 +221,7 @@ class MonitoringServiceTest {
         // Evaluations look at data up to now minus the 3 minute slack period.
         post(metric("a", minutesAgo(4), 95));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         StoredAlarm firing = service.getAlarm(alarm.getId());
         assertEquals("FIRING", firing.getStatus());
@@ -232,15 +234,15 @@ class MonitoringServiceTest {
         assertTrue(message.getValue().contains("\"Cpu[1m].max() > 80\":\"95\""), message.getValue());
 
         clearInvocations(notifications);
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         verify(notifications, never()).publishInternal(anyString(), anyString(), anyString(), anyString());
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now().plus(2, ChronoUnit.MINUTES));
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now.plus(2, ChronoUnit.MINUTES));
         assertEquals("OK", service.getAlarm(alarm.getId()).getStatus());
         verify(notifications).publishInternal(eq(TOPIC), eq("high cpu"), message.capture(), eq("application/json"));
         assertTrue(message.getValue().contains("\"type\":\"FIRING_TO_OK\""), message.getValue());
         // A recovered stream keeps reporting its OK state on later evaluations.
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now().plus(3, ChronoUnit.MINUTES));
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now.plus(3, ChronoUnit.MINUTES));
         Map<String, Object> recovered = streamState(service.getAlarm(alarm.getId()), Map.of("host", "a"));
         assertEquals("OK", recovered.get("status"));
     }
@@ -252,11 +254,11 @@ class MonitoringServiceTest {
         StoredAlarm alarm = service.createAlarm(body);
         post(metric("a", minutesAgo(4), 95));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("OK", service.getAlarm(alarm.getId()).getStatus());
 
         post(metric("a", minutesAgo(5), 99));
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("FIRING", service.getAlarm(alarm.getId()).getStatus());
     }
 
@@ -271,7 +273,6 @@ class MonitoringServiceTest {
                 metric("a", minutesAgo(3), 95), metric("b", minutesAgo(3), 99),
                 metric("a", minutesAgo(2), 95), metric("b", minutesAgo(2), 99));
 
-        Instant now = Instant.now();
         evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         verify(notifications, times(2)).publishInternal(eq(TOPIC), anyString(), anyString(), anyString());
         assertEquals(2, service.getAlarm(alarm.getId()).getStreams().size());
@@ -294,7 +295,7 @@ class MonitoringServiceTest {
         elsewhere.put("compartmentId", "ocid1.compartment.oc1..other");
         post(metric("a", minutesAgo(4), 95), elsewhere);
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         verify(notifications, times(2)).publishInternal(eq(TOPIC), anyString(), messages.capture(), anyString());
@@ -315,7 +316,7 @@ class MonitoringServiceTest {
         StoredAlarm alarm = service.createAlarm(body);
         post(metric("a", minutesAgo(4), 95), metric("b", minutesAgo(4), 85));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         StoredAlarm firing = service.getAlarm(alarm.getId());
         assertEquals("CRITICAL", firing.getFiringSeverity());
@@ -373,7 +374,7 @@ class MonitoringServiceTest {
         StoredAlarm before = JacksonConfig.jsonMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
         service.updateAlarm(alarm.getId(), Map.of("displayName", "renamed"), null);
 
-        evaluator.evaluate(before, Instant.now());
+        evaluator.evaluate(before, now);
 
         assertEquals("OK", service.getAlarm(alarm.getId()).getStatus());
         assertEquals("renamed", service.getAlarm(alarm.getId()).getSpec().get("displayName"));
@@ -387,7 +388,7 @@ class MonitoringServiceTest {
         StoredAlarm before = JacksonConfig.jsonMapper().convertValue(service.getAlarm(alarm.getId()), StoredAlarm.class);
         service.deleteAlarm(alarm.getId(), null);
 
-        evaluator.evaluate(before, Instant.now());
+        evaluator.evaluate(before, now);
 
         assertEquals("DELETED", service.getAlarm(alarm.getId()).getLifecycleState());
         verify(notifications, never()).publishInternal(anyString(), anyString(), anyString(), anyString());
@@ -399,7 +400,6 @@ class MonitoringServiceTest {
         body.put("isNotificationsPerMetricDimensionEnabled", true);
         body.put("repeatNotificationDuration", "PT5M");
         StoredAlarm alarm = service.createAlarm(body);
-        Instant now = Instant.now();
         post(metric("a", minutesAgo(4), 95), metric("a", minutesAgo(0), 95));
         evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
@@ -489,7 +489,7 @@ class MonitoringServiceTest {
         StoredAlarm alarm = service.createAlarm(body);
         post(metric("a", minutesAgo(4), 95));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(notifications).publishInternal(eq(TOPIC), anyString(), message.capture(), anyString());
@@ -508,7 +508,7 @@ class MonitoringServiceTest {
         // CPU breaches in the first minute, memory in the second: the joined query holds in both.
         post(metric("a", minutesAgo(5), 95), metric("a", minutesAgo(4), 10), memLow, memHigh);
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("FIRING", service.getAlarm(alarm.getId()).getStatus());
     }
 
@@ -518,7 +518,6 @@ class MonitoringServiceTest {
         body.put("isNotificationsPerMetricDimensionEnabled", true);
         StoredAlarm alarm = service.createAlarm(body);
         post(metric("a", minutesAgo(4), 95), metric("a", minutesAgo(3), 95));
-        Instant now = Instant.now();
         evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         service.createAlarmSuppression(Map.of(
@@ -567,8 +566,8 @@ class MonitoringServiceTest {
         body.put("namespace", "custom_app");
         body.put("query", "Cpu[1h].mean()");
         body.put("resolution", "1h");
-        body.put("startTime", Instant.now().minus(2, ChronoUnit.HOURS).toString());
-        body.put("endTime", Instant.now().plus(3, ChronoUnit.HOURS).toString());
+        body.put("startTime", now.minus(2, ChronoUnit.HOURS).toString());
+        body.put("endTime", now.plus(3, ChronoUnit.HOURS).toString());
         assertEquals(1, service.summarizeMetricsData(COMPARTMENT, null, body).size());
     }
 
@@ -602,19 +601,19 @@ class MonitoringServiceTest {
         StoredAlarmSuppression suppression = service.createAlarmSuppression(Map.of(
                 "alarmSuppressionTarget", Map.of("targetType", "ALARM", "alarmId", alarm.getId()),
                 "level", "ALARM", "displayName", "maintenance",
-                "timeSuppressFrom", Instant.now().minus(1, ChronoUnit.HOURS).toString(),
-                "timeSuppressUntil", Instant.now().plus(1, ChronoUnit.HOURS).toString()));
+                "timeSuppressFrom", now.minus(1, ChronoUnit.HOURS).toString(),
+                "timeSuppressUntil", now.plus(1, ChronoUnit.HOURS).toString()));
         post(metric("a", minutesAgo(4), 95));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("OK", service.getAlarm(alarm.getId()).getStatus());
-        assertTrue(evaluator.suspended(service.getAlarm(alarm.getId()), Instant.now()));
+        assertTrue(evaluator.suspended(service.getAlarm(alarm.getId()), now));
         verify(notifications, never()).publishInternal(anyString(), anyString(), anyString(), anyString());
 
         assertEquals(List.of(suppression.getId()), service.listAlarmSuppressions(alarm.getId(), null, null, null,
                 null, null, null, null, null, null).stream().map(StoredAlarmSuppression::getId).toList());
         service.deleteAlarmSuppression(suppression.getId(), null);
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("FIRING", service.getAlarm(alarm.getId()).getStatus());
     }
 
@@ -645,16 +644,16 @@ class MonitoringServiceTest {
         StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
         assertThrows(OciException.class, () -> service.createAlarmSuppression(Map.of(
                 "alarmSuppressionTarget", Map.of("targetType", "ALARM", "alarmId", alarm.getId()),
-                "displayName", "x", "timeSuppressFrom", Instant.now().toString(),
-                "timeSuppressUntil", Instant.now().plusSeconds(60).toString())));
+                "displayName", "x", "timeSuppressFrom", now.toString(),
+                "timeSuppressUntil", now.plusSeconds(60).toString())));
 
         service.createAlarmSuppression(Map.of(
                 "alarmSuppressionTarget", Map.of("targetType", "ALARM", "alarmId", alarm.getId()),
                 "displayName", "only a", "dimensions", Map.of("host", "a"),
-                "timeSuppressFrom", Instant.now().minusSeconds(60).toString(),
-                "timeSuppressUntil", Instant.now().plusSeconds(3600).toString()));
+                "timeSuppressFrom", now.minusSeconds(60).toString(),
+                "timeSuppressUntil", now.plusSeconds(3600).toString()));
         post(metric("a", minutesAgo(4), 95), metric("b", minutesAgo(4), 95));
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
 
         StoredAlarm firing = service.getAlarm(alarm.getId());
         assertEquals("FIRING", firing.getStatus());
@@ -667,7 +666,7 @@ class MonitoringServiceTest {
         StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].absent()"));
         post(metric("a", minutesAgo(30), 1));
 
-        evaluator.evaluate(service.getAlarm(alarm.getId()), Instant.now());
+        evaluator.evaluate(service.getAlarm(alarm.getId()), now);
         assertEquals("FIRING", service.getAlarm(alarm.getId()).getStatus());
     }
 }

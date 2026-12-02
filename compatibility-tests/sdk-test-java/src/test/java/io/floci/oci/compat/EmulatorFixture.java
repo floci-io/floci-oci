@@ -50,16 +50,25 @@ import oracle.nosql.driver.NoSQLHandleFactory;
 import oracle.nosql.driver.iam.SignatureProvider;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
 /**
- * Shared client factory for the compat suite. Builds a SimpleAuthenticationDetailsProvider
- * from a locally generated RSA key — the emulator parses but never verifies the signature,
- * so any key works.
+ * Shared client factory for the compat suite. By default it builds a SimpleAuthenticationDetailsProvider
+ * from a locally generated RSA key and a placeholder fingerprint: the emulator's default
+ * {@code signature-verification=off} parses the signature but never verifies it, so any key works.
+ *
+ * <p>The strict leg ({@code make compat-docker-strict}) sets {@code FLOCI_OCI_KEY_FILE} to a PKCS#8 PEM
+ * private key and {@code FLOCI_OCI_KEY_FINGERPRINT} to its fingerprint. The emulator lists the public
+ * half in {@code trusted-public-keys}, so every client signs with that key and verifies in
+ * {@code strict} mode, whatever tenancy it names.
  */
 public final class EmulatorFixture {
 
@@ -71,7 +80,11 @@ public final class EmulatorFixture {
             System.getenv().getOrDefault("FLOCI_OCI_NAMESPACE", "floci-local");
     public static final String USER =
             "ocid1.user.oc1..compattestuser000000000000000000000000000000000000000000000";
-    public static final String FINGERPRINT = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99";
+    /** The suite's private key file in the strict leg, or null when the emulator verifies nothing. */
+    public static final String KEY_FILE = System.getenv("FLOCI_OCI_KEY_FILE");
+    public static final String FINGERPRINT = KEY_FILE == null
+            ? "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+            : System.getenv("FLOCI_OCI_KEY_FINGERPRINT");
 
     private static final SimpleAuthenticationDetailsProvider AUTH = buildAuth(TENANCY);
 
@@ -199,15 +212,13 @@ public final class EmulatorFixture {
     /** An Oracle NoSQL driver handle on the native protocol, signing requests like the cloud service expects. */
     public static NoSQLHandle nosqlDriver() {
         try {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-            generator.initialize(2048);
             NoSQLHandleConfig config = new NoSQLHandleConfig(ENDPOINT);
             config.setAuthorizationProvider(new SignatureProvider(TENANCY, USER, FINGERPRINT,
-                    toPem(generator.generateKeyPair()), null));
+                    privateKeyPem(), null));
             config.setRequestTimeout(30_000);
             return NoSQLHandleFactory.createNoSQLHandle(config);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Failed to generate test key", e);
+        } catch (NoSuchAlgorithmException | IOException e) {
+            throw new IllegalStateException("Failed to load the test key", e);
         }
     }
 
@@ -422,23 +433,39 @@ public final class EmulatorFixture {
 
     private static SimpleAuthenticationDetailsProvider buildAuth(String tenancyId) {
         try {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-            generator.initialize(2048);
-            KeyPair pair = generator.generateKeyPair();
-            String pem = toPem(pair);
-            return SimpleAuthenticationDetailsProvider.builder()
-                    .tenantId(tenancyId)
-                    .userId(USER)
-                    .fingerprint(FINGERPRINT)
-                    .privateKeySupplier(() -> new ByteArrayInputStream(pem.getBytes()))
-                    .region(Region.US_ASHBURN_1)
-                    .build();
+            return authFor(tenancyId, USER, FINGERPRINT, privateKeyPem());
         } catch (Exception e) {
-            throw new IllegalStateException("Failed to generate test key", e);
+            throw new IllegalStateException("Failed to load the test key", e);
         }
     }
 
-    private static String toPem(KeyPair pair) {
+    /** A provider signing as {@code userId} with {@code privateKeyPem} under {@code fingerprint}. */
+    public static SimpleAuthenticationDetailsProvider authFor(String tenancyId, String userId, String fingerprint,
+                                                              String privateKeyPem) {
+        return SimpleAuthenticationDetailsProvider.builder()
+                .tenantId(tenancyId)
+                .userId(userId)
+                .fingerprint(fingerprint)
+                .privateKeySupplier(() -> new ByteArrayInputStream(privateKeyPem.getBytes(StandardCharsets.US_ASCII)))
+                .region(Region.US_ASHBURN_1)
+                .build();
+    }
+
+    /** The strict leg's key, or a fresh one the emulator never checks. */
+    private static String privateKeyPem() throws IOException, NoSuchAlgorithmException {
+        if (KEY_FILE != null) {
+            return Files.readString(Path.of(KEY_FILE), StandardCharsets.US_ASCII);
+        }
+        return toPem(newKeyPair());
+    }
+
+    public static KeyPair newKeyPair() throws NoSuchAlgorithmException {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return generator.generateKeyPair();
+    }
+
+    public static String toPem(KeyPair pair) {
         StringWriter writer = new StringWriter();
         writer.write("-----BEGIN PRIVATE KEY-----\n");
         String base64 = Base64.getMimeEncoder(64, "\n".getBytes())

@@ -30,7 +30,9 @@ import java.util.function.Function;
  *   <li>{@code known-keys}: a security-token caller, and an API-key caller whose key is known (uploaded
  *       through Identity, or listed in {@code trusted-public-keys}), must verify. An unknown API key
  *       passes unverified.</li>
- *   <li>{@code strict}: an API key must be known and verify.</li>
+ *   <li>{@code strict}: an API key must be known and verify, and an instance or resource principal
+ *       security token must also be one floci-oci issued ({@link SecurityTokenAuthority}) and not be
+ *       past its {@code exp}.</li>
  * </ul>
  *
  * A trusted public key verifies any keyId whose fingerprint is that key's, whatever tenancy and user it
@@ -45,27 +47,33 @@ public class RequestAuthenticator {
     private final Map<String, PublicKey> trustedKeys;
     private final PublicKeyResolver uploadedKeys;
     private final SignatureVerifier verifier;
+    private final SecurityTokenAuthority tokens;
+    private final Clock clock;
 
     @Inject
-    public RequestAuthenticator(EmulatorConfig config, Instance<PublicKeyResolver> resolvers) {
+    public RequestAuthenticator(EmulatorConfig config, Instance<PublicKeyResolver> resolvers,
+                                SecurityTokenAuthority tokens) {
         this(config.auth().signatureVerification(),
                 loadTrustedKeys(config.auth().trustedPublicKeys().orElse(List.of())),
                 caller -> resolvers.stream()
                         .map(resolver -> resolver.resolve(caller))
                         .flatMap(Optional::stream)
                         .findFirst(),
+                tokens,
                 Clock.systemUTC());
     }
 
     /** An authenticator outside CDI, for tests: {@code uploadedKeys} stands in for Identity. */
     public RequestAuthenticator(SignatureVerificationMode mode, List<PublicKey> trustedKeys,
-                         PublicKeyResolver uploadedKeys, Clock clock) {
+                                PublicKeyResolver uploadedKeys, SecurityTokenAuthority tokens, Clock clock) {
         this.mode = mode;
         this.trustedKeys = new LinkedHashMap<>();
         for (PublicKey key : trustedKeys) {
             this.trustedKeys.put(PublicKeys.fingerprint(key), key);
         }
         this.uploadedKeys = uploadedKeys;
+        this.tokens = tokens;
+        this.clock = clock;
         this.verifier = new SignatureVerifier(clock);
     }
 
@@ -108,6 +116,12 @@ public class RequestAuthenticator {
         if (mode == SignatureVerificationMode.OFF) {
             return Authentication.accepted(caller);
         }
+        if (mode == SignatureVerificationMode.STRICT && caller.kind() == PrincipalKind.SECURITY_TOKEN) {
+            String rejection = principalTokenRejection(OciSignatureParser.securityToken(authorization).orElse(""));
+            if (rejection != null) {
+                return Authentication.rejected(rejection);
+            }
+        }
         Optional<PublicKey> key = keyOf(caller, authorization);
         if (key.isEmpty()) {
             if (caller.kind() == PrincipalKind.SECURITY_TOKEN) {
@@ -124,6 +138,28 @@ public class RequestAuthenticator {
             return Authentication.rejected(result.failure());
         }
         return Authentication.accepted(caller.asVerified());
+    }
+
+    /**
+     * Why an instance or resource principal token is refused in {@code strict} mode, or null when it is
+     * not one or floci-oci issued it and it has not expired. A user session token is left to its
+     * {@code jwk} check: floci-oci issues none, so there is no issuer to check it against.
+     */
+    private String principalTokenRejection(String token) {
+        if (!OciSignatureParser.isPrincipalToken(token)) {
+            return null;
+        }
+        if (!tokens.issued(token)) {
+            return "the security token was not issued by floci-oci";
+        }
+        Optional<Long> expiry = OciSignatureParser.numericClaim(token, "exp");
+        if (expiry.isEmpty()) {
+            return "the security token carries no exp claim";
+        }
+        if (clock.instant().getEpochSecond() >= expiry.get()) {
+            return "the security token has expired";
+        }
+        return null;
     }
 
     private Optional<PublicKey> keyOf(AuthContext caller, String authorization) {
