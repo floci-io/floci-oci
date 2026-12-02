@@ -36,6 +36,17 @@ class NosqlDisabledRestIntegrationTest {
                 .body("code", equalTo("ServiceUnavailable"));
     }
 
+    @Test
+    void disabledNosqlDriverEndpointReturns503() {
+        given()
+            .contentType("application/octet-stream")
+            .body(new byte[] {0, 4})
+            .when().post("/V2/nosql/data")
+            .then()
+                .statusCode(503)
+                .body("code", equalTo("ServiceUnavailable"));
+    }
+
     public static class DisabledNosqlProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {

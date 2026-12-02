@@ -120,6 +120,11 @@
             <version>${oci.sdk.version}</version>
         </dependency>
         <dependency>
+            <groupId>com.oracle.nosql.sdk</groupId>
+            <artifactId>nosqldriver</artifactId>
+            <version>5.4.25</version>
+        </dependency>
+        <dependency>
             <groupId>com.oracle.oci.sdk</groupId>
             <artifactId>oci-java-sdk-logging</artifactId>
             <version>${oci.sdk.version}</version>

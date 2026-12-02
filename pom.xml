@@ -192,6 +192,13 @@
             <artifactId>kafka-clients</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Test only: NosqlDriverIntegrationTest drives /V2/nosql/data with the Oracle NoSQL Java driver. -->
+        <dependency>
+            <groupId>com.oracle.nosql.sdk</groupId>
+            <artifactId>nosqldriver</artifactId>
+            <version>5.4.25</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Test only: MysqlDockerTest connects to a real DB system the way an application would. -->
         <dependency>
             <groupId>com.mysql</groupId>
