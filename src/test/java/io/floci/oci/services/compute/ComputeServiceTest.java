@@ -280,6 +280,32 @@ class ComputeServiceTest {
     }
 
     @Test
+    void cloudConfigUserDataRunsAsTheScriptFlociBuildsFromIt() {
+        Map<String, Object> details = details();
+        String config = "#cloud-config\nruncmd:\n  - echo from-cloud-config > /tmp/marker\nhostname: web\n";
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(config.getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        ArgumentCaptor<String> script = ArgumentCaptor.forClass(String.class);
+        verify(manager).runUserData(any(), script.capture());
+        assertTrue(script.getValue().startsWith("#!/bin/sh\n"));
+        assertTrue(script.getValue().contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
+    }
+
+    @Test
+    void unreadableCloudConfigIsNotRun() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder()
+                .encodeToString("#cloud-config\n- not\n- a mapping\n".getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        verify(manager, never()).runUserData(any(), anyString());
+    }
+
+    @Test
     void realModeLaunchFailureTerminatesTheInstanceAndFailsTheWorkRequest() {
         when(manager.start(any(), any(), anyMap(), anyList())).thenThrow(new IllegalStateException("pull failed"));
         ComputeService.Changed launched = real.launch(details());

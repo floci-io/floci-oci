@@ -250,6 +250,65 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(60)
+    void cloudConfigUserDataIsApplied() throws Exception {
+        String cloudConfig = String.join("\n",
+                "#cloud-config",
+                "users:",
+                "  - default",
+                "  - name: app",
+                "    groups: wheel",
+                "    sudo: ALL=(ALL) NOPASSWD:ALL",
+                "write_files:",
+                "  - path: /etc/app/config.ini",
+                "    content: |",
+                "      greeting=hello",
+                "    permissions: '0640'",
+                "    owner: app:app",
+                "    defer: true",
+                "packages:",
+                "  - jq",
+                "runcmd:",
+                "  - echo from-cloud-config > /tmp/cloud-config-marker",
+                "  - [sh, -c, 'jq --version > /tmp/jq-version']",
+                "");
+        String imageId = given().queryParam("compartmentId", compartment)
+                .queryParam("operatingSystem", "Oracle Linux").queryParam("operatingSystemVersion", "9")
+            .when().get("/20160918/images").then().statusCode(200).extract().path("[0].id");
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker-cloud-config");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(cloudConfig.getBytes(StandardCharsets.UTF_8))));
+        instanceId = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+
+        String marker = "";
+        for (int i = 0; i < 300 && !marker.contains("jq-"); i++) {
+            marker = docker("exec", container(), "sh", "-c", "cat /tmp/cloud-config-marker /tmp/jq-version 2>/dev/null");
+            if (!marker.contains("jq-")) {
+                Thread.sleep(2000);
+            }
+        }
+        assertTrue(marker.contains("from-cloud-config"), "runcmd ran: " + marker);
+        assertTrue(marker.contains("jq-"), "packages installed jq before runcmd: " + marker);
+        String file = docker("exec", container(), "stat", "-c", "%a %U %G", "/etc/app/config.ini").trim();
+        assertEquals("640 app app", file);
+        assertTrue(docker("exec", container(), "cat", "/etc/app/config.ini").contains("greeting=hello"));
+        assertTrue(docker("exec", container(), "id", "-nG", "app").contains("wheel"));
+        assertTrue(docker("exec", container(), "cat", "/var/log/cloud-init-output.log")
+                .contains("floci-oci: #cloud-config applied"));
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+    }
+
+    @Test
     @Order(100)
     void cleanUp() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {

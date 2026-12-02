@@ -54,9 +54,9 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   that starts with `#!` runs once as root after the instance is `RUNNING`, its output appended to
   `/var/log/cloud-init-output.log`, for at most `user-data-timeout-seconds` (600). The limit is
   enforced inside the guest with `timeout`: the script and every process in its group get `TERM`,
-  then `KILL` 5 seconds later (exit `124` or `137` in the log). `#cloud-config`
-  and MIME multipart user data are not applied (logged as a warning): the images have no
-  cloud-init.
+  then `KILL` 5 seconds later (exit `124` or `137` in the log). `#cloud-config` user data is
+  applied by floci-oci itself (see [Cloud-config](#cloud-config)). MIME multipart user data is not
+  applied (logged as a warning).
 - **The metadata service.** floci-oci serves `/opc/v1` and `/opc/v2` on its own port and tells
   callers apart by their source address, which must be the current address of a `RUNNING`
   instance's container. A stopped instance has no address there, since Docker hands it to the
@@ -149,6 +149,30 @@ conditions are not evaluated), the intermediate certificates the SDK sends (igno
 The token's claims besides `tenant`, `sub` and `jwk`, its one-hour lifetime and the `401` answers
 are inferred. A restart of floci-oci makes a new authority key, so SDKs fetch new certificates when
 their token next renews.
+
+## Cloud-config
+
+The platform image containers run no init system, so cloud-init never starts in them. floci-oci
+reads `#cloud-config` user data itself and turns the modules below into one root script, run once
+like a `#!` script: after the instance is `RUNNING`, with the same time limit, its output in
+`/var/log/cloud-init-output.log`. The modules run in cloud-init's order, and one that fails is
+reported in the log without stopping the next, as in cloud-init.
+
+| Key | Applied as |
+|---|---|
+| `bootcmd` | Run first, once (cloud-init runs it at every boot). A string runs with `sh -c`, a list as its own argv. |
+| `write_files` | `path`, `content`, `encoding` (`b64`, `base64` or text), `permissions` (default `0644`), `owner`, `append`. Entries with `defer: true` are written after `packages`, so their `owner` can be a user `users` creates. Gzip encodings are skipped with a log line. |
+| `groups` | A group name, or a mapping of a group to its members. |
+| `users` | `default` (the image's user, already created) or a mapping with `name`, `gecos`, `homedir`, `shell`, `primary_group`, `groups` (list or comma-separated), `sudo` (a rule or a list of rules, in `/etc/sudoers.d/90-cloud-init-users`), `system` and `ssh_authorized_keys`. |
+| `ssh_authorized_keys` | Added to the image's default user, after `metadata.ssh_authorized_keys`. |
+| `timezone` | `/etc/localtime` linked to the zone. |
+| `package_update`, `package_upgrade`, `packages` | `dnf` or `apt-get`, as the image has. A package is a name or a `[name, version]` pair. |
+| `runcmd` | Run last. A string runs with `sh -c`, a list as its own argv. |
+| `final_message` | Echoed to the log. |
+
+Any other key (`hostname`, `fqdn`, `mounts`, `chpasswd`, `ntp`, `apt` sources, `yum_repos`,
+`power_state`, Jinja templates and the rest) is named in a warning and in the log, and not applied.
+User data that is not a YAML mapping is not run.
 
 ## Wire notes
 
@@ -271,4 +295,4 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
 - Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
   and pools, console connections and history, secondary VNICs, custom images, `ChangeInstanceCompartment`,
-  `#cloud-config` user data, IPv6.
+  MIME multipart user data, IPv6.

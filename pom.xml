@@ -74,6 +74,11 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-config-yaml</artifactId>
         </dependency>
+        <!-- Compute #cloud-config user data; already on the classpath through quarkus-config-yaml -->
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+        </dependency>
 
         <!-- Jackson for JSON storage serialization -->
         <dependency>

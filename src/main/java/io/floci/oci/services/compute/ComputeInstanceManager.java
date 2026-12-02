@@ -254,12 +254,6 @@ public class ComputeInstanceManager {
         return result.exitCode();
     }
 
-    /** Whether the image has cloud-init, which then gets {@code #cloud-config} user data. */
-    boolean hasCloudInit(StoredInstance instance) {
-        return exec(instance, List.of(), List.of("sh", "-c", "command -v cloud-init >/dev/null 2>&1"),
-                Duration.ofSeconds(10)).succeeded();
-    }
-
     /** Stops the container; one that is gone or already stopped is fine. */
     void stop(StoredInstance instance) {
         try {

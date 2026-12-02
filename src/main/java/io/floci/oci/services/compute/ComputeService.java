@@ -1416,7 +1416,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * Runs {@code metadata.user_data} once per instance. It is base64 (LaunchInstanceDetails); a
-     * {@code #!} script runs as root, {@code #cloud-config} only on an image that has cloud-init.
+     * {@code #!} script runs as root, {@code #cloud-config} through {@link ComputeCloudConfig}.
      */
     private void runUserData(String id) {
         StoredInstance instance;
@@ -1432,17 +1432,36 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         String script = decodeUserData(instance.getMetadata().get("user_data"));
         if (script.startsWith("#!")) {
             manager.runUserData(instance, script);
-        } else if (script.startsWith("#cloud-config")) {
-            if (manager.hasCloudInit(instance)) {
-                LOG.warnv("Compute instance {0}: #cloud-config user_data is left to the image's cloud-init,"
-                        + " which floci-oci does not run", id);
-            } else {
-                LOG.warnv("Compute instance {0}: #cloud-config user_data needs cloud-init, which the image lacks;"
-                        + " it was not applied", id);
-            }
+        } else if (script.startsWith(ComputeCloudConfig.HEADER)) {
+            runCloudConfig(instance, script);
         } else {
             LOG.warnv("Compute instance {0}: user_data is neither a #! script nor #cloud-config; it was not run", id);
         }
+    }
+
+    /**
+     * Applies {@code #cloud-config} user data with {@link ComputeCloudConfig}: floci-oci turns the
+     * modules it honours into one root script, run like a {@code #!} script, since no cloud-init runs
+     * in the guest (there is no init system to start it).
+     */
+    private void runCloudConfig(StoredInstance instance, String userData) {
+        String defaultUser = ComputeCatalog.IMAGES.stream()
+                .filter(i -> i.id(ociContext.realm(), ociContext.regionCode()).equals(instance.getImageId()))
+                .map(ComputeCatalog.Image::defaultUser)
+                .findFirst()
+                .orElse(null);
+        ComputeCloudConfig.Script script;
+        try {
+            script = ComputeCloudConfig.toScript(userData, defaultUser);
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("Compute instance {0}: {1}; it was not applied", instance.getId(), e.getMessage());
+            return;
+        }
+        if (!script.ignored().isEmpty()) {
+            LOG.warnv("Compute instance {0}: #cloud-config keys floci-oci does not apply: {1}", instance.getId(),
+                    String.join(", ", script.ignored()));
+        }
+        manager.runUserData(instance, script.text());
     }
 
     static String decodeUserData(String value) {
