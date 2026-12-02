@@ -156,7 +156,9 @@ class ApiGatewayServiceTest {
         StoredGateway gateway = gateway();
         Map<String, Object> spec = stockSpec(200, "hi");
         spec.put("requestPolicies", Map.of(
-                "authentication", Map.of("type", "JWT_AUTHENTICATION", "tokenHeader", "Authorization"),
+                "authentication", Map.of("type", "JWT_AUTHENTICATION", "tokenHeader", "Authorization",
+                        "issuers", List.of("https://issuer.example"), "audiences", List.of("api"),
+                        "publicKeys", Map.of("type", "REMOTE_JWKS", "uri", "https://issuer.example/jwks")),
                 "rateLimiting", Map.of("rateInRequestsPerSecond", 10, "rateKey", "CLIENT_IP")));
         spec.put("loggingPolicies", Map.of("executionLog", Map.of("logLevel", "INFO")));
 

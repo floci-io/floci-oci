@@ -138,7 +138,8 @@ public class ApiGatewayHttpBackend {
         return new Outcome(status, Map.of(), new byte[0]);
     }
 
-    private HttpClient client(Duration connect, boolean insecure) {
+    /** A client per connect timeout and TLS mode, shared with the token authentication's key fetches. */
+    HttpClient client(Duration connect, boolean insecure) {
         return clients.computeIfAbsent(connect.toMillis() + (insecure ? ":insecure" : ":verified"), key -> {
             HttpClient.Builder builder = HttpClient.newBuilder()
                     .version(HttpClient.Version.HTTP_1_1)

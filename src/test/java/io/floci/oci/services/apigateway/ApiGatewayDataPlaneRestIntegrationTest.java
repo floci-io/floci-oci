@@ -341,4 +341,34 @@ class ApiGatewayDataPlaneRestIntegrationTest {
             .when().get("/nofn/call")
             .then().statusCode(502).body("code", equalTo(502));
     }
+
+    @Test
+    void anAuthorizerInFunctionsMockModeAuthenticatesNobody() {
+        String applicationId = given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "displayName", "apigw-auth-app",
+                        "subnetIds", List.of(network.subnetId())))
+            .when().post("/20181201/applications")
+            .then().statusCode(200).extract().path("id");
+        String functionId = given().contentType("application/json")
+                .body(Map.of("applicationId", applicationId, "displayName", "apigw-authorizer",
+                        "image", "iad.ocir.io/tenant/apigw-authorizer:0.0.1", "memoryInMBs", 128))
+            .when().post("/20181201/functions")
+            .then().statusCode(200).extract().path("id");
+        deploy("/authz", Map.of(
+                "requestPolicies", Map.of("authentication", Map.of("type", "CUSTOM_AUTHENTICATION",
+                        "functionId", functionId, "tokenHeader", "Authorization", "isAnonymousAccessAllowed", true)),
+                "routes", List.of(
+                        Map.of("path", "/private", "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200)),
+                        Map.of("path", "/public", "backend",
+                                Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200, "body", "open"),
+                                "requestPolicies", Map.of("authorization", Map.of("type", "ANONYMOUS"))))));
+
+        // The mock invocation answers {"message": ...}: no "active", which defaults to false.
+        given().header("Host", host).header("Authorization", "Bearer anything")
+            .when().get("/authz/private")
+            .then().statusCode(401).body("code", equalTo(401));
+        given().header("Host", host).header("Authorization", "Bearer anything")
+            .when().get("/authz/public")
+            .then().statusCode(200).body(equalTo("open"));
+    }
 }
