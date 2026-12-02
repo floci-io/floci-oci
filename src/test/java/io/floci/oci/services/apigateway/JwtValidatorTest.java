@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +59,17 @@ class JwtValidatorTest {
     @Test
     void aTokenWithoutKidIsTriedAgainstEveryKey() throws Exception {
         validate(TestJwts.sign(KEYS, null, TestJwts.claims()), RULES);
+    }
+
+    @Test
+    void aKeyThatCannotCheckTheSignatureDoesNotHideTheSigner() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(4096);
+        KeyPair large = generator.generateKeyPair();
+        List<JwtValidator.VerificationKey> keys = List.of(JwtValidator.fromJwk(TestJwts.jwk(large, "big")),
+                JwtValidator.fromJwk(TestJwts.jwk(KEYS, "k1")));
+
+        JwtValidator.verifySignature(JwtValidator.decode(TestJwts.sign(KEYS, null, TestJwts.claims())), keys);
     }
 
     @Test
@@ -138,6 +150,10 @@ class JwtValidatorTest {
     void malformedTokensAndKeysAreRejected() {
         assertThrows(JwtValidator.InvalidToken.class, () -> JwtValidator.decode("not-a-jwt"));
         assertThrows(JwtValidator.InvalidToken.class, () -> JwtValidator.decode("a.b.c"));
+        assertThrows(JwtValidator.InvalidToken.class, () -> JwtValidator.decode("bnVsbA.e30.AA"),
+                "a JSON null header");
+        assertThrows(JwtValidator.InvalidToken.class, () -> JwtValidator.decode("e30.bnVsbA.AA"),
+                "a JSON null payload");
         assertThrows(GeneralSecurityException.class, () -> JwtValidator.fromJwk(Map.of("kty", "EC", "kid", "x")));
         assertThrows(GeneralSecurityException.class, () -> JwtValidator.fromPem("x", "-----BEGIN PUBLIC KEY-----%%%"));
     }

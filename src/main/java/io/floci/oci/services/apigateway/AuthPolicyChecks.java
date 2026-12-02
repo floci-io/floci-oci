@@ -77,7 +77,7 @@ final class AuthPolicyChecks {
             case JWT -> {
                 requireList(policy, "issuers", name);
                 requireList(policy, "audiences", name);
-                ApiGatewayRequests.list(policy.get("verifyClaims"), name + ".verifyClaims");
+                verifyClaims(policy.get("verifyClaims"), name + ".verifyClaims");
                 keySet(policy.get("publicKeys"), name + ".publicKeys");
             }
             default -> {
@@ -143,7 +143,33 @@ final class AuthPolicyChecks {
         if (additional != null) {
             ApiGatewayRequests.list(additional.get("issuers"), name + ".additionalValidationPolicy.issuers");
             ApiGatewayRequests.list(additional.get("audiences"), name + ".additionalValidationPolicy.audiences");
-            ApiGatewayRequests.list(additional.get("verifyClaims"), name + ".additionalValidationPolicy.verifyClaims");
+            verifyClaims(additional.get("verifyClaims"), name + ".additionalValidationPolicy.verifyClaims");
+        }
+    }
+
+    /**
+     * Each JsonWebTokenClaim: a {@code key} string (mandatory), {@code values} a list of strings and
+     * {@code isRequired} a boolean when present.
+     */
+    private static void verifyClaims(Object value, String name) {
+        List<?> claims = ApiGatewayRequests.list(value, name);
+        if (claims == null) {
+            return;
+        }
+        for (int i = 0; i < claims.size(); i++) {
+            String claimName = name + "[" + i + "]";
+            Map<String, Object> claim = ApiGatewayRequests.object(claims.get(i), claimName);
+            if (claim == null) {
+                throw OciException.invalidParameter(claimName + " must be an object");
+            }
+            requireText(claim, "key", claimName);
+            List<?> values = ApiGatewayRequests.list(claim.get("values"), claimName + ".values");
+            if (values != null && values.stream().anyMatch(entry -> !(entry instanceof String))) {
+                throw OciException.invalidParameter(claimName + ".values must be strings");
+            }
+            if (claim.get("isRequired") != null && !(claim.get("isRequired") instanceof Boolean)) {
+                throw OciException.invalidParameter(claimName + ".isRequired must be a boolean");
+            }
         }
     }
 

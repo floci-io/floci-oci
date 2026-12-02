@@ -238,7 +238,8 @@ class ApiGatewayAuthRestIntegrationTest {
                 token(Map.of("aud", "someone-else")),
                 token(Map.of("iss", "https://evil.example")),
                 TestJwts.sign(STRANGER, "k1", TestJwts.claims()),
-                "not-a-jwt"));
+                "not-a-jwt",
+                "bnVsbA.e30.AA"));
         for (String token : rejected) {
             given().header("Host", host).header("Authorization", "Bearer " + token)
                 .when().get("/jwt/items")

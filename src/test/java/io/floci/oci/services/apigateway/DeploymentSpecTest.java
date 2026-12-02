@@ -141,6 +141,24 @@ class DeploymentSpecTest {
     }
 
     @Test
+    void verifyClaimsEntriesAreCheckedFieldByField() {
+        Map<String, Object> jwks = Map.of("type", "REMOTE_JWKS", "uri", "https://x");
+        assertEquals("InvalidParameter", code(Map.of("type", "JWT_AUTHENTICATION", "issuers", List.of("i"),
+                "audiences", List.of("a"), "publicKeys", jwks,
+                "verifyClaims", List.of(Map.of("key", "tenant", "values", "acme", "isRequired", true)))));
+        assertEquals("MissingParameter", code(Map.of("type", "JWT_AUTHENTICATION", "issuers", List.of("i"),
+                "audiences", List.of("a"), "publicKeys", jwks,
+                "verifyClaims", List.of(Map.of("values", List.of("acme"))))));
+        assertEquals("InvalidParameter", code(Map.of("type", "TOKEN_AUTHENTICATION",
+                "validationPolicy", Map.of("type", "REMOTE_JWKS", "uri", "https://x",
+                        "additionalValidationPolicy", Map.of("verifyClaims",
+                                List.of(Map.of("key", "tenant", "isRequired", "yes")))))));
+        assertEquals("InvalidParameter", code(Map.of("type", "TOKEN_AUTHENTICATION",
+                "validationPolicy", Map.of("type", "REMOTE_JWKS", "uri", "https://x",
+                        "additionalValidationPolicy", Map.of("verifyClaims", List.of("tenant"))))));
+    }
+
+    @Test
     void routeAuthorizationIsChecked() {
         assertEquals("MissingParameter", assertThrows(OciException.class, () -> DeploymentSpec.parse(Map.of(
                 "routes", List.of(Map.of("path", "/a", "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200),

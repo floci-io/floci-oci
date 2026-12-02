@@ -22,7 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Fetches and caches the public keys a REMOTE_JWKS key set or validation policy names
  * (oci-go-sdk/apigateway RemoteJsonWebKeySet, TokenAuthenticationRemoteJwksValidationPolicy), for
- * {@code maxCacheDurationInHours} (1 to 24; 1 when unset, inferred). A token whose {@code kid} the
+ * {@code maxCacheDurationInHours} of the asking policy (1 to 24; 1 when unset, inferred). The cache
+ * is keyed by URI and TLS mode, so keys fetched with {@code isSslVerifyDisabled} never serve a policy
+ * that verifies certificates. A token whose {@code kid} the
  * cached set lacks refetches the set, at most once a minute (inferred), so a rotated key is picked up.
  * A set that cannot be fetched is {@link Unavailable}: the docs answer every request with 500.
  */
@@ -41,7 +43,7 @@ public class ApiGatewayJwks implements Resettable {
         }
     }
 
-    private record Cached(List<JwtValidator.VerificationKey> keys, Instant fetched, Instant expires) {
+    private record Cached(List<JwtValidator.VerificationKey> keys, Instant fetched) {
     }
 
     private final ApiGatewayHttpBackend http;
@@ -67,8 +69,10 @@ public class ApiGatewayJwks implements Resettable {
     List<JwtValidator.VerificationKey> keys(String uri, boolean insecure, Object maxCacheHours, String missingKid)
             throws Unavailable {
         Instant now = clock.instant();
-        Cached cached = cache.get(uri);
-        boolean stale = cached == null || now.isAfter(cached.expires());
+        String cacheKey = cacheKey(uri, insecure);
+        Cached cached = cache.get(cacheKey);
+        boolean stale = cached == null
+                || now.isAfter(cached.fetched().plus(Duration.ofHours(hours(maxCacheHours))));
         boolean rotated = cached != null && missingKid != null
                 && cached.keys().stream().noneMatch(key -> missingKid.equals(key.kid()))
                 && now.isAfter(cached.fetched().plus(REFETCH_GAP));
@@ -77,7 +81,7 @@ public class ApiGatewayJwks implements Resettable {
         }
         try {
             List<JwtValidator.VerificationKey> keys = JwtValidator.fromJwks(get(uri, insecure));
-            cache.put(uri, new Cached(keys, now, now.plus(Duration.ofHours(hours(maxCacheHours)))));
+            cache.put(cacheKey, new Cached(keys, now));
             return keys;
         } catch (GeneralSecurityException e) {
             throw new Unavailable("the JWKS at " + uri + " cannot be read: " + e.getMessage());
@@ -89,7 +93,8 @@ public class ApiGatewayJwks implements Resettable {
      * floci-oci verifies REMOTE_DISCOVERY tokens against in place of the introspection endpoint.
      */
     String jwksUri(String discoveryUri, boolean insecure) throws Unavailable {
-        String known = discovered.get(discoveryUri);
+        String cacheKey = cacheKey(discoveryUri, insecure);
+        String known = discovered.get(cacheKey);
         if (known != null) {
             return known;
         }
@@ -102,7 +107,7 @@ public class ApiGatewayJwks implements Resettable {
         if (!(document.get("jwks_uri") instanceof String jwksUri) || jwksUri.isBlank()) {
             throw new Unavailable("the discovery document at " + discoveryUri + " has no jwks_uri");
         }
-        discovered.put(discoveryUri, jwksUri);
+        discovered.put(cacheKey, jwksUri);
         return jwksUri;
     }
 
@@ -133,6 +138,10 @@ public class ApiGatewayJwks implements Resettable {
             Thread.currentThread().interrupt();
             throw new Unavailable("interrupted while fetching " + uri);
         }
+    }
+
+    private static String cacheKey(String uri, boolean insecure) {
+        return (insecure ? "insecure|" : "verified|") + uri;
     }
 
     private static long hours(Object value) {

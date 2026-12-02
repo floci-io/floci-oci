@@ -3,6 +3,7 @@ package io.floci.oci.services.apigateway;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -37,6 +38,7 @@ import java.util.Set;
  */
 final class JwtValidator {
 
+    private static final Logger LOG = Logger.getLogger(JwtValidator.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
     private static final Map<String, String> ALGORITHMS = Map.of(
@@ -85,6 +87,9 @@ final class JwtValidator {
             Base64.Decoder decoder = Base64.getUrlDecoder();
             Map<String, Object> header = MAPPER.readValue(decoder.decode(parts[0]), JSON_OBJECT);
             Map<String, Object> claims = MAPPER.readValue(decoder.decode(parts[1]), JSON_OBJECT);
+            if (header == null || claims == null) {
+                throw new InvalidToken("the token's header and payload must be JSON objects");
+            }
             byte[] signature = decoder.decode(parts[2]);
             return new Jwt(header, claims, (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
                     signature);
@@ -116,7 +121,9 @@ final class JwtValidator {
                     return;
                 }
             } catch (GeneralSecurityException e) {
-                throw new InvalidToken("the signature cannot be checked: " + e.getMessage());
+                // A key that cannot check this signature (another modulus size, say) is just not the
+                // signer; the next candidate may be.
+                LOG.debugv("Key {0} cannot check the token's signature: {1}", candidate.kid(), e.getMessage());
             }
         }
         throw new InvalidToken("the signature does not verify");
