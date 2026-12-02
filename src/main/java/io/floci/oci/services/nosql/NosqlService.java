@@ -512,14 +512,30 @@ public class NosqlService implements CompartmentUsage, Resettable {
                                                  Duration ttl, Boolean isTtlUseTableDefault, Boolean isExactMatch,
                                                  String ifMatch) {
         StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
-        if (value == null) {
-            throw OciException.missingParameter("value is required");
-        }
+        checkPutOptions(option, ttl);
+        BuiltRow built = buildRow(table, value, isExactMatch);
+        PutOutcome outcome = applyPut(table, built, option, Boolean.TRUE.equals(isGetReturnRow), ttl,
+                Boolean.TRUE.equals(isTtlUseTableDefault), ifMatch, null);
+        tables.put(table.getId(), table);
+        return outcome;
+    }
+
+    private static void checkPutOptions(String option, Duration ttl) {
         if (option != null && !"IF_ABSENT".equals(option) && !"IF_PRESENT".equals(option)) {
             throw OciException.invalidParameter("option must be IF_ABSENT or IF_PRESENT, got " + option);
         }
         if (ttl != null && ttl.isNegative()) {
             throw OciException.invalidParameter("ttl must not be negative");
+        }
+    }
+
+    /** A put's row as stored, its canonical primary key, and the identity or UUID value it generated. */
+    private record BuiltRow(Map<String, Object> row, String primaryKey, String generated) {
+    }
+
+    private static BuiltRow buildRow(StoredNosqlTable table, Map<String, Object> value, Boolean isExactMatch) {
+        if (value == null) {
+            throw OciException.missingParameter("value is required");
         }
         Map<String, Object> input = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : value.entrySet()) {
@@ -573,15 +589,23 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 row.put(name, coerce(column, raw));
             }
         }
-        String primaryKey = canonicalKey(table, row);
+        return new BuiltRow(row, canonicalKey(table, row), generated);
+    }
+
+    /**
+     * Writes a built row unless its condition fails. When {@code undo} is given, the row's prior
+     * state is recorded in it before the write, so a WriteMultiple can put it back.
+     */
+    private PutOutcome applyPut(StoredNosqlTable table, BuiltRow built, String option, boolean returnRow,
+                                Duration ttl, boolean useTableDefault, String ifMatch,
+                                Map<String, StoredNosqlRow> undo) {
+        String primaryKey = built.primaryKey();
         StoredNosqlRow existing = liveRow(table.getId(), primaryKey);
-        boolean returnRow = Boolean.TRUE.equals(isGetReturnRow);
         boolean versionMismatch = ifMatch != null && !ifMatch.isBlank()
                 && (existing == null || !unquote(ifMatch).equals(existing.getVersion()));
         boolean optionFailed = ("IF_ABSENT".equals(option) && existing != null)
                 || ("IF_PRESENT".equals(option) && existing == null);
         if (versionMismatch || optionFailed) {
-            tables.put(table.getId(), table);
             return new PutOutcome(null,
                     returnRow && existing != null ? existing.getVersion() : null,
                     returnRow && existing != null ? project(table, existing) : null, null);
@@ -590,7 +614,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         Long expiresAt;
         if (ttl != null) {
             expiresAt = ttl.isZero() ? null : now + ttl.toMillis();
-        } else if (existing == null || Boolean.TRUE.equals(isTtlUseTableDefault)) {
+        } else if (existing == null || useTableDefault) {
             expiresAt = tableDefaultExpiry(table, now);
         } else {
             expiresAt = existing.getExpiresAt();
@@ -598,13 +622,23 @@ public class NosqlService implements CompartmentUsage, Resettable {
         StoredNosqlRow stored = new StoredNosqlRow();
         stored.setTableId(table.getId());
         stored.setPrimaryKey(primaryKey);
-        stored.setValue(row);
+        stored.setValue(built.row());
         stored.setVersion(nextVersion(table));
         stored.setExpiresAt(expiresAt);
         stored.setTimeModified(Instant.ofEpochMilli(now).toString());
+        remember(undo, table.getId(), primaryKey);
         rows.put(rowKey(table.getId(), primaryKey), stored);
-        tables.put(table.getId(), table);
-        return new PutOutcome(stored.getVersion(), null, null, generated);
+        return new PutOutcome(stored.getVersion(), null, null, built.generated());
+    }
+
+    private void remember(Map<String, StoredNosqlRow> undo, String tableId, String primaryKey) {
+        if (undo == null) {
+            return;
+        }
+        String key = rowKey(tableId, primaryKey);
+        if (!undo.containsKey(key)) {
+            undo.put(key, rows.get(key).orElse(null));
+        }
     }
 
     public record RowRead(Map<String, Object> value, String version, Long expiresAt, String timeModified) {
@@ -650,6 +684,11 @@ public class NosqlService implements CompartmentUsage, Resettable {
 
     private DeleteOutcome deleteRow(StoredNosqlTable table, String primaryKey, Boolean isGetReturnRow,
                                     String ifMatch) {
+        return deleteRow(table, primaryKey, isGetReturnRow, ifMatch, null);
+    }
+
+    private DeleteOutcome deleteRow(StoredNosqlTable table, String primaryKey, Boolean isGetReturnRow,
+                                    String ifMatch, Map<String, StoredNosqlRow> undo) {
         StoredNosqlRow existing = liveRow(table.getId(), primaryKey);
         if (existing == null) {
             return new DeleteOutcome(false, null, null);
@@ -659,8 +698,255 @@ public class NosqlService implements CompartmentUsage, Resettable {
             return new DeleteOutcome(false, returnRow ? existing.getVersion() : null,
                     returnRow ? project(table, existing) : null);
         }
+        remember(undo, table.getId(), primaryKey);
         rows.delete(rowKey(table.getId(), primaryKey));
         return new DeleteOutcome(true, null, null);
+    }
+
+    // ── WriteMultiple, MultiDelete ─────────────────────────────────────────────
+
+    /** One operation of a WriteMultiple: a put or a delete, and whether its failure aborts the batch. */
+    public sealed interface WriteOp permits PutOp, DeleteOp {
+        boolean returnRow();
+
+        boolean abortIfUnsuccessful();
+    }
+
+    /** A put as PutRow takes it: {@code option} IF_ABSENT, IF_PRESENT or null, {@code ifMatch} a version. */
+    public record PutOp(Map<String, Object> value, String option, Duration ttl, boolean useTableDefaultTtl,
+                        boolean exactMatch, String ifMatch, boolean returnRow, boolean abortIfUnsuccessful)
+            implements WriteOp {
+    }
+
+    /** A delete by full primary key, optionally only if the row has version {@code ifMatch}. */
+    public record DeleteOp(Map<String, Object> key, String ifMatch, boolean returnRow, boolean abortIfUnsuccessful)
+            implements WriteOp {
+    }
+
+    /** The result of one WriteMultiple operation; {@code version} is set for a successful put. */
+    public record OpOutcome(boolean success, String version, String existingVersion,
+                            Map<String, Object> existingValue, String generatedValue) {
+    }
+
+    /**
+     * Every operation's result in order, or, when an {@code abortIfUnsuccessful} operation failed,
+     * {@code failedIndex} and that single operation's result.
+     */
+    public record WriteMultipleOutcome(int failedIndex, List<OpOutcome> results) {
+        public boolean success() {
+            return failedIndex < 0;
+        }
+    }
+
+    /**
+     * Applies puts and deletes on one table atomically. Every operation must address the same
+     * shard key, the shard key columns of the primary key (all of it when the table declares no
+     * SHARD). The operations are checked first and then applied in order, each seeing the ones
+     * before it; when one marked {@code abortIfUnsuccessful} fails, the rows already written are
+     * put back as they were and nothing of the batch remains.
+     */
+    public synchronized WriteMultipleOutcome writeMultiple(String tableNameOrId, String compartmentId,
+                                                           List<WriteOp> ops) {
+        StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
+        if (ops == null || ops.isEmpty()) {
+            throw OciException.invalidParameter("A WriteMultiple request needs at least one operation");
+        }
+        List<Object> prepared = new ArrayList<>();
+        List<Object> shardKey = null;
+        for (int i = 0; i < ops.size(); i++) {
+            WriteOp op = ops.get(i);
+            Map<String, Object> keyValues;
+            switch (op) {
+                case PutOp put -> {
+                    checkPutOptions(put.option(), put.ttl());
+                    BuiltRow built = buildRow(table, put.value(), put.exactMatch());
+                    prepared.add(built);
+                    keyValues = built.row();
+                }
+                case DeleteOp delete -> {
+                    keyValues = typedKey(table, delete.key());
+                    prepared.add(canonicalKey(table, keyValues));
+                }
+            }
+            List<Object> opShardKey = shardKeyOf(table, keyValues);
+            if (shardKey == null) {
+                shardKey = opShardKey;
+            } else if (!sameShardKey(shardKey, opShardKey)) {
+                throw OciException.invalidParameter("All operations of a WriteMultiple request must share the"
+                        + " same shard key " + shardKeyColumns(table) + " of table " + table.getName()
+                        + ": operation " + i + " has " + opShardKey + ", operation 0 has " + shardKey);
+            }
+        }
+        Map<String, StoredNosqlRow> undo = new LinkedHashMap<>();
+        List<OpOutcome> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < ops.size(); i++) {
+                WriteOp op = ops.get(i);
+                OpOutcome result = switch (op) {
+                    case PutOp put -> {
+                        PutOutcome outcome = applyPut(table, (BuiltRow) prepared.get(i), put.option(),
+                                put.returnRow(), put.ttl(), put.useTableDefaultTtl(), put.ifMatch(), undo);
+                        yield new OpOutcome(outcome.version() != null, outcome.version(),
+                                outcome.existingVersion(), outcome.existingValue(), outcome.generatedValue());
+                    }
+                    case DeleteOp delete -> {
+                        DeleteOutcome outcome = deleteRow(table, (String) prepared.get(i), delete.returnRow(),
+                                delete.ifMatch(), undo);
+                        yield new OpOutcome(outcome.success(), null, outcome.existingVersion(),
+                                outcome.existingValue(), null);
+                    }
+                };
+                if (!result.success() && op.abortIfUnsuccessful()) {
+                    restore(undo);
+                    tables.put(table.getId(), table);
+                    return new WriteMultipleOutcome(i, List.of(result));
+                }
+                results.add(result);
+            }
+        } catch (RuntimeException e) {
+            restore(undo);
+            throw e;
+        }
+        tables.put(table.getId(), table);
+        return new WriteMultipleOutcome(-1, results);
+    }
+
+    private void restore(Map<String, StoredNosqlRow> undo) {
+        for (Map.Entry<String, StoredNosqlRow> entry : undo.entrySet()) {
+            if (entry.getValue() == null) {
+                rows.delete(entry.getKey());
+            } else {
+                rows.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    /** The shard key columns: those the DDL names in SHARD(...), else the whole primary key. */
+    static List<String> shardKeyColumns(StoredNosqlTable table) {
+        List<String> shard = table.getShardKey();
+        return shard == null || shard.isEmpty() ? table.getPrimaryKey() : shard;
+    }
+
+    /** The shard key values of a row or key, in shard key order; a missing one is an error. */
+    static List<Object> shardKeyOf(StoredNosqlTable table, Map<String, Object> values) {
+        List<Object> key = new ArrayList<>();
+        for (String column : shardKeyColumns(table)) {
+            Object value = values.get(column);
+            if (value == null) {
+                throw OciException.invalidParameter("The shard key column " + column + " has no value");
+            }
+            key.add(value);
+        }
+        return key;
+    }
+
+    private static boolean sameShardKey(List<Object> a, List<Object> b) {
+        for (int i = 0; i < a.size(); i++) {
+            if (NosqlQueryEvaluator.compareValues(a.get(i), b.get(i)) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The least significant key component of a MultiDelete: the primary key column after the
+     * given partial key, between {@code start} and {@code end} (either may be null).
+     */
+    public record KeyRange(String column, Object start, boolean startInclusive, Object end, boolean endInclusive) {
+    }
+
+    /** Rows deleted, and whether matching rows remain because {@code maxRows} was reached. */
+    public record MultiDeleteOutcome(int deleted, boolean more) {
+    }
+
+    /**
+     * Deletes the rows matching a partial primary key and an optional range on the next key
+     * column, in primary key order, at most {@code maxRows} of them (0 for no limit). The partial
+     * key must hold a leading run of the primary key columns that covers the whole shard key.
+     */
+    public synchronized MultiDeleteOutcome multiDelete(String tableNameOrId, String compartmentId,
+                                                       Map<String, Object> partialKey, KeyRange range, int maxRows) {
+        StoredNosqlTable table = liveTable(tableNameOrId, compartmentId);
+        Map<String, Object> key = checkPartialKey(table, partialKey);
+        KeyRange typedRange = checkRange(table, key.size(), range);
+        List<Map<String, Object>> matching = liveRows(table).stream()
+                .filter(row -> matchesPartialKey(row, key))
+                .filter(row -> typedRange == null || inRange(row.get(typedRange.column()), typedRange))
+                .toList();
+        int count = maxRows > 0 ? Math.min(maxRows, matching.size()) : matching.size();
+        for (Map<String, Object> row : matching.subList(0, count)) {
+            rows.delete(rowKey(table.getId(), canonicalKey(table, row)));
+        }
+        return new MultiDeleteOutcome(count, count < matching.size());
+    }
+
+    /** Checks a MultiDelete key: a leading run of primary key columns, the whole shard key included. */
+    static Map<String, Object> checkPartialKey(StoredNosqlTable table, Map<String, Object> partialKey) {
+        Map<String, Object> typed = partialKey == null || partialKey.isEmpty() ? Map.of()
+                : typedKey(table, partialKey);
+        List<String> primaryKey = table.getPrimaryKey();
+        Map<String, Object> ordered = new LinkedHashMap<>();
+        for (String column : primaryKey.subList(0, typed.size())) {
+            if (!typed.containsKey(column)) {
+                throw OciException.invalidParameter("The key of a MultiDelete must name the leading primary key"
+                        + " columns " + primaryKey.subList(0, typed.size()) + " of table " + table.getName()
+                        + ", got " + typed.keySet());
+            }
+            ordered.put(column, typed.get(column));
+        }
+        List<String> shard = shardKeyColumns(table);
+        if (ordered.size() < shard.size()) {
+            throw OciException.invalidParameter("The key of a MultiDelete must contain every shard key column "
+                    + shard + " of table " + table.getName() + ", got " + typed.keySet());
+        }
+        return ordered;
+    }
+
+    private static KeyRange checkRange(StoredNosqlTable table, int keyColumns, KeyRange range) {
+        if (range == null) {
+            return null;
+        }
+        List<String> primaryKey = table.getPrimaryKey();
+        if (keyColumns >= primaryKey.size()) {
+            throw OciException.invalidParameter("A MultiDelete range needs a key that leaves a primary key column"
+                    + " unspecified, but the key names all of " + primaryKey);
+        }
+        String next = primaryKey.get(keyColumns);
+        if (range.column() == null || !next.equalsIgnoreCase(range.column())) {
+            throw OciException.invalidParameter("A MultiDelete range must be on " + next
+                    + ", the primary key column after the key, not " + range.column());
+        }
+        if (range.start() == null && range.end() == null) {
+            throw OciException.invalidParameter("A MultiDelete range needs a start or an end value");
+        }
+        Column column = table.column(next);
+        return new KeyRange(next, range.start() == null ? null : coerce(column, range.start()),
+                range.startInclusive(), range.end() == null ? null : coerce(column, range.end()),
+                range.endInclusive());
+    }
+
+    private static boolean matchesPartialKey(Map<String, Object> row, Map<String, Object> key) {
+        for (Map.Entry<String, Object> entry : key.entrySet()) {
+            if (NosqlQueryEvaluator.compareValues(row.get(entry.getKey()), entry.getValue()) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean inRange(Object value, KeyRange range) {
+        if (range.start() != null) {
+            int cmp = NosqlQueryEvaluator.compareValues(value, range.start());
+            if (cmp < 0 || (cmp == 0 && !range.startInclusive())) {
+                return false;
+            }
+        }
+        if (range.end() != null) {
+            int cmp = NosqlQueryEvaluator.compareValues(value, range.end());
+            return cmp < 0 || (cmp == 0 && range.endInclusive());
+        }
+        return true;
     }
 
     /** Deletes every row whose time to live has passed; the TTL sweeper calls it per partition. */

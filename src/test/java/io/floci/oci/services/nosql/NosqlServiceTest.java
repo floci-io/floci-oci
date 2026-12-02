@@ -446,4 +446,135 @@ class NosqlServiceTest {
         createUsers();
         assertEquals(1, service.resourcesIn("ocid1.tenancy.oc1..test", COMPARTMENT).size());
     }
+
+    private static final String EVENTS_DDL = "CREATE TABLE events (device STRING, seq INTEGER, kind STRING,"
+            + " PRIMARY KEY (SHARD(device), seq))";
+
+    private String createEvents() {
+        return service.createTable("events", COMPARTMENT, EVENTS_DDL, null, null, null, null).tableId();
+    }
+
+    private static Map<String, Object> event(String device, int seq, String kind) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("device", device);
+        value.put("seq", seq);
+        value.put("kind", kind);
+        return value;
+    }
+
+    private static NosqlService.PutOp putOp(Map<String, Object> value, String option, boolean abort) {
+        return new NosqlService.PutOp(value, option, null, false, false, null, true, abort);
+    }
+
+    private static NosqlService.DeleteOp deleteOp(String device, int seq, String ifMatch, boolean abort) {
+        return new NosqlService.DeleteOp(Map.of("device", device, "seq", seq), ifMatch, true, abort);
+    }
+
+    private Optional<NosqlService.RowRead> event(String table, String device, int seq) {
+        return service.getRowByKey(table, null, Map.of("device", device, "seq", seq));
+    }
+
+    @Test
+    void shardKeyIsTheShardClauseOrTheWholePrimaryKey() {
+        StoredNosqlTable events = service.getTable(createEvents(), null);
+        assertEquals(List.of("device"), NosqlService.shardKeyColumns(events));
+        assertEquals(List.of("d1"), NosqlService.shardKeyOf(events, event("d1", 7, "x")));
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> NosqlService.shardKeyOf(events, Map.of("seq", 7))).getCode());
+
+        StoredNosqlTable users = service.getTable(createUsers(), null);
+        assertEquals(List.of("id"), NosqlService.shardKeyColumns(users));
+        users.setShardKey(new ArrayList<>());
+        assertEquals(List.of("id"), NosqlService.shardKeyColumns(users));
+    }
+
+    @Test
+    void writeMultipleAppliesEveryOperationOnOneShardKey() {
+        String table = createEvents();
+        String v1 = service.putRow(table, null, event("d1", 1, "old"), null, false, null, null, null, null).version();
+
+        NosqlService.WriteMultipleOutcome outcome = service.writeMultiple(table, null, List.of(
+                putOp(event("d1", 2, "new"), null, true),
+                putOp(event("d1", 1, "again"), "IF_ABSENT", false),
+                deleteOp("d1", 1, v1, true)));
+
+        assertTrue(outcome.success());
+        assertEquals(3, outcome.results().size());
+        assertNotNull(outcome.results().get(0).version());
+        assertFalse(outcome.results().get(1).success());
+        assertEquals("old", outcome.results().get(1).existingValue().get("kind"));
+        assertTrue(outcome.results().get(2).success());
+        assertTrue(event(table, "d1", 1).isEmpty());
+        assertEquals("new", event(table, "d1", 2).orElseThrow().value().get("kind"));
+    }
+
+    @Test
+    void writeMultipleAcrossShardKeysIsRejectedBeforeAnyWrite() {
+        String table = createEvents();
+
+        OciException e = assertThrows(OciException.class, () -> service.writeMultiple(table, null, List.of(
+                putOp(event("d1", 1, "a"), null, false),
+                putOp(event("d2", 1, "b"), null, false))));
+
+        assertEquals("InvalidParameter", e.getCode());
+        assertTrue(e.getMessage().contains("shard key"), e.getMessage());
+        assertTrue(event(table, "d1", 1).isEmpty());
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.writeMultiple(table, null, List.of())).getCode());
+    }
+
+    @Test
+    void writeMultipleAbortRestoresEveryRowItTouched() {
+        String table = createEvents();
+        String original = service.putRow(table, null, event("d1", 1, "keep"), null, false, null, null, null, null)
+                .version();
+        service.putRow(table, null, event("d1", 3, "stays"), null, false, null, null, null, null);
+
+        NosqlService.WriteMultipleOutcome outcome = service.writeMultiple(table, null, List.of(
+                putOp(event("d1", 1, "overwritten"), null, true),
+                putOp(event("d1", 2, "inserted"), null, true),
+                deleteOp("d1", 3, null, true),
+                putOp(event("d1", 2, "dup"), "IF_ABSENT", true)));
+
+        assertFalse(outcome.success());
+        assertEquals(3, outcome.failedIndex());
+        assertEquals(1, outcome.results().size());
+        assertEquals("inserted", outcome.results().getFirst().existingValue().get("kind"));
+        NosqlService.RowRead kept = event(table, "d1", 1).orElseThrow();
+        assertEquals("keep", kept.value().get("kind"));
+        assertEquals(original, kept.version());
+        assertTrue(event(table, "d1", 2).isEmpty());
+        assertEquals("stays", event(table, "d1", 3).orElseThrow().value().get("kind"));
+    }
+
+    @Test
+    void multiDeleteNeedsTheShardKeyAndARangeOnTheNextKeyColumn() {
+        String table = createEvents();
+        for (int seq = 1; seq <= 6; seq++) {
+            service.putRow(table, null, event("d1", seq, "k"), null, false, null, null, null, null);
+        }
+        service.putRow(table, null, event("d2", 1, "k"), null, false, null, null, null, null);
+
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.multiDelete(table, null, Map.of("seq", 1), null, 0)).getCode());
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.multiDelete(table, null, Map.of(), null, 0)).getCode());
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> service.multiDelete(table, null,
+                Map.of("device", "d1"), new NosqlService.KeyRange("kind", "a", true, null, false), 0)).getCode());
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> service.multiDelete(table, null,
+                Map.of("device", "d1", "seq", 1), new NosqlService.KeyRange("seq", 1, true, null, false), 0))
+                .getCode());
+
+        NosqlService.MultiDeleteOutcome ranged = service.multiDelete(table, null, Map.of("device", "d1"),
+                new NosqlService.KeyRange("seq", 2, false, 4, true), 0);
+        assertEquals(new NosqlService.MultiDeleteOutcome(2, false), ranged);
+        assertTrue(event(table, "d1", 3).isEmpty());
+        assertTrue(event(table, "d1", 2).isPresent());
+
+        NosqlService.MultiDeleteOutcome firstPage = service.multiDelete(table, null, Map.of("device", "d1"), null, 3);
+        assertEquals(new NosqlService.MultiDeleteOutcome(3, true), firstPage);
+        assertEquals(new NosqlService.MultiDeleteOutcome(1, false),
+                service.multiDelete(table, null, Map.of("device", "d1"), null, 3));
+        assertTrue(event(table, "d2", 1).isPresent());
+    }
 }

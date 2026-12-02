@@ -3,6 +3,8 @@ package io.floci.oci.services.nosql;
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import oracle.nosql.driver.BatchOperationNumberLimitException;
+import oracle.nosql.driver.FieldRange;
 import oracle.nosql.driver.NoSQLHandle;
 import oracle.nosql.driver.NoSQLHandleConfig;
 import oracle.nosql.driver.NoSQLHandleFactory;
@@ -22,6 +24,8 @@ import oracle.nosql.driver.ops.GetResult;
 import oracle.nosql.driver.ops.GetTableRequest;
 import oracle.nosql.driver.ops.ListTablesRequest;
 import oracle.nosql.driver.ops.ListTablesResult;
+import oracle.nosql.driver.ops.MultiDeleteRequest;
+import oracle.nosql.driver.ops.MultiDeleteResult;
 import oracle.nosql.driver.ops.PrepareRequest;
 import oracle.nosql.driver.ops.PrepareResult;
 import oracle.nosql.driver.ops.PreparedStatement;
@@ -33,6 +37,11 @@ import oracle.nosql.driver.ops.QueryResult;
 import oracle.nosql.driver.ops.TableLimits;
 import oracle.nosql.driver.ops.TableRequest;
 import oracle.nosql.driver.ops.TableResult;
+import oracle.nosql.driver.ops.TableUsageRequest;
+import oracle.nosql.driver.ops.TableUsageResult;
+import oracle.nosql.driver.ops.WriteMultipleRequest;
+import oracle.nosql.driver.ops.WriteMultipleResult;
+import oracle.nosql.driver.ops.WriteMultipleResult.OperationResult;
 import oracle.nosql.driver.values.FieldValue;
 import oracle.nosql.driver.values.IntegerValue;
 import oracle.nosql.driver.values.MapValue;
@@ -414,5 +423,170 @@ class NosqlDriverIntegrationTest {
         NoSQLHandle handle = signedHandle("ocid1.compartment.oc1..doesnotexist");
         assertThrows(ResourceNotFoundException.class,
                 () -> handle.listTables(new ListTablesRequest()));
+    }
+
+    private static final String EVENTS_COLUMNS = " (device STRING, seq INTEGER, kind STRING,"
+            + " PRIMARY KEY (SHARD(device), seq))";
+
+    private static MapValue event(String device, int seq, String kind) {
+        return new MapValue().put("device", device).put("seq", seq).put("kind", kind);
+    }
+
+    private static MapValue eventKey(String device, int seq) {
+        return new MapValue().put("device", device).put("seq", seq);
+    }
+
+    private static GetResult getEvent(NoSQLHandle handle, String table, String device, int seq) {
+        return handle.get(new GetRequest().setTableName(table).setKey(eventKey(device, seq)));
+    }
+
+    @Test
+    void writeMultipleAppliesPutsAndDeletesWithVersions() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_wm_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + EVENTS_COLUMNS);
+        PutResult first = put(handle, name, event("d1", 1, "old"));
+        put(handle, name, event("d1", 9, "gone"));
+
+        WriteMultipleResult result = handle.writeMultiple(new WriteMultipleRequest()
+                .add(new PutRequest().setTableName(name).setValue(event("d1", 2, "new")), true)
+                .add(new PutRequest().setTableName(name).setValue(event("d1", 1, "upd"))
+                        .setOption(PutRequest.Option.IfVersion).setMatchVersion(first.getVersion()), true)
+                .add(new PutRequest().setTableName(name).setValue(event("d1", 2, "dup"))
+                        .setOption(PutRequest.Option.IfAbsent).setReturnRow(true), false)
+                .add(new DeleteRequest().setTableName(name).setKey(eventKey("d1", 9)), true)
+                .add(new DeleteRequest().setTableName(name).setKey(eventKey("d1", 1))
+                        .setMatchVersion(first.getVersion()), false));
+
+        assertTrue(result.getSuccess());
+        assertEquals(-1, result.getFailedOperationIndex());
+        List<OperationResult> results = result.getResults();
+        assertEquals(5, results.size());
+        assertTrue(results.get(0).getSuccess());
+        assertNotNull(results.get(0).getVersion());
+        assertTrue(results.get(1).getSuccess());
+        assertFalse(results.get(2).getSuccess());
+        assertNull(results.get(2).getVersion());
+        assertEquals("new", results.get(2).getExistingValue().getString("kind"));
+        assertTrue(results.get(3).getSuccess());
+        assertFalse(results.get(4).getSuccess());
+
+        GetResult updated = getEvent(handle, name, "d1", 1);
+        assertEquals("upd", updated.getValue().getString("kind"));
+        assertArrayEquals(results.get(1).getVersion().getBytes(), updated.getVersion().getBytes());
+        assertEquals("new", getEvent(handle, name, "d1", 2).getValue().getString("kind"));
+        assertNull(getEvent(handle, name, "d1", 9).getValue());
+    }
+
+    @Test
+    void writeMultipleAbortsAndRollsBackOnAFailedOperation() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_wm_abort_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + EVENTS_COLUMNS);
+        PutResult existing = put(handle, name, event("d1", 1, "keep"));
+
+        WriteMultipleResult result = handle.writeMultiple(new WriteMultipleRequest()
+                .add(new PutRequest().setTableName(name).setValue(event("d1", 2, "rolled-back")), true)
+                .add(new DeleteRequest().setTableName(name).setKey(eventKey("d1", 1)), true)
+                .add(new PutRequest().setTableName(name).setValue(event("d1", 2, "dup"))
+                        .setOption(PutRequest.Option.IfAbsent).setReturnRow(true), true));
+
+        assertFalse(result.getSuccess());
+        assertEquals(2, result.getFailedOperationIndex());
+        OperationResult failed = result.getFailedOperationResult();
+        assertFalse(failed.getSuccess());
+        assertEquals("rolled-back", failed.getExistingValue().getString("kind"));
+        assertNull(getEvent(handle, name, "d1", 2).getValue());
+        GetResult kept = getEvent(handle, name, "d1", 1);
+        assertEquals("keep", kept.getValue().getString("kind"));
+        assertArrayEquals(existing.getVersion().getBytes(), kept.getVersion().getBytes());
+    }
+
+    @Test
+    void writeMultipleEnforcesTheShardKeyAndTheOperationLimit() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_wm_limits_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + EVENTS_COLUMNS);
+
+        IllegalArgumentException crossShard = assertThrows(IllegalArgumentException.class,
+                () -> handle.writeMultiple(new WriteMultipleRequest()
+                        .add(new PutRequest().setTableName(name).setValue(event("d1", 1, "a")), false)
+                        .add(new PutRequest().setTableName(name).setValue(event("d2", 1, "b")), false)));
+        assertThat(crossShard.getMessage(), containsString("shard key"));
+        assertNull(getEvent(handle, name, "d1", 1).getValue());
+
+        WriteMultipleRequest tooMany = new WriteMultipleRequest();
+        for (int seq = 0; seq <= 50; seq++) {
+            tooMany.add(new PutRequest().setTableName(name).setValue(event("d1", seq, "x")), false);
+        }
+        assertThrows(BatchOperationNumberLimitException.class, () -> handle.writeMultiple(tooMany));
+        assertNull(getEvent(handle, name, "d1", 0).getValue());
+    }
+
+    @Test
+    void multiDeleteByShardKeyWithARangeAndAContinuation() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_md_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + EVENTS_COLUMNS);
+        for (int seq = 1; seq <= 10; seq++) {
+            put(handle, name, event("d1", seq, "k"));
+        }
+        put(handle, name, event("d2", 1, "other"));
+
+        MultiDeleteResult ranged = handle.multiDelete(new MultiDeleteRequest().setTableName(name)
+                .setKey(new MapValue().put("device", "d1"))
+                .setRange(new FieldRange("seq").setStart(new IntegerValue(3), true)
+                        .setEnd(new IntegerValue(5), false)));
+        assertEquals(2, ranged.getNumDeletions());
+        assertNull(ranged.getContinuationKey());
+        assertNull(getEvent(handle, name, "d1", 3).getValue());
+        assertNull(getEvent(handle, name, "d1", 4).getValue());
+        assertNotNull(getEvent(handle, name, "d1", 5).getValue());
+
+        int deleted = 0;
+        int calls = 0;
+        byte[] continuation = null;
+        do {
+            MultiDeleteResult page = handle.multiDelete(new MultiDeleteRequest().setTableName(name)
+                    .setKey(new MapValue().put("device", "d1")).setMaxWriteKB(3)
+                    .setContinuationKey(continuation));
+            deleted += page.getNumDeletions();
+            continuation = page.getContinuationKey();
+            calls++;
+        } while (continuation != null);
+        assertEquals(8, deleted);
+        assertEquals(3, calls);
+        assertNull(getEvent(handle, name, "d1", 10).getValue());
+        assertEquals("other", getEvent(handle, name, "d2", 1).getValue().getString("kind"));
+
+        assertThrows(IllegalArgumentException.class, () -> handle.multiDelete(new MultiDeleteRequest()
+                .setTableName(name).setKey(new MapValue().put("seq", 1))));
+    }
+
+    @Test
+    void getTableUsageReturnsZeroUsageRecordsByMinute() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_usage_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + " (id INTEGER, name STRING, PRIMARY KEY (id))");
+
+        TableUsageResult latest = handle.getTableUsage(new TableUsageRequest().setTableName(name));
+        assertEquals(name, latest.getTableName());
+        assertEquals(1, latest.getUsageRecords().length);
+        assertEquals(60, latest.getUsageRecords()[0].getSecondsInPeriod());
+        assertEquals(0, latest.getUsageRecords()[0].getReadUnits());
+
+        TableUsageRequest range = new TableUsageRequest().setTableName(name)
+                .setStartTime("2025-12-31T23:00:00").setEndTime("2025-12-31T23:10:00").setLimit(4);
+        TableUsageResult firstPage = handle.getTableUsage(range);
+        assertEquals(4, firstPage.getUsageRecords().length);
+        assertEquals(new TimestampValue("2025-12-31T23:00:00").getLong(),
+                firstPage.getUsageRecords()[0].getStartTime());
+        assertEquals(4, firstPage.getLastReturnedIndex());
+        TableUsageResult lastPage = handle.getTableUsage(range.setStartIndex(8));
+        assertEquals(2, lastPage.getUsageRecords().length);
+        assertEquals(10, lastPage.getLastReturnedIndex());
+
+        assertThrows(TableNotFoundException.class, () -> handle.getTableUsage(new TableUsageRequest()
+                .setTableName("drv_usage_missing_" + System.nanoTime())));
     }
 }

@@ -49,6 +49,16 @@ final class DriverProtocol {
     static final String UPDATE_TTL = "ut";
     static final String VALUE = "l";
     static final String FIELDS = "f";
+    static final String ABORT_ON_FAIL = "a";
+    static final String DURABILITY = "du";
+    static final String NUM_OPERATIONS = "no";
+    static final String OPERATIONS = "os";
+    static final String MAX_WRITE_KB = "mw";
+    static final String RANGE = "rg";
+    static final String RANGE_PATH = "rp";
+    static final String START = "sr";
+    static final String END = "en";
+    static final String INCLUSIVE = "in";
 
     // Response fields
     static final String ERROR_CODE = "e";
@@ -80,6 +90,17 @@ final class DriverProtocol {
     static final String QUERY_RESULTS = "qr";
     static final String QUERY_OPERATION = "qo";
     static final String REACHED_LIMIT = "re";
+    static final String WM_SUCCESS = "ws";
+    static final String WM_FAILURE = "wf";
+    static final String WM_FAIL_INDEX = "wi";
+    static final String WM_FAIL_RESULT = "wr";
+    static final String NUM_DELETIONS = "nd";
+    static final String TABLE_USAGE = "u";
+    static final String TABLE_USAGE_PERIOD = "pd";
+    static final String READ_THROTTLE_COUNT = "rt";
+    static final String WRITE_THROTTLE_COUNT = "wt";
+    static final String STORAGE_THROTTLE_COUNT = "sl";
+    static final String MAX_SHARD_USAGE_PERCENT = "ms";
 
     // Operation codes (BinaryProtocol.OpCode ordinals)
     static final int OP_DELETE = 0;
@@ -91,8 +112,11 @@ final class DriverProtocol {
     static final int OP_PUT_IF_VERSION = 6;
     static final int OP_QUERY = 7;
     static final int OP_PREPARE = 8;
+    static final int OP_WRITE_MULTIPLE = 9;
+    static final int OP_MULTI_DELETE = 10;
     static final int OP_GET_TABLE = 11;
     static final int OP_GET_INDEXES = 12;
+    static final int OP_GET_TABLE_USAGE = 13;
     static final int OP_LIST_TABLES = 14;
     static final int OP_TABLE_REQUEST = 15;
 
@@ -103,6 +127,7 @@ final class DriverProtocol {
     static final int TABLE_NOT_FOUND = 2;
     static final int INDEX_NOT_FOUND = 3;
     static final int ILLEGAL_ARGUMENT = 4;
+    static final int BATCH_OP_NUMBER_LIMIT_EXCEEDED = 7;
     static final int TABLE_EXISTS = 9;
     static final int INDEX_EXISTS = 10;
     static final int RESOURCE_NOT_FOUND = 14;
@@ -111,6 +136,10 @@ final class DriverProtocol {
     static final int ETAG_MISMATCH = 22;
     static final int UNSUPPORTED_PROTOCOL = 24;
     static final int UNKNOWN_ERROR = 125;
+
+    // Limits (BinaryProtocol)
+    static final int BATCH_OP_NUMBER_LIMIT = 50;
+    static final int WRITE_KB_LIMIT = 2 * 1024;
 
     // Table states and capacity modes
     static final int STATE_ACTIVE = 0;

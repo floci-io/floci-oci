@@ -138,10 +138,31 @@ protocol is not served.
 | `put` | `PUT`, `PUT_IF_ABSENT`, `PUT_IF_PRESENT`, `PUT_IF_VERSION` | TTL in days or hours, `setUseTableDefaultTTL`, `setExactMatch`, `setReturnRow` |
 | `delete` | `DELETE`, `DELETE_IF_VERSION` | |
 | `prepare`, `query`, `queryIterable` | `PREPARE`, `QUERY` | the SELECT subset below, with bound `$variables` and `setLimit` paging |
+| `writeMultiple` | `WRITE_MULTIPLE` | puts and deletes on one shard key, atomic, see below |
+| `multiDelete` | `MULTI_DELETE` | partial primary key, optional `FieldRange`, `setMaxWriteKB` with a continuation key |
+| `getTableUsage` | `GET_TABLE_USAGE` | zero usage records, one per minute, see below |
 
-Any other operation (`writeMultiple`, `multiDelete`, `getTableUsage`, system requests,
-replicas) is error `OPERATION_NOT_SUPPORTED`, which the driver raises as
-`OperationNotSupportedException`.
+Any other operation (system requests, replicas) is error `OPERATION_NOT_SUPPORTED`, which the
+driver raises as `OperationNotSupportedException`.
+
+- **writeMultiple** runs its operations in order on one table, each seeing the ones before it.
+  Every operation must address the same shard key (the `SHARD(...)` columns, or the whole
+  primary key when the DDL names none); another shard key, or a second table, is
+  `ILLEGAL_ARGUMENT`. More than 50 operations is `BATCH_OP_NUMBER_LIMIT_EXCEEDED`
+  (`BatchOperationNumberLimitException`), the limit `BinaryProtocol.BATCH_OP_NUMBER_LIMIT`
+  states. When an operation added with `abortIfUnsuccessful` fails (a put condition or match
+  version that does not hold, a delete of a missing row or a stale version), every row the
+  batch already wrote is put back and the result is `getSuccess() == false` with
+  `getFailedOperationIndex()` and that operation's result, its existing row and version when
+  it asked for them. A failing operation without the flag is reported in the results and the
+  batch goes on. An invalid operation (a bad value, a missing key column) fails the whole
+  request before anything is written.
+- **multiDelete** takes a key that names the leading primary key columns, the whole shard key
+  included, and an optional `FieldRange` on the next primary key column; anything else is
+  `ILLEGAL_ARGUMENT`. Rows are deleted in primary key order.
+- **getTableUsage** returns the latest completed minute when no time range is given, otherwise
+  one record per completed minute from the start time to the end time (or now), paged with
+  `setLimit` and `setStartIndex`; `getLastReturnedIndex()` is the index to continue from.
 
 - **Endpoint**: `new NoSQLHandleConfig("http://localhost:4599")`.
 - **Authorization**: a cloudsim-style unsigned client
@@ -243,6 +264,15 @@ Driver protocol points no source in the local corpus states:
 - A table created through the driver without limits is ON_DEMAND, as through the REST API.
 - Positional `?` bind variables, the on-premises namespace header and `ns:table` names, and the
   `lastWriteMetadata` row metadata are not supported.
+- multiDelete counts one write kilobyte per deleted row against `setMaxWriteKB`, which is
+  capped at 2048 (`BinaryProtocol.WRITE_KB_LIMIT`, also the default when it is 0). The
+  continuation key is an opaque marker: the next call deletes whatever still matches, so rows
+  written between calls are deleted too.
+- writeMultiple consumes one read unit per operation and one write kilobyte per successful
+  write. An aborted batch does not give back the identity values its puts generated.
+- getTableUsage records are synthesized: 60-second periods, every unit, storage and throttle
+  count zero, at most 1000 records per call when `setLimit` is 0. Nothing is metered, and the
+  REST ListTableUsage still returns no records.
 
 ## Notes & limitations
 
