@@ -147,13 +147,15 @@ must be signed with the leaf certificate's key under the keyId the SDKs build,
 fingerprint>` (Go, Java), the signature must cover `x-content-sha256` (the Go and Python federation
 clients sign the body headers of this POST) and the body must match it, so the session key cannot be swapped; requests made with the token
 must verify against its `jwk` claim, the session key, as every security token does (see
-[Identity](identity.md)). The token's own signature, made with floci-oci's key, is not checked,
-the same as Oracle-issued tokens. Not covered: IAM policies (dynamic groups and `request.principal`
+[Identity](identity.md)). In `strict` mode the token's own signature, made with floci-oci's token
+key, is checked as well, and so is its `exp`, so a token minted elsewhere that claims `ptype` `instance`
+is refused. Not covered: IAM policies (dynamic groups and `request.principal`
 conditions are not evaluated), the intermediate certificates the SDK sends (ignored), and
 `purpose` (ignored, so delegation and service-principal purposes get an ordinary instance token).
 The token's claims besides `tenant`, `sub` and `jwk`, its one-hour lifetime and the `401` answers
-are inferred. A restart of floci-oci makes a new authority key, so SDKs fetch new certificates when
-their token next renews.
+are inferred. A restart of floci-oci makes a new authority key and a new token key, so SDKs fetch
+new certificates when their token next renews, and in `strict` mode a token issued before the restart
+is refused.
 
 ## Cloud-config
 

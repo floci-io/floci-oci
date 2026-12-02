@@ -1,6 +1,7 @@
 package io.floci.oci.services.compute;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.testing.OciRequestSigner;
 import io.floci.oci.testing.TestCompartments;
@@ -121,7 +122,7 @@ class ComputeInstancePrincipalsRestIntegrationTest {
         stranger.setId("ocid1.instance.oc1.iad.stranger");
         stranger.setTenancyId(config.defaultTenancyId());
         stranger.setCompartmentId(compartment);
-        String foreign = new ComputeInstancePrincipals().leaf(stranger).certificatePem();
+        String foreign = new ComputeInstancePrincipals(new SecurityTokenAuthority()).leaf(stranger).certificatePem();
 
         given().contentType("application/json").body(federation(foreign, OciRequestSigner.newKeyPair()))
             .when().post("/v1/x509")
