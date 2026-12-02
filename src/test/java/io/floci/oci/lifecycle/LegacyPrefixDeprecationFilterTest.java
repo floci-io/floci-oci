@@ -1,6 +1,7 @@
 package io.floci.oci.lifecycle;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -83,6 +85,43 @@ class LegacyPrefixDeprecationFilterTest {
 
         filter.filter(request("/_floci-oci/info"));
         assertEquals(2, warnings.size(), "each legacy path warns once");
+    }
+
+    @Test
+    void matrixParametersAndEmptySegmentsAreStrippedFromThePath() {
+        assertEquals("/_floci-oci/health", LegacyPrefixDeprecationFilter.normalize("/_floci-oci/health;x=1"));
+        assertEquals("/_floci-oci/state/reset",
+                LegacyPrefixDeprecationFilter.normalize("_floci-oci;a=b//state;c=d/reset/"));
+        assertEquals("/_floci-oci", LegacyPrefixDeprecationFilter.normalize("/_floci-oci"));
+    }
+
+    @Test
+    void requestsThatDifferOnlyInMatrixParametersWarnOnce() {
+        LegacyPrefixDeprecationFilter filter = new LegacyPrefixDeprecationFilter();
+
+        filter.filter(request("/_floci-oci/health;x=1"));
+        filter.filter(request("/_floci-oci/health;x=2"));
+        filter.filter(request("/_floci-oci/health"));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        String message = formatted(warnings.get(0));
+        assertFalse(message.contains(";x="), message);
+        assertTrue(message.contains("/_floci/health"), message);
+    }
+
+    @Test
+    void requestsMatchingTheSameRouteWarnOnceWhateverTheirRawPath() throws NoSuchMethodException {
+        LegacyPrefixDeprecationFilter filter = new LegacyPrefixDeprecationFilter();
+        ResourceInfo resourceInfo = mock(ResourceInfo.class);
+        doReturn(EmulatorInfoController.class).when(resourceInfo).getResourceClass();
+        doReturn(EmulatorInfoController.class.getMethod("health")).when(resourceInfo).getResourceMethod();
+        filter.resourceInfo = resourceInfo;
+
+        filter.filter(request("/_floci-oci/health;x=1"));
+        filter.filter(request("/_floci-oci/health;y=2"));
+        filter.filter(request("/_floci-oci//health/"));
+
+        assertEquals(1, warnings.size(), "the key is the route template, not the raw path: " + warnings);
     }
 
     @Test
