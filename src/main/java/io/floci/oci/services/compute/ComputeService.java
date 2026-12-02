@@ -1538,20 +1538,28 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             return;
         }
         boolean preserve = Boolean.TRUE.equals(current.getAttributes().get("preserveBootVolume"));
+        RuntimeException failure = null;
+        String failed = null;
         if (preserve) {
+            // The container is the only copy of the boot volume until the commit succeeds, so a failed
+            // commit fails the terminate and keeps the container for a retry.
             try {
                 manager.commitBootVolume(current);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not keep the filesystem of compute instance {0} on its preserved boot volume: {1}",
                         id, e.getMessage());
+                failure = e;
+                failed = "The boot volume could not be preserved: ";
             }
         }
-        RuntimeException failure = null;
-        try {
-            manager.remove(current);
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not remove the container of compute instance {0}: {1}", id, e.getMessage());
-            failure = e;
+        if (failure == null) {
+            try {
+                manager.remove(current);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove the container of compute instance {0}: {1}", id, e.getMessage());
+                failure = e;
+                failed = "The instance container could not be removed: ";
+            }
         }
         if (failure == null && !preserve) {
             removeBootImage(current.getBootVolumeId());
@@ -1563,9 +1571,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
             instance.setWorkRequestId(null);
             if (failure != null) {
-                // The container, its VNIC and its SSH port stay; TerminateInstance can be sent again.
-                String message = "The instance container could not be removed: "
-                        + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+                // The container, its VNIC, its SSH port and its boot volume stay; TerminateInstance can be
+                // sent again.
+                String message = failed + Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
                 instance.setLifecycleDetails(message);
                 touch(instance);
                 workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "FAILED",

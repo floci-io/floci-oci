@@ -335,6 +335,26 @@ class ComputeVolumeServiceTest {
     }
 
     @Test
+    void aFailedBootVolumeCommitKeepsThePreservingTerminateRetryable() {
+        StoredInstance instance = real.launch(launchDetails()).instance();
+        doThrow(new IllegalStateException("disk full")).doNothing().when(manager).commitBootVolume(any());
+
+        String failed = real.terminate(instance.getId(), null, true);
+
+        StoredInstance stuck = real.get(instance.getId());
+        assertEquals("TERMINATING", stuck.getLifecycleState());
+        assertTrue(stuck.getLifecycleDetails().contains("The boot volume could not be preserved: disk full"));
+        assertEquals("FAILED", workRequests.get(ComputeService.WR_SERVICE, failed).getStatus());
+        verify(manager, never()).remove(any());
+
+        String retried = real.terminate(instance.getId(), null, true);
+        assertEquals("TERMINATED", real.get(instance.getId()).getLifecycleState());
+        assertEquals("SUCCEEDED", workRequests.get(ComputeService.WR_SERVICE, retried).getStatus());
+        assertEquals("AVAILABLE", real.getBootVolume(instance.getBootVolumeId()).lifecycleState());
+        verify(manager).remove(any());
+    }
+
+    @Test
     void bootVolumesUpdateAndDeleteOnlyWhenDetached() {
         StoredInstance instance = mock.launch(launchDetails()).instance();
         String id = instance.getBootVolumeId();

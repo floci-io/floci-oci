@@ -79,7 +79,7 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 - **Terminate.** The instance is `TERMINATING` until its container and SSH port are gone, then
   `TERMINATED`. Its VNIC is deleted, its attachments are `DETACHED` and its boot volume is
   `TERMINATED`, or stays `AVAILABLE` with `preserveBootVolume=true`. When Docker refuses to remove
-  the container, the instance stays `TERMINATING` with the Docker error in `lifecycleDetails`,
+  the container, or to commit it for a preserved boot volume, the instance stays `TERMINATING` with the Docker error in `lifecycleDetails`,
   keeps its VNIC and SSH port, and the work request is `FAILED` with that error; sending
   `TerminateInstance` again retries. A container that is already gone terminates cleanly. A `TERMINATED` instance stays
   readable for `terminated-retention-seconds` (3600), as the Terraform provider's destroy waits for
