@@ -140,7 +140,8 @@ in Python, `auth.InstancePrincipalConfigurationProvider()` in Go):
 With `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION` on (`known-keys` or `strict`), the `/v1/x509` request
 must be signed with the leaf certificate's key under the keyId the SDKs build,
 `<tenancy>/fed-x509/<SHA-1 fingerprint>` (Python) or `<tenancy>/fed-x509-sha256/<SHA-256
-fingerprint>` (Go, Java), and its body must match its `x-content-sha256`; requests made with the token
+fingerprint>` (Go, Java), the signature must cover `x-content-sha256` (the Go and Python federation
+clients sign the body headers of this POST) and the body must match it, so the session key cannot be swapped; requests made with the token
 must verify against its `jwk` claim, the session key, as every security token does (see
 [Identity](identity.md)). The token's own signature, made with floci-oci's key, is not checked,
 the same as Oracle-issued tokens. Not covered: IAM policies (dynamic groups and `request.principal`

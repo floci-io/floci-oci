@@ -68,14 +68,23 @@ class ComputeFederationStrictIntegrationTest {
     }
 
     private static RequestSpecification signed(String keyId, PrivateKey key, String body) {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        Map<String, String> headers = OciRequestSigner.of(keyId, key)
-                .sign("POST", "/v1/x509", "localhost", Instant.now(), bytes, "application/json");
+        return signed(keyId, key, body, body, true);
+    }
+
+    /** {@code sent} is posted; the signature covers {@code signedBody} only when {@code coverBody}. */
+    private static RequestSpecification signed(String keyId, PrivateKey key, String signedBody, String sent,
+                                               boolean coverBody) {
+        byte[] bytes = sent.getBytes(StandardCharsets.UTF_8);
+        Map<String, String> headers = OciRequestSigner.of(keyId, key).sign("POST", "/v1/x509", "localhost",
+                Instant.now(), coverBody ? signedBody.getBytes(StandardCharsets.UTF_8) : null, "application/json");
         RequestSpecification request = RestAssured.given().config(AS_SIGNED).urlEncodingEnabled(false);
         for (Map.Entry<String, String> header : headers.entrySet()) {
             if (!"content-length".equals(header.getKey())) {
                 request.header(header.getKey(), header.getValue());
             }
+        }
+        if (!coverBody) {
+            request.contentType("application/json");
         }
         return request.body(bytes);
     }
@@ -121,6 +130,31 @@ class ComputeFederationStrictIntegrationTest {
         RestAssured.given().contentType("application/json").body(body(leaf))
             .when().post("/v1/x509")
             .then().statusCode(401).body("message", containsString("not signed"));
+    }
+
+    @Test
+    void aSignatureThatLeavesTheBodyOutIsRefused() throws Exception {
+        ComputeInstancePrincipals.Leaf leaf = leaf();
+        String keyId = TENANCY + "/fed-x509-sha256/" + sha256Fingerprint(leaf);
+        String body = body(leaf);
+
+        signed(keyId, privateKey(leaf.privateKeyPem()), body, body, false)
+            .when().post("/v1/x509")
+            .then().statusCode(401).body("message", containsString("must cover x-content-sha256"));
+    }
+
+    @Test
+    void aBodySwappedAfterSigningIsRefused() throws Exception {
+        ComputeInstancePrincipals.Leaf leaf = leaf();
+        String keyId = TENANCY + "/fed-x509-sha256/" + sha256Fingerprint(leaf);
+
+        signed(keyId, privateKey(leaf.privateKeyPem()), body(leaf), body(leaf), true)
+            .when().post("/v1/x509")
+            .then().statusCode(401).body("message", containsString("is not running"));
+        String replayed = body(leaf);
+        signed(keyId, privateKey(leaf.privateKeyPem()), body(leaf), replayed, true)
+            .when().post("/v1/x509")
+            .then().statusCode(401).body("message", containsString("does not match its x-content-sha256"));
     }
 
     public static class StrictProfile implements QuarkusTestProfile {

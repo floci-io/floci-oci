@@ -35,8 +35,8 @@ import java.util.Map;
  * <p>The certificate must be one floci-oci issued to an instance that is not TERMINATED. With
  * {@code signature-verification} on, the request must also be signed with the certificate's key under
  * the keyId the SDKs use, {@code <tenancy>/fed-x509/<SHA-1 fingerprint>} (Python) or
- * {@code <tenancy>/fed-x509-sha256/<SHA-256 fingerprint>} (Go, Java), and its body must match its
- * {@code x-content-sha256}. The generic signature filter exempts this path, since that keyId names no
+ * {@code <tenancy>/fed-x509-sha256/<SHA-256 fingerprint>} (Go, Java), the signature must cover
+ * {@code x-content-sha256}, and the body must match it. The generic signature filter exempts this path, since that keyId names no
  * API key. The status code and the 401 answers are inferred.
  */
 @Path("/v1/x509")
@@ -109,11 +109,14 @@ public class ComputeFederationController {
         if (!result.verified()) {
             throw OciException.notAuthenticated("The federation request signature does not verify: " + result.failure());
         }
-        if (SignatureVerifier.coversBody(params)) {
-            String expected = headers.getHeaderString(SignatureVerifier.BODY_HASH_HEADER);
-            if (!SignatureVerifier.bodyHash(body).equals(expected)) {
-                throw OciException.notAuthenticated("The request body does not match its x-content-sha256");
-            }
+        // The body carries the session key the token is bound to, so the signature must cover it:
+        // otherwise a captured request could be replayed with another publicKey.
+        if (!SignatureVerifier.coversBody(params)) {
+            throw OciException.notAuthenticated("The federation request signature must cover x-content-sha256");
+        }
+        String expected = headers.getHeaderString(SignatureVerifier.BODY_HASH_HEADER);
+        if (!SignatureVerifier.bodyHash(body).equals(expected)) {
+            throw OciException.notAuthenticated("The request body does not match its x-content-sha256");
         }
     }
 }
