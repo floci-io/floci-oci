@@ -960,7 +960,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
-     * DeleteVolume: TERMINATED at once; in real mode its Docker volume is removed. A volume that is
+     * DeleteVolume: TERMINATED at once. In real mode its Docker volume is removed as soon as no
+     * instance container mounts it: a volume detached from a STOPPED instance stays mounted in that
+     * container until its next START creates it again, or until it is terminated. A volume that is
      * still attached is 409 IncorrectState; deleting a TERMINATED one changes nothing.
      */
     public synchronized void deleteVolume(String id, String ifMatch) {
@@ -978,13 +980,53 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         volume.setLifecycleState("TERMINATED");
         volume.setEtag(Etags.newEtag());
         volumes.put(id, volume);
-        if (realMode()) {
-            lifecycle.execute(id, () -> {
-                try {
-                    manager.removeVolume(id);
-                } catch (RuntimeException e) {
-                    LOG.warnv("Could not remove the Docker volume of volume {0}: {1}", id, e.getMessage());
+        reapVolumes();
+    }
+
+    /**
+     * Removes the Docker volume of every TERMINATED volume that no instance container mounts. It runs
+     * after a delete and whenever a container is created again or removed, so a removal Docker
+     * refused is tried again then.
+     */
+    private void reapVolumes() {
+        if (!realMode()) {
+            return;
+        }
+        String tenancyId = ociContext.tenancyId();
+        String region = ociContext.region();
+        for (String id : unmountedTerminatedVolumes()) {
+            lifecycle.execute(id, () -> partitions.runAs(tenancyId, region, () -> removeBacking(id)));
+        }
+    }
+
+    private synchronized List<String> unmountedTerminatedVolumes() {
+        Set<String> mounted = new HashSet<>();
+        for (StoredInstance instance : instances.scan(k -> true)) {
+            if (!"TERMINATED".equals(instance.getLifecycleState()) && instance.getMountedAttachmentIds() != null) {
+                for (String attachmentId : instance.getMountedAttachmentIds()) {
+                    volumeAttachments.get(attachmentId).ifPresent(va -> mounted.add(va.volumeId()));
                 }
+            }
+        }
+        return volumes.scan(k -> true).stream()
+                .filter(v -> "TERMINATED".equals(v.getLifecycleState()) && !v.isBackingRemoved())
+                .map(StoredVolume::getId)
+                .filter(id -> !mounted.contains(id))
+                .toList();
+    }
+
+    private void removeBacking(String id) {
+        try {
+            manager.removeVolume(id);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not remove the Docker volume of volume {0}, tried again when a container changes: {1}",
+                    id, e.getMessage());
+            return;
+        }
+        synchronized (this) {
+            volumes.get(id).ifPresent(volume -> {
+                volume.setBackingRemoved(true);
+                volumes.put(id, volume);
             });
         }
     }
@@ -1436,6 +1478,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             recordIp(instance.getId(), started.privateIp());
         }
         manager.provision(instance, image.defaultUser(), instance.getMetadata().get("ssh_authorized_keys"));
+        reapVolumes();
     }
 
     /**
@@ -1609,6 +1652,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             markTerminated(instance, Boolean.TRUE.equals(instance.getAttributes().remove("preserveBootVolume")));
             workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "SUCCEEDED");
         }
+        reapVolumes();
     }
 
     /** TERMINATED: the VNIC deleted, the attachments DETACHED, the boot volume TERMINATED unless preserved. */

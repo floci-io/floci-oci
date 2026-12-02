@@ -326,6 +326,38 @@ class ComputeVolumeServiceTest {
     }
 
     @Test
+    void aVolumeDetachedFromAStoppedInstanceIsRemovedOnceItsContainerLetsGo() {
+        String instance = real.launch(launchDetails()).instance().getId();
+        String volume = real.createVolume(volumeDetails()).getId();
+        String attachment = real.attachVolume(attach(instance, volume)).attachment().id();
+        real.action(instance, "STOP", null);
+        real.detachVolume(attachment, null);
+
+        real.deleteVolume(volume, null);
+
+        assertEquals("TERMINATED", real.getVolume(volume).getLifecycleState());
+        verify(manager, never()).removeVolume(volume);
+
+        real.action(instance, "START", null);
+        verify(manager).removeVolume(volume);
+        assertTrue(real.getVolume(volume).isBackingRemoved());
+    }
+
+    @Test
+    void aRefusedVolumeRemovalIsTriedAgainWhenAContainerChanges() {
+        String instance = real.launch(launchDetails()).instance().getId();
+        String volume = real.createVolume(volumeDetails()).getId();
+        doThrow(new IllegalStateException("volume is in use")).doNothing().when(manager).removeVolume(volume);
+
+        real.deleteVolume(volume, null);
+        assertFalse(real.getVolume(volume).isBackingRemoved());
+
+        real.terminate(instance, null, false);
+        verify(manager, times(2)).removeVolume(volume);
+        assertTrue(real.getVolume(volume).isBackingRemoved());
+    }
+
+    @Test
     void aPreservedBootVolumeRelaunchesAnotherInstance() {
         StoredInstance first = mock.launch(launchDetails()).instance();
         String bootVolume = first.getBootVolumeId();

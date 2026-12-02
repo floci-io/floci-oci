@@ -87,7 +87,9 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   readable for `terminated-retention-seconds` (3600), as the Terraform provider's destroy waits for
   that state, and is then forgotten.
 - **Block volumes.** A volume is a Docker named volume, created the first time the volume is
-  attached and removed when it is deleted. An attachment mounts it at `/mnt/<device name>` in the
+  attached and removed once it is deleted and no instance container mounts it: a volume detached
+  from a `STOPPED` instance stays in that container until its next `START` or its termination, and
+  a removal Docker refuses is tried again whenever a container is created or removed. An attachment mounts it at `/mnt/<device name>` in the
   instance container: `/mnt/oraclevdb` for `device` `/dev/oracleoci/oraclevdb`. A directory, not a
   block device: there is nothing to partition or format, and `isReadOnly` mounts it read-only.
   Docker cannot add a mount to a running container, so attaching to or detaching from a `RUNNING`

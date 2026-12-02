@@ -7,7 +7,8 @@ import java.util.Map;
 
 /**
  * A block Volume (oci-go-sdk/core/volume.go). In real mode a Docker named volume backs it, created
- * the first time the volume is attached and removed when it is deleted.
+ * the first time the volume is attached and removed once it is deleted and no instance container
+ * mounts it any longer.
  */
 @RegisterForReflection
 public class StoredVolume {
@@ -23,6 +24,7 @@ public class StoredVolume {
     private String etag;
     private String kmsKeyId;
     private Boolean autoTuneEnabled;
+    private boolean backingRemoved;
     private Map<String, Object> sourceDetails;
     private Map<String, String> freeformTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
@@ -113,6 +115,15 @@ public class StoredVolume {
 
     public void setAutoTuneEnabled(Boolean autoTuneEnabled) {
         this.autoTuneEnabled = autoTuneEnabled;
+    }
+
+    /** Whether the Docker named volume of a TERMINATED volume is gone. */
+    public boolean isBackingRemoved() {
+        return backingRemoved;
+    }
+
+    public void setBackingRemoved(boolean backingRemoved) {
+        this.backingRemoved = backingRemoved;
     }
 
     public Map<String, Object> getSourceDetails() {
