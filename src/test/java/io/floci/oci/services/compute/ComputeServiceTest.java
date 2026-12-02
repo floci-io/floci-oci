@@ -846,6 +846,53 @@ class ComputeServiceTest {
     }
 
     @Test
+    void theResizeWorkRequestIsFinishedWhileItsEntryIsStillStored() {
+        StoredInstance instance = real.launch(details()).instance();
+        WorkRequestService watched = spy(workRequests);
+        List<Integer> entriesAtFinish = new ArrayList<>();
+        doAnswer(invocation -> {
+            entriesAtFinish.add(((List<?>) instances.get(instance.getId()).orElseThrow().getAttributes()
+                    .get(ComputeService.PENDING_RESIZES)).size());
+            return invocation.callRealMethod();
+        }).when(watched).finish(anyString(), anyString(), anyString(), eq("SUCCEEDED"));
+        ComputeService service = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
+                volumeAttachments, images, config, null, watched, manager, OciContext.fromConfig(config), network,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                Runnable::run);
+
+        String workRequestId = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+
+        assertEquals(List.of(1), entriesAtFinish);
+        assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
+        assertEquals(List.of(), instances.get(instance.getId()).orElseThrow().getAttributes()
+                .get(ComputeService.PENDING_RESIZES));
+    }
+
+    @Test
+    void aRestartBetweenFinishingAResizeAndDroppingItsEntrySettlesItWithoutDocker() {
+        StoredInstance instance = real.launch(details()).instance();
+        ComputeService stalled = queued(new ArrayList<>());
+        String succeeded = stalled.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
+        workRequests.finish(TENANCY, "us-ashburn-1", succeeded, "SUCCEEDED");
+        String failed = stalled.update(instance.getId(), resizeTo(8, 32), null).workRequestId();
+        workRequests.finish(TENANCY, "us-ashburn-1", failed, "FAILED",
+                List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", "refused")));
+
+        real.restartPersisted();
+        real.restartPersisted();
+
+        verify(manager, never()).resize(any(), anyMap());
+        assertEquals("SUCCEEDED", workRequest(succeeded).getStatus());
+        assertEquals("FAILED", workRequest(failed).getStatus());
+        assertEquals("refused", workRequest(failed).getErrors().get(0).getMessage());
+        StoredInstance stored = real.get(instance.getId());
+        assertEquals(List.of(), stored.getAttributes().get(ComputeService.PENDING_RESIZES));
+        // The latest change failed, so the record keeps the shape the earlier, successful one applied.
+        assertEquals("VM.Standard.E5.Flex", stored.getShape());
+        assertEquals(16.0, asMap(stored.getAttributes().get("shapeConfig")).get("memoryInGBs"));
+    }
+
+    @Test
     void aResizeInterruptedOnAnInstanceThatDidNotSurviveTheRestartFails() {
         StoredInstance instance = real.launch(details()).instance();
         String workRequestId = queued(new ArrayList<>()).update(instance.getId(), resizeTo(4, 16), null)
