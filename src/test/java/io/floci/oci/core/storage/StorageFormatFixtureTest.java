@@ -265,12 +265,14 @@ class StorageFormatFixtureTest {
     }
 
     @Test
-    void compactingTheSnapshotRewritesTheSameBytes() throws IOException {
-        Path snapshot = copyFixture("wal-retry-receipts-snapshot.json");
+    void freshSnapshotMatchesTheFixtureBytes() throws IOException {
+        Path snapshot = tempDir.resolve("fresh-snapshot.json");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(snapshot, tempDir.resolve("empty.wal"), RECEIPTS, 3_600_000);
+                new WalStorage<>(snapshot, tempDir.resolve("fresh.wal"), RECEIPTS, 3_600_000);
         try {
             storage.load();
+            storage.put(key("receipt-1"), receipt1());
+            storage.put(key("receipt-2"), receipt2());
             storage.flush();
         } finally {
             storage.shutdown();
@@ -279,7 +281,7 @@ class StorageFormatFixtureTest {
     }
 
     @Test
-    void persistentFixtureLoadsAndRewritesTheSameBytes() throws IOException {
+    void persistentFixtureLoadsTheBuckets() throws IOException {
         Path file = copyFixture("persistent-buckets.json");
         PersistentStorage<String, StoredBucket> storage = new PersistentStorage<>(file, BUCKETS);
         storage.load();
@@ -291,13 +293,21 @@ class StorageFormatFixtureTest {
         assertNull(b2.getObjectEventsEnabled());
         assertNull(b2.getDefinedTags());
         assertFalse(b2.getIsReadOnly());
+    }
 
+    @Test
+    void freshPersistentWritesMatchTheFixtureBytes() throws IOException {
+        Path file = tempDir.resolve("fresh-buckets.json");
+        PersistentStorage<String, StoredBucket> storage = new PersistentStorage<>(file, BUCKETS);
+        storage.load();
+        storage.put(key("bucket-1"), bucket1());
+        storage.put(key("bucket-2"), bucket2());
         storage.flush();
         assertSameText("persistent-buckets.json", file);
     }
 
     @Test
-    void hybridFixtureLoadsAndRewritesTheSameBytes() throws IOException {
+    void hybridFixtureLoadsTheNodePools() throws IOException {
         Path file = copyFixture("hybrid-node-pools.json");
         HybridStorage<String, StoredNodePool> storage = new HybridStorage<>(file, NODE_POOLS, 3_600_000);
         try {
@@ -311,7 +321,19 @@ class StorageFormatFixtureTest {
             assertNodePool(nodePool2(), p2);
             assertNull(p2.getSubnetIds());
             assertNull(p2.getKubernetesVersion());
+        } finally {
+            storage.shutdown();
+        }
+    }
 
+    @Test
+    void freshHybridFlushMatchesTheFixtureBytes() throws IOException {
+        Path file = tempDir.resolve("fresh-node-pools.json");
+        HybridStorage<String, StoredNodePool> storage = new HybridStorage<>(file, NODE_POOLS, 3_600_000);
+        try {
+            storage.load();
+            storage.put(key("node-pool-1"), nodePool1());
+            storage.put(key("node-pool-2"), nodePool2());
             storage.flush();
         } finally {
             storage.shutdown();
@@ -355,9 +377,19 @@ class StorageFormatFixtureTest {
         assertEquals(expected.getDefinedTags(), actual.getDefinedTags());
     }
 
+    /**
+     * Compares a freshly written JSON file with its fixture. The written file starts out missing, so a
+     * write that failed (the backends log and swallow write errors) fails here instead of comparing an
+     * old file. Line endings are normalised because Jackson's pretty printer uses the platform separator.
+     */
     private void assertSameText(String fixture, Path written) throws IOException {
-        assertEquals(new String(fixtureBytes(fixture), StandardCharsets.UTF_8),
-                Files.readString(written), fixture + " rewritten with different bytes");
+        assertTrue(Files.exists(written), fixture + ": nothing was written to " + written);
+        assertEquals(lf(new String(fixtureBytes(fixture), StandardCharsets.UTF_8)),
+                lf(Files.readString(written)), fixture + " written with different bytes");
+    }
+
+    private static String lf(String text) {
+        return text.replace("\r\n", "\n");
     }
 
     private Path copyFixture(String name) throws IOException {
