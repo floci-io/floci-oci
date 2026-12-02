@@ -122,7 +122,42 @@ public class ComputeController {
                 .build();
     }
 
+    /**
+     * ChangeInstanceCompartment: 202 with the instance's new {@code etag} and the work request
+     * (change_instance_compartment_request_response.go; the status code is inferred, as for the VCN
+     * and subnet moves of Networking).
+     */
+    @POST
+    @Path("/instances/{instanceId}/actions/changeCompartment")
+    public Response changeCompartment(@PathParam("instanceId") String instanceId,
+                                      @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        String compartmentId = ComputeRequests.string(body, "compartmentId");
+        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            ComputeService.Changed moved = service.changeCompartment(instanceId, compartmentId, ifMatch);
+            return Response.accepted()
+                    .header("etag", moved.instance().getEtag())
+                    .header(WORK_REQUEST_ID, moved.workRequestId())
+                    .build();
+        }
+    }
+
     // ── Attachments and boot volumes ───────────────────────────────────────────
+
+    /** AttachVnic: 200 with the VnicAttachment and its {@code etag} (attach_vnic_request_response.go). */
+    @POST
+    @Path("/vnicAttachments")
+    public Response attachVnic(Map<String, Object> body) {
+        StoredVnicAttachment attachment = service.attachVnic(body);
+        return Response.ok(vnicAttachmentWire(attachment)).header("etag", ComputeService.etagOf(attachment)).build();
+    }
+
+    /** DetachVnic: 204 (the SDKs declare no body; the status code is inferred). */
+    @DELETE
+    @Path("/vnicAttachments/{vnicAttachmentId}")
+    public Response detachVnic(@PathParam("vnicAttachmentId") String id, @HeaderParam("if-match") String ifMatch) {
+        service.detachVnic(id, ifMatch);
+        return Response.noContent().build();
+    }
 
     @GET
     @Path("/vnicAttachments/{vnicAttachmentId}")

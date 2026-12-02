@@ -606,6 +606,144 @@ class ComputeServiceTest {
         assertEquals("#!/bin/sh", ComputeService.decodeUserData("#!/bin/sh"), "a value that is not base64 is kept");
     }
 
+    // ── Secondary VNICs and compartment moves ─────────────────────────────────
+
+    private static final String SECOND_VNIC = "ocid1.vnic.oc1.iad.secondvnic";
+    private static final String SECOND_SUBNET = "ocid1.subnet.oc1.iad.secondsubnet";
+
+    private static Map<String, Object> attachVnicDetails(String instanceId) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("instanceId", instanceId);
+        details.put("displayName", "second");
+        details.put("createVnicDetails", Map.of("subnetId", SECOND_SUBNET, "displayName", "eth1"));
+        return details;
+    }
+
+    @Test
+    void attachVnicAddsASecondaryVnicThatIsNotPrimary() {
+        when(network.attachVnic(argThat(r -> r != null && !r.primary()))).thenReturn(SECOND_VNIC);
+        StoredInstance instance = mock.launch(details()).instance();
+
+        StoredVnicAttachment attachment = mock.attachVnic(attachVnicDetails(instance.getId()));
+
+        assertEquals("ATTACHED", attachment.lifecycleState());
+        assertEquals(SECOND_VNIC, attachment.vnicId());
+        assertEquals(SECOND_SUBNET, attachment.subnetId());
+        assertEquals(0, attachment.nicIndex());
+        assertEquals("second", attachment.displayName());
+        assertEquals(COMPARTMENT, attachment.compartmentId());
+        verify(network).attachVnic(argThat(r -> r != null && !r.primary() && SECOND_SUBNET.equals(r.subnetId())
+                && r.allocatePrivateIp() && instance.getId().equals(r.resourceId()) && "eth1".equals(r.displayName())));
+        assertEquals(2, mock.listVnicAttachments(COMPARTMENT, null, instance.getId(), null).size());
+        assertEquals(List.of(VNIC, SECOND_VNIC), mock.attachedVnicIds(instance));
+    }
+
+    @Test
+    void attachVnicRefusesWhatItCannotAttach() {
+        StoredInstance instance = mock.launch(details()).instance();
+
+        Map<String, Object> badIndex = attachVnicDetails(instance.getId());
+        badIndex.put("nicIndex", 1);
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.attachVnic(badIndex)).getCode());
+
+        Map<String, Object> noSubnet = attachVnicDetails(instance.getId());
+        noSubnet.put("createVnicDetails", Map.of("displayName", "x"));
+        assertEquals("MissingParameter", assertThrows(OciException.class, () -> mock.attachVnic(noSubnet)).getCode());
+
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> mock.attachVnic(attachVnicDetails("ocid1.instance.oc1.iad.nope"))).getCode());
+
+        // Two OCPUs of VM.Standard.E4.Flex allow two VNICs: the primary one and one more.
+        mock.attachVnic(attachVnicDetails(instance.getId()));
+        OciException limit = assertThrows(OciException.class, () -> mock.attachVnic(attachVnicDetails(instance.getId())));
+        assertEquals("LimitExceeded", limit.getCode());
+        assertEquals(400, limit.getHttpStatus());
+
+        mock.terminate(instance.getId(), null, false);
+        assertEquals("IncorrectState", assertThrows(OciException.class,
+                () -> mock.attachVnic(attachVnicDetails(instance.getId()))).getCode());
+    }
+
+    @Test
+    void detachVnicDeletesTheSecondaryVnicButNeverThePrimaryOne() {
+        when(network.attachVnic(argThat(r -> r != null && !r.primary()))).thenReturn(SECOND_VNIC);
+        StoredInstance instance = mock.launch(details()).instance();
+        StoredVnicAttachment attachment = mock.attachVnic(attachVnicDetails(instance.getId()));
+
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> mock.detachVnic(attachment.id(), "stale")).getCode());
+        mock.detachVnic(attachment.id(), ComputeService.etagOf(attachment));
+
+        assertEquals("DETACHED", mock.getVnicAttachment(attachment.id()).lifecycleState());
+        verify(network).detachVnic(SECOND_VNIC);
+        assertEquals(List.of(VNIC), mock.attachedVnicIds(instance));
+        mock.detachVnic(attachment.id(), null);
+
+        OciException primary = assertThrows(OciException.class,
+                () -> mock.detachVnic(instance.getVnicAttachmentId(), null));
+        assertEquals("Conflict", primary.getCode());
+        assertEquals(409, primary.getHttpStatus());
+    }
+
+    @Test
+    void terminateDetachesTheSecondaryVnicsToo() {
+        when(network.attachVnic(argThat(r -> r != null && !r.primary()))).thenReturn(SECOND_VNIC);
+        StoredInstance instance = mock.launch(details()).instance();
+        StoredVnicAttachment attachment = mock.attachVnic(attachVnicDetails(instance.getId()));
+
+        mock.terminate(instance.getId(), null, false);
+
+        assertEquals("DETACHED", mock.getVnicAttachment(attachment.id()).lifecycleState());
+        verify(network).detachVnic(SECOND_VNIC);
+        verify(network).detachVnic(VNIC);
+    }
+
+    @Test
+    void changeCompartmentMovesTheInstanceAndItsAttachmentsButNotItsVolumes() {
+        String target = "ocid1.compartment.oc1..unittesttarget";
+        StoredInstance instance = mock.launch(details()).instance();
+        String etag = instance.getEtag();
+        StoredVnicAttachment secondary = mock.attachVnic(attachVnicDetails(instance.getId()));
+
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> mock.changeCompartment(instance.getId(), target, "stale")).getCode());
+        ComputeService.Changed moved = mock.changeCompartment(instance.getId(), target, etag);
+
+        assertEquals(target, mock.get(instance.getId()).getCompartmentId());
+        assertNotEquals(etag, moved.instance().getEtag());
+        assertEquals(target, mock.getVnicAttachment(instance.getVnicAttachmentId()).compartmentId());
+        assertEquals(target, mock.getVnicAttachment(secondary.id()).compartmentId());
+        assertEquals(target, mock.getBootVolumeAttachment(instance.getBootVolumeAttachmentId()).compartmentId());
+        assertEquals(COMPARTMENT, mock.getBootVolume(instance.getBootVolumeId()).compartmentId());
+        assertEquals(List.of(instance.getId()), ids(mock.list(target, null, null, null, null, null)));
+        assertEquals(List.of(), mock.list(COMPARTMENT, null, null, null, null, null));
+        StoredWorkRequest wr = workRequest(moved.workRequestId());
+        assertEquals("SUCCEEDED", wr.getStatus());
+        assertEquals("ChangeInstanceCompartment", wr.getOperationType());
+        assertEquals(target, wr.getCompartmentId());
+
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> mock.changeCompartment(instance.getId(), null, null)).getCode());
+        mock.terminate(instance.getId(), null, false);
+        assertEquals("IncorrectState", assertThrows(OciException.class,
+                () -> mock.changeCompartment(instance.getId(), COMPARTMENT, null)).getCode());
+    }
+
+    @Test
+    void aShapeChangeResizesTheRunningContainerInPlace() {
+        StoredInstance instance = real.launch(details()).instance();
+
+        real.update(instance.getId(), Map.of("shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
+
+        verify(manager).resize(argThat(i -> instance.getId().equals(i.getId())),
+                argThat(config -> Double.valueOf(16).equals(config.get("memoryInGBs"))
+                        && Integer.valueOf(8).equals(config.get("vcpus"))));
+        verify(manager, never()).commitBootVolume(any());
+
+        real.update(instance.getId(), Map.of("displayName", "renamed"), null);
+        verify(manager, times(1)).resize(any(), anyMap());
+    }
+
     private StoredInstance stored(String id, String state, int sshHostPort) {
         StoredInstance instance = new StoredInstance();
         instance.setId(id);

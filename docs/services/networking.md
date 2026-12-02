@@ -96,7 +96,8 @@ A VNIC is created by the service that places something on a subnet, today
 [Container Instances](container-instances.md) and [Compute](compute.md), and deleted with it;
 there is no CreateVnic.
 `GetVnic` returns the `Vnic` shape of oci-go-sdk/core/vnic.go: `subnetId`, `availabilityDomain`,
-`privateIp`, `hostnameLabel`, `nsgIds`, `skipSourceDestCheck`, `isPrimary: true`, a synthetic
+`privateIp`, `hostnameLabel`, `nsgIds`, `skipSourceDestCheck`, `isPrimary` (`false` only for a
+Compute instance's secondary VNICs, from `AttachVnic`), a synthetic
 `macAddress`, and `publicIp` only when one was asked for. The private IP is the one requested, the
 address the workload really got (a container instance or a Compute instance in real mode), or else the next free one in
 the subnet, skipping the first two and the last address, which OCI keeps for the network, the

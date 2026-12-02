@@ -12,4 +12,9 @@ public record StoredBootVolumeAttachment(String id, String instanceId, String bo
         return new StoredBootVolumeAttachment(id, instanceId, bootVolumeId, compartmentId, availabilityDomain,
                 displayName, state, timeCreated, now);
     }
+
+    public StoredBootVolumeAttachment withCompartmentId(String newCompartmentId, String now) {
+        return new StoredBootVolumeAttachment(id, instanceId, bootVolumeId, newCompartmentId, availabilityDomain,
+                displayName, lifecycleState, timeCreated, now);
+    }
 }

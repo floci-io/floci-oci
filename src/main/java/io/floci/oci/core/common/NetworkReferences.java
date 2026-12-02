@@ -60,11 +60,22 @@ public interface NetworkReferences {
      * @param privateIp the requested address, or null for the next free one in the subnet
      * @param allocatePrivateIp false to leave the address unset until {@link #setVnicPrivateIp}
      *                          records the one the workload really got
+     * @param primary whether this is the resource's primary VNIC ({@code isPrimary}); a Compute
+     *                instance's secondary VNICs (AttachVnic) are not
      */
     record VnicRequest(String resourceId, String compartmentId, String availabilityDomain, String subnetId,
                        String displayName, String hostnameLabel, List<String> nsgIds, Boolean skipSourceDestCheck, String privateIp,
                        boolean allocatePrivateIp, boolean publicIpAssigned, Map<String, String> freeformTags,
-                       Map<String, Map<String, Object>> definedTags) {
+                       Map<String, Map<String, Object>> definedTags, boolean primary) {
+
+        /** A primary VNIC. */
+        public VnicRequest(String resourceId, String compartmentId, String availabilityDomain, String subnetId,
+                           String displayName, String hostnameLabel, List<String> nsgIds, Boolean skipSourceDestCheck,
+                           String privateIp, boolean allocatePrivateIp, boolean publicIpAssigned,
+                           Map<String, String> freeformTags, Map<String, Map<String, Object>> definedTags) {
+            this(resourceId, compartmentId, availabilityDomain, subnetId, displayName, hostnameLabel, nsgIds,
+                    skipSourceDestCheck, privateIp, allocatePrivateIp, publicIpAssigned, freeformTags, definedTags, true);
+        }
     }
 
     void requireVcn(String vcnId);

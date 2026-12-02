@@ -497,6 +497,103 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .toList();
     }
 
+    /**
+     * AttachVnic: a secondary VNIC on {@code createVnicDetails.subnetId}, ATTACHED at once. Networking
+     * gives it the requested private IP or the next free one of its subnet. The instance's container
+     * is not connected to anything for it: no Docker network carries a secondary VNIC's address.
+     * A VM has one physical NIC, so {@code nicIndex} is 0 (vnic_attachment.go), and the instance
+     * holds at most its shape config's {@code maxVnicAttachments} (400 LimitExceeded, inferred).
+     */
+    public synchronized StoredVnicAttachment attachVnic(Map<String, Object> details) {
+        Map<String, Object> d = details != null ? details : Map.of();
+        Map<String, Object> vnic = ComputeRequests.map(d, "createVnicDetails");
+        if (vnic == null) {
+            throw OciException.missingParameter("Missing required parameter: createVnicDetails");
+        }
+        String instanceId = ComputeRequests.requireString(d, "instanceId");
+        String subnetId = ComputeRequests.string(vnic, "subnetId");
+        if (subnetId == null) {
+            if (ComputeRequests.string(vnic, "vlanId") != null) {
+                throw OciException.notImplemented("VNICs on a VLAN are not emulated by floci-oci");
+            }
+            throw OciException.missingParameter("Missing required parameter: createVnicDetails.subnetId");
+        }
+        Long nicIndex = ComputeRequests.longValue(d, "nicIndex");
+        if (nicIndex != null && nicIndex != 0) {
+            throw OciException.invalidParameter("Invalid nicIndex " + nicIndex + ": a virtual machine has one physical"
+                    + " NIC, 0");
+        }
+        purgeExpired();
+        StoredInstance instance = instances.get(instanceId)
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: instance " + instanceId));
+        if (!Set.of("RUNNING", "STOPPED").contains(instance.getLifecycleState())) {
+            throw incorrectState(instance);
+        }
+        long live = vnicAttachmentsOf(instanceId).stream().filter(StoredVnicAttachment::isLive).count();
+        Map<String, Object> shapeConfig = ComputeRequests.map(instance.getAttributes(), "shapeConfig");
+        if (shapeConfig != null && shapeConfig.get("maxVnicAttachments") instanceof Number limit
+                && live >= limit.longValue()) {
+            throw OciException.limitExceeded("Instance " + instanceId + " already has " + live + " VNICs, the most its"
+                    + " shape config allows");
+        }
+        List<String> nsgIds = NetworkReferences.ids(vnic.get("nsgIds"), "createVnicDetails.nsgIds");
+        Object skipCheck = vnic.get("skipSourceDestCheck");
+        String vnicId = networkReferences.attachVnic(new NetworkReferences.VnicRequest(instanceId,
+                instance.getCompartmentId(), instance.getAvailabilityDomain(), subnetId,
+                ComputeRequests.string(vnic, "displayName"), ComputeRequests.string(vnic, "hostnameLabel"), nsgIds,
+                skipCheck instanceof Boolean skip ? skip : null, ComputeRequests.string(vnic, "privateIp"), true,
+                Boolean.TRUE.equals(vnic.get("assignPublicIp")), ComputeRequests.stringMap(vnic, "freeformTags"),
+                ComputeRequests.definedTags(vnic, "definedTags"), false));
+        StoredVnicAttachment attachment = new StoredVnicAttachment(
+                Ocids.generate("vnicattachment", ociContext.realm(), ociContext.regionCode()), instanceId,
+                instance.getCompartmentId(), instance.getAvailabilityDomain(), subnetId, vnicId,
+                ComputeRequests.string(d, "displayName"), 0, "ATTACHED", clock.instant().toString());
+        vnicAttachments.put(attachment.id(), attachment);
+        LOG.infov("attachVnic {0} to {1} on {2}", vnicId, instanceId, subnetId);
+        return attachment;
+    }
+
+    /**
+     * DetachVnic: DETACHED at once, and the VNIC is deleted. The primary VNIC cannot be detached
+     * (409 Conflict, inferred); detaching a DETACHED attachment changes nothing.
+     */
+    public synchronized void detachVnic(String id, String ifMatch) {
+        StoredVnicAttachment attachment = getVnicAttachment(id);
+        Etags.checkIfMatch(ifMatch, etagOf(attachment));
+        if ("DETACHED".equals(attachment.lifecycleState())) {
+            return;
+        }
+        boolean primary = instances.get(attachment.instanceId())
+                .map(instance -> id.equals(instance.getVnicAttachmentId()))
+                .orElse(false);
+        if (primary) {
+            throw OciException.conflict("VNIC attachment " + id + " is the primary VNIC of instance "
+                    + attachment.instanceId() + ", which is detached only when the instance is terminated");
+        }
+        networkReferences.detachVnic(attachment.vnicId());
+        vnicAttachments.put(id, attachment.withLifecycleState("DETACHED"));
+        LOG.infov("detachVnic {0} from {1}", attachment.vnicId(), attachment.instanceId());
+    }
+
+    /** The VNICs attached to the instance, the primary one first, for the metadata service's {@code vnics/}. */
+    public synchronized List<String> attachedVnicIds(StoredInstance instance) {
+        List<String> ids = new ArrayList<>();
+        ids.add(instance.getVnicId());
+        vnicAttachmentsOf(instance.getId()).stream()
+                .filter(va -> va.isLive() && !va.id().equals(instance.getVnicAttachmentId()))
+                .sorted(Timestamps.<StoredVnicAttachment>byTime(StoredVnicAttachment::timeCreated)
+                        .thenComparing(StoredVnicAttachment::id))
+                .forEach(va -> ids.add(va.vnicId()));
+        return ids;
+    }
+
+    private List<StoredVnicAttachment> vnicAttachmentsOf(String instanceId) {
+        return vnicAttachments.scan(k -> true).stream()
+                .filter(va -> instanceId.equals(va.instanceId()))
+                .toList();
+    }
+
     public StoredBootVolumeAttachment getBootVolumeAttachment(String id) {
         return bootVolumeAttachments.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
                 "Authorization failed or requested resource not found: boot volume attachment " + id));
@@ -568,8 +665,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * UpdateInstanceDetails: names, tags, metadata, the shape and its config, the fault domain and
-     * the echoed option blocks. A shape change is recorded; the container keeps the limits it was
-     * started with until it is created again.
+     * the echoed option blocks. In real mode a shape change also sets the container's memory and CPU
+     * limits in place, without the reboot OCI performs.
      */
     public synchronized Changed update(String id, Map<String, Object> details, String ifMatch) {
         StoredInstance instance = get(id);
@@ -637,6 +734,61 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         instance.getAttributes().putAll(blocks);
         touch(instance);
         String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
+                List.of(resource("UPDATED", id)));
+        if (shape != null && realMode()) {
+            submit(instance, () -> runResize(id));
+        }
+        return new Changed(instance, workRequestId);
+    }
+
+    /**
+     * Gives the instance's container the memory and CPU limits of its current shape config. A
+     * container that is gone, or not created yet, takes them when it is created.
+     */
+    private void runResize(String id) {
+        StoredInstance current = snapshot(id);
+        if (current == null || GONE.contains(current.getLifecycleState())) {
+            return;
+        }
+        try {
+            manager.resize(current, ComputeRequests.map(current.getAttributes(), "shapeConfig"));
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not apply the new shape of compute instance {0} to its container: {1}", id,
+                    e.getMessage());
+        }
+    }
+
+    // ── Compartment ────────────────────────────────────────────────────────────
+
+    /**
+     * ChangeInstanceCompartment. The instance moves with its VNIC, boot volume and volume
+     * attachments, whose compartment is the instance's (the Terraform provider finds the primary VNIC
+     * by listing attachments in the instance's compartment); its VNICs, boot volume and volumes stay
+     * where they are, as Oracle's documentation for moving instances says. The work request is
+     * SUCCEEDED at once.
+     */
+    public synchronized Changed changeCompartment(String id, String compartmentId, String ifMatch) {
+        if (compartmentId == null || compartmentId.isBlank()) {
+            throw OciException.missingParameter("Missing required parameter: compartmentId");
+        }
+        StoredInstance instance = get(id);
+        Etags.checkIfMatch(ifMatch, instance.getEtag());
+        if (GONE.contains(instance.getLifecycleState())) {
+            throw incorrectState(instance);
+        }
+        String now = clock.instant().toString();
+        instance.setCompartmentId(compartmentId);
+        for (StoredVnicAttachment attachment : vnicAttachmentsOf(id)) {
+            vnicAttachments.put(attachment.id(), attachment.withCompartmentId(compartmentId));
+        }
+        bootVolumeAttachments.get(instance.getBootVolumeAttachmentId())
+                .ifPresent(ba -> bootVolumeAttachments.put(ba.id(), ba.withCompartmentId(compartmentId, now)));
+        for (StoredVolumeAttachment attachment : attachmentsOf(id)) {
+            volumeAttachments.put(attachment.id(), attachment.withCompartmentId(compartmentId));
+        }
+        touch(instance);
+        LOG.infov("changeInstanceCompartment {0} to {1}", id, compartmentId);
+        String workRequestId = workRequests.succeeded(WR_SERVICE, "ChangeInstanceCompartment", compartmentId,
                 List.of(resource("UPDATED", id)));
         return new Changed(instance, workRequestId);
     }
@@ -1687,12 +1839,18 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         return source != null && "bootVolume".equals(source.get("sourceType"));
     }
 
-    /** TERMINATED: the VNIC deleted, the attachments DETACHED, the boot volume TERMINATED unless preserved. */
+    /** TERMINATED: the VNICs deleted, the attachments DETACHED, the boot volume TERMINATED unless preserved. */
     private void markTerminated(StoredInstance instance, boolean preserveBootVolume) {
         String now = clock.instant().toString();
         networkReferences.detachVnic(instance.getVnicId());
-        vnicAttachments.get(instance.getVnicAttachmentId())
-                .ifPresent(va -> vnicAttachments.put(va.id(), va.withLifecycleState("DETACHED")));
+        for (StoredVnicAttachment attachment : vnicAttachmentsOf(instance.getId())) {
+            if (attachment.isLive()) {
+                if (!attachment.vnicId().equals(instance.getVnicId())) {
+                    networkReferences.detachVnic(attachment.vnicId());
+                }
+                vnicAttachments.put(attachment.id(), attachment.withLifecycleState("DETACHED"));
+            }
+        }
         bootVolumeAttachments.get(instance.getBootVolumeAttachmentId())
                 .ifPresent(ba -> bootVolumeAttachments.put(ba.id(), ba.withLifecycleState("DETACHED", now)));
         for (StoredVolumeAttachment attachment : attachmentsOf(instance.getId())) {
@@ -1821,7 +1979,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 for (StoredVolumeAttachment attachment : attachmentsOf(instance.getId())) {
                     volumeAttachments.delete(attachment.id());
                 }
-                vnicAttachments.delete(instance.getVnicAttachmentId());
+                for (StoredVnicAttachment attachment : vnicAttachmentsOf(instance.getId())) {
+                    vnicAttachments.delete(attachment.id());
+                }
                 bootVolumeAttachments.delete(instance.getBootVolumeAttachmentId());
                 bootVolumes.get(instance.getBootVolumeId())
                         .filter(bv -> "TERMINATED".equals(bv.lifecycleState()))

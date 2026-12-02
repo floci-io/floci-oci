@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 class ComputeMetadataTest {
 
     private ComputeMetadataController controller;
+    private ComputeService service;
     private StoredInstance instance;
 
     @BeforeEach
@@ -22,7 +23,10 @@ class ComputeMetadataTest {
         ComputeVnics vnics = mock(ComputeVnics.class);
         when(vnics.metadata("ocid1.vnic.oc1.iad.x")).thenReturn(Map.of("vnicId", "ocid1.vnic.oc1.iad.x",
                 "privateIp", "10.0.0.2"));
-        controller = new ComputeMetadataController(null, vnics, null, new ComputeInstancePrincipals(new SecurityTokenAuthority()));
+        when(vnics.metadata("ocid1.vnic.oc1.iad.y")).thenReturn(Map.of("vnicId", "ocid1.vnic.oc1.iad.y",
+                "privateIp", "10.0.1.7"));
+        service = mock(ComputeService.class);
+        controller = new ComputeMetadataController(service, vnics, null, new ComputeInstancePrincipals(new SecurityTokenAuthority()));
         instance = new StoredInstance();
         instance.setId("ocid1.instance.oc1.iad.x");
         instance.setTenancyId("ocid1.tenancy.oc1..t");
@@ -38,6 +42,7 @@ class ComputeMetadataTest {
         instance.setVnicId("ocid1.vnic.oc1.iad.x");
         instance.setMetadata(Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA", "role", "web"));
         instance.getAttributes().put("shapeConfig", Map.of("ocpus", 1.0));
+        when(service.attachedVnicIds(instance)).thenReturn(List.of("ocid1.vnic.oc1.iad.x"));
     }
 
     @Test
@@ -62,6 +67,15 @@ class ComputeMetadataTest {
         assertEquals(List.of(Map.of("vnicId", "ocid1.vnic.oc1.iad.x", "privateIp", "10.0.0.2")),
                 controller.render(instance, "vnics/"));
         assertEquals("10.0.0.2", controller.render(instance, "vnics/0/privateIp"));
+    }
+
+    @Test
+    void vnicsListsEverySecondaryVnicAfterThePrimaryOne() {
+        when(service.attachedVnicIds(instance)).thenReturn(List.of("ocid1.vnic.oc1.iad.x", "ocid1.vnic.oc1.iad.y"));
+
+        assertEquals("10.0.0.2", controller.render(instance, "vnics/0/privateIp"));
+        assertEquals("ocid1.vnic.oc1.iad.y", controller.render(instance, "vnics/1/vnicId"));
+        assertEquals("10.0.1.7", controller.render(instance, "vnics/1/privateIp"));
     }
 
     @Test

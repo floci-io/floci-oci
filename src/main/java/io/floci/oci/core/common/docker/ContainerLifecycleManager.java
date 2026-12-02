@@ -8,6 +8,7 @@ import com.github.dockerjava.api.command.CreateVolumeCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.UpdateContainerCmd;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
@@ -773,6 +774,24 @@ public class ContainerLifecycleManager {
      * Returns the underlying DockerClient for operations not covered by this manager.
      * Prefer using manager methods when available.
      */
+    /**
+     * Changes the memory limit (with swap at twice the memory, Docker's default for a container
+     * created with only a memory limit) and the CPU limit of an existing container, running or not.
+     * A null value leaves that limit as it is.
+     *
+     * @throws NotFoundException when the container does not exist
+     */
+    public void updateResources(String containerId, Long memoryBytes, Long nanoCpus) {
+        UpdateContainerCmd update = dockerClient.updateContainerCmd(containerId);
+        if (memoryBytes != null) {
+            update.withMemory(memoryBytes).withMemorySwap(memoryBytes * 2);
+        }
+        if (nanoCpus != null) {
+            update.withNanoCPUs(nanoCpus);
+        }
+        update.exec();
+    }
+
     public DockerClient getDockerClient() {
         return dockerClient;
     }

@@ -10,9 +10,10 @@ floci-oci serves it on port 4599 with the other services.
 
 | Area | Operations |
 |---|---|
-| Instances | `LaunchInstance`, `GetInstance`, `ListInstances`, `UpdateInstance`, `TerminateInstance` |
+| Instances | `LaunchInstance`, `GetInstance`, `ListInstances`, `UpdateInstance`, `TerminateInstance`, `ChangeInstanceCompartment` |
 | Power | `InstanceAction` with `START`, `STOP`, `SOFTSTOP`, `RESET`, `SOFTRESET` |
-| Attachments | `GetVnicAttachment`, `ListVnicAttachments`, `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
+| VNIC attachments | `AttachVnic`, `GetVnicAttachment`, `ListVnicAttachments`, `DetachVnic` |
+| Boot volume attachments | `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
 | Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume`, `GetVolumeBackupPolicyAssetAssignment` (always empty) |
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
@@ -25,6 +26,36 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 `subnetId`). Networking serves it on `GetVnic` and `UpdateVnic` (see
 [Networking](networking.md#vnics)), which is what the Terraform provider reads back for
 `private_ip`, `public_ip`, `hostname_label` and `create_vnic_details`.
+
+## Secondary VNICs
+
+`AttachVnic` adds a secondary VNIC on the subnet in `createVnicDetails.subnetId` to a `RUNNING` or
+`STOPPED` instance. Networking creates it with `isPrimary: false`, in the instance's compartment
+(inferred), with the requested `privateIp` or the next free address of its subnet, and the
+attachment is `ATTACHED` at once (OCI passes through `ATTACHING`). `DetachVnic` deletes the VNIC
+and the attachment is `DETACHED` at once; terminating the instance detaches every VNIC it has. The
+metadata service's `vnics/` lists the primary VNIC first, then the secondary ones.
+
+A secondary VNIC exists in the API only: the instance's container stays on its one Docker network,
+nothing answers on the secondary VNIC's address and the guest has no interface for it.
+
+- A virtual machine has one physical NIC, so `nicIndex` is `0` (vnic_attachment.go); another value
+  is `400 InvalidParameter`.
+- An instance holds at most its shape config's `maxVnicAttachments`, the primary VNIC included
+  (`400 LimitExceeded`, inferred).
+- The primary VNIC cannot be detached (`409 Conflict`, inferred). A VNIC on a VLAN (`vlanId`
+  without a subnet) is `501 MethodNotImplemented`.
+- `AttachVnic` answers `200` with the attachment and its `etag`, `DetachVnic` `204` (inferred).
+
+## Moving an instance
+
+`ChangeInstanceCompartment` answers `202` with the instance's new `etag` and a work request that is
+`SUCCEEDED` at once (the status code is inferred). The instance moves with its VNIC, boot volume
+and volume attachments; its VNICs, boot volume and block volumes stay in their compartments, as
+Oracle's documentation for moving instances describes. The Terraform provider finds the primary VNIC
+by listing the attachments in the instance's compartment, which is why they move (inferred). An
+instance that is `TERMINATING` or `TERMINATED` is `409 IncorrectState`. The next instance principal
+certificate names the new compartment.
 
 ## How an instance runs
 
@@ -292,8 +323,8 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
 
 ## Notes and limitations
 
-- Shape changes on `UpdateInstance` are recorded and returned; the running container keeps the
-  limits it was started with.
+- A shape change on `UpdateInstance` sets the container's memory and CPU limits in place, so its
+  processes keep running; on OCI a running instance reboots to change shape.
 - The Terraform provider waits on an update's work request through its shared work request
   client, which has no host override: an update that changes `shape`, `shape_config` or
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.
@@ -301,5 +332,5 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   volumes above); on real OCI it does not.
 - Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
-  and pools, console connections and history, secondary VNICs, custom images, `ChangeInstanceCompartment`,
-  MIME multipart user data, IPv6.
+  and pools, console connections and history, custom images, MIME multipart user data, IPv6,
+  and a data path for secondary VNICs (see [Secondary VNICs](#secondary-vnics)).

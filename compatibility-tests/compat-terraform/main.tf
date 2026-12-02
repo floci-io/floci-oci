@@ -1012,6 +1012,21 @@ output "instance_private_ip" {
   value = oci_core_instance.tf_instance.private_ip
 }
 
+resource "oci_core_vnic_attachment" "tf_secondary_vnic" {
+  instance_id  = oci_core_instance.tf_instance.id
+  display_name = "tf-compat-secondary-vnic"
+
+  create_vnic_details {
+    subnet_id        = oci_core_subnet.tf_private_subnet.id
+    assign_public_ip = false
+    display_name     = "tf-compat-secondary"
+  }
+}
+
+output "secondary_vnic_state" {
+  value = oci_core_vnic_attachment.tf_secondary_vnic.state
+}
+
 output "compute_shape_names" {
   value = join(",", [for shape in data.oci_core_shapes.tf_shapes.shapes : shape.name])
 }

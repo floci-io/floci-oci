@@ -284,6 +284,28 @@ public class ComputeInstanceManager {
         return Optional.ofNullable(containerIp(name, null));
     }
 
+    /**
+     * Sets the memory and CPU limits of {@code shapeConfig} on the instance's existing container, in
+     * place: the processes keep running. A container that is gone is fine; the next one is created
+     * with them.
+     */
+    void resize(StoredInstance instance, Map<String, Object> shapeConfig) {
+        Long memory = shapeConfig.get("memoryInGBs") instanceof Number gbs
+                ? (long) (gbs.doubleValue() * BYTES_PER_GB) : null;
+        Long nanoCpus = null;
+        if (shapeConfig.get("vcpus") instanceof Number vcpus) {
+            int cpus = Math.min(vcpus.intValue(), daemonCpus());
+            if (cpus > 0) {
+                nanoCpus = cpus * 1_000_000_000L;
+            }
+        }
+        try {
+            lifecycle.updateResources(containerName(instance), memory, nanoCpus);
+        } catch (NotFoundException e) {
+            LOG.debugv("Compute instance {0} has no container to resize", instance.getId());
+        }
+    }
+
     /** Restarts the running container (RESET, SOFTRESET), then sshd and the relay. */
     String restart(StoredInstance instance) {
         lifecycle.restart(containerName(instance), STOP_TIMEOUT_SECONDS);

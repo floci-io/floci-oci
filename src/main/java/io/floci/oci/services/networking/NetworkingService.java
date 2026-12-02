@@ -1037,7 +1037,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         a.put("nsgIds", request.nsgIds() != null ? List.copyOf(request.nsgIds()) : List.of());
         a.put("skipSourceDestCheck", Boolean.TRUE.equals(request.skipSourceDestCheck()));
-        a.put("isPrimary", true);
+        a.put("isPrimary", request.primary());
         a.put("macAddress", syntheticMac());
         a.put("ipv6Addresses", List.of());
         String privateIp = privateIp(subnet, request.privateIp(), request.allocatePrivateIp());

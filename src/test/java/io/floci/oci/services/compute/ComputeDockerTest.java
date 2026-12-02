@@ -182,6 +182,38 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(6)
+    void aSecondaryVnicAndAShapeChangeLeaveTheGuestRunning() throws Exception {
+        String before = container();
+        docker("exec", before, "sh", "-c", "nohup sleep 3600 >/dev/null 2>&1 & echo $! > /tmp/floci-sleeper");
+        String secondSubnet = TestNetworks.subnet(compartment, network.vcnId(), "10.0.7.0/24");
+
+        Response attached = given().contentType("application/json")
+                .body(Map.of("instanceId", instanceId, "createVnicDetails", Map.of("subnetId", secondSubnet)))
+            .when().post("/20160918/vnicAttachments")
+            .then().statusCode(200).body("lifecycleState", equalTo("ATTACHED")).extract().response();
+        String secondVnic = attached.path("vnicId");
+        String vnics = docker("exec", before, "curl", "-s", "-H", "Authorization: Bearer Oracle",
+                "http://host.docker.internal:" + RestAssured.port + "/opc/v2/vnics/");
+        assertTrue(vnics.contains(vnicId) && vnics.contains(secondVnic), "vnics/ lists both VNICs: " + vnics);
+
+        given().contentType("application/json")
+                .body(Map.of("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 4)))
+            .when().put("/20160918/instances/" + instanceId).then().statusCode(200);
+        String memory = "";
+        for (int i = 0; i < 30 && !memory.equals(String.valueOf(4L * 1024 * 1024 * 1024)); i++) {
+            memory = docker("inspect", "-f", "{{.HostConfig.Memory}}", before).trim();
+            Thread.sleep(1000);
+        }
+        assertEquals(String.valueOf(4L * 1024 * 1024 * 1024), memory, "the new shape's memory limit is in place");
+
+        given().when().delete("/20160918/vnicAttachments/" + attached.path("id")).then().statusCode(204);
+        assertEquals(before, container(), "the container is the same one");
+        assertTrue(docker("exec", before, "sh", "-c", "kill -0 $(cat /tmp/floci-sleeper) && echo alive").contains("alive"),
+                "a process started before the changes still runs");
+    }
+
+    @Test
     @Order(10)
     void anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount() throws Exception {
         volumeId = given().contentType("application/json")
