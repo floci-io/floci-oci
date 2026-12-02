@@ -148,11 +148,12 @@ class ComputeFederationStrictIntegrationTest {
         ComputeInstancePrincipals.Leaf leaf = leaf();
         String keyId = TENANCY + "/fed-x509-sha256/" + sha256Fingerprint(leaf);
 
-        signed(keyId, privateKey(leaf.privateKeyPem()), body(leaf), body(leaf), true)
+        String original = body(leaf);
+        signed(keyId, privateKey(leaf.privateKeyPem()), original, original, true)
             .when().post("/v1/x509")
             .then().statusCode(401).body("message", containsString("is not running"));
-        String replayed = body(leaf);
-        signed(keyId, privateKey(leaf.privateKeyPem()), body(leaf), replayed, true)
+        String withAnotherSessionKey = body(leaf);
+        signed(keyId, privateKey(leaf.privateKeyPem()), original, withAnotherSessionKey, true)
             .when().post("/v1/x509")
             .then().statusCode(401).body("message", containsString("does not match its x-content-sha256"));
     }
