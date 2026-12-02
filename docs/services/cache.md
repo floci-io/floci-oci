@@ -64,7 +64,10 @@ request is not part of the API, so floci-oci has nothing to model it on.
 
 - **Trust.** The server certificate is issued by floci-oci's sidecar CA, which
   `GET /_floci/sidecar-ca` returns (see [Emulator endpoints](../configuration/endpoints.md#sidecar-ca)).
-  With `FLOCI_OCI_TLS_ENABLED=true` it is the same certificate as `/_floci/tls-cert`.
+  With `FLOCI_OCI_TLS_ENABLED=true` and the generated self-signed certificate, it is the same
+  certificate as `/_floci/tls-cert`. With a certificate of your own in `FLOCI_OCI_TLS_CERT_PATH`,
+  floci-oci holds no CA key for it, so sidecars use a separate CA: trust the certificate from
+  `/_floci/sidecar-ca`, not `/_floci/tls-cert`. In both cases `/_floci/sidecar-ca` is the one to trust.
 - **Names.** The certificate names `localhost`, `127.0.0.1`, `host.docker.internal`, the Docker host
   floci-oci publishes ports on, and the name of every container of the cluster, so certificate and
   host name verification pass at the endpoints `GetRedisCluster` returns, from the host or from a
