@@ -60,7 +60,8 @@ def test_load_balancer_lifecycle(load_balancer, network):
         assert lb.listeners["tcp"].port == 443
         assert [backend.name for backend in lb.backend_sets["web"].backends] == ["10.0.0.3:8080"]
         assert load_balancer.get_backend(load_balancer_id, "web", "10.0.0.3:8080").data.weight == 1
-        assert load_balancer.get_backend_set_health(load_balancer_id, "web").data.status == "UNKNOWN"
+        # 10.0.0.3 answers nothing: UNKNOWN until its first health check, CRITICAL after.
+        assert load_balancer.get_backend_set_health(load_balancer_id, "web").data.status in ("UNKNOWN", "CRITICAL")
         assert load_balancer_id in [
             summary.id for summary in load_balancer.list_load_balancers(compartment_id=TENANCY).data
         ]

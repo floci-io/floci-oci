@@ -29,6 +29,8 @@ floci-oci:
       mock: true
     containerinstances:
       mock: true
+    loadbalancer:
+      mock: true
   init-hooks:
     shell-executable: /bin/sh
     timeout-seconds: 5

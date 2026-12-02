@@ -15,6 +15,8 @@ public class StoredListener {
     private int port;
     private String protocol;
     private Map<String, Object> connectionConfiguration;
+    /** The host port the data plane serves this listener on. Not part of the wire shape. */
+    private Integer hostPort;
 
     public StoredListener() {
     }
@@ -26,6 +28,7 @@ public class StoredListener {
         this.protocol = other.protocol;
         this.connectionConfiguration = other.connectionConfiguration == null ? null
                 : new LinkedHashMap<>(other.connectionConfiguration);
+        this.hostPort = other.hostPort;
     }
 
     public Map<String, Object> toWire() {
@@ -80,5 +83,13 @@ public class StoredListener {
 
     public void setConnectionConfiguration(Map<String, Object> connectionConfiguration) {
         this.connectionConfiguration = connectionConfiguration;
+    }
+
+    public Integer getHostPort() {
+        return hostPort;
+    }
+
+    public void setHostPort(Integer hostPort) {
+        this.hostPort = hostPort;
     }
 }

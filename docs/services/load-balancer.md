@@ -1,9 +1,10 @@
 # Load Balancer
 
-OCI Load Balancer, API version `20170115`. The management plane only: load balancers, backend
-sets, health checkers, backends and listeners are stored and read back the way the OCI SDKs, the
-OCI CLI and Terraform expect, but **no traffic is carried**. No port is bound for a listener and
-no health check runs, so health always reads `UNKNOWN`. Everything runs in process on port 4599.
+OCI Load Balancer, API version `20170115`. Load balancers, backend sets, health checkers,
+backends and listeners are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
+expect, and **listeners carry traffic**: each one binds a host port of its own, forwards HTTP or
+TCP to its backends by the backend set's policy, and health checks run so the health operations
+report `OK`, `WARNING` or `CRITICAL`. Everything runs in process: no sidecar container.
 
 The real service lives on the `iaas.{region}.oraclecloud.com` host it shares with Networking
 (oci-go-sdk `loadbalancer_client.go`). floci-oci serves every service on one port, so point the
@@ -26,6 +27,59 @@ Not emulated: certificates, hostnames, path route sets, rule sets, routing polic
 cipher suites. Their paths answer `501 MethodNotImplemented`, and their embedded maps on a load
 balancer are always `{}`. TLS is not emulated either: an `sslConfiguration` on a listener or a
 backend set is a `501`.
+
+## Data plane
+
+- **Each listener gets its own host port** from
+  `FLOCI_OCI_SERVICES_LOADBALANCER_LISTENER_BASE_PORT`..`LISTENER_MAX_PORT` (default
+  `14080..14179`), not the listener's `port`: many load balancers may each listen on 80, and the
+  wire `ipAddresses` shape has no port to report. The port is logged when the listener binds:
+
+  ```
+  Load balancer ocid1.loadbalancer.oc1.iad.... listener http (HTTP port 80) is served on host port 14080
+  ```
+
+  A listener keeps its host port across updates. When its port turns out to be taken at bind
+  time, it moves to another free port of the range, logs it, and stores that one. With
+  persistent storage it gets the same port back after a restart when that port is still free. Deleting the listener or the load balancer
+  releases it. When the range is used up, creating a listener is `400 LimitExceeded`.
+- **HTTP and HTTP2 listeners** proxy each request to the backend; **TCP listeners** relay the
+  connection's bytes. **GRPC listeners** bind no port (logged).
+- **Backend choice** follows the backend set's `policy`: `ROUND_ROBIN` and `IP_HASH` (by client
+  address) share traffic by `weight`; `LEAST_CONNECTIONS` takes the backend with the fewest open
+  connections per unit of weight. An `offline` or `drain` backend, or one whose health is
+  `CRITICAL`, gets no new connection. A `backup` backend gets traffic only when no other backend
+  can take it. With no backend left, an HTTP listener answers `502` and a TCP listener closes the
+  connection.
+- **Headers**: an HTTP listener drops hop-by-hop headers, and the headers a `Connection` header
+  names, in both directions, and adds `X-Forwarded-For` (appended
+  to), `X-Forwarded-Host`, `X-Forwarded-Port` (the listener's `port`), `X-Forwarded-Proto` and
+  `X-Real-IP`. With `isRequestIdEnabled` the `requestIdHeader` (default `X-Request-Id`) is kept
+  when the client sent one, generated otherwise, and set on the backend request and on the
+  response (oci-go-sdk `load_balancer.go`).
+- **Idle timeout**: `connectionConfiguration.idleTimeout` when set, otherwise 60 s for HTTP and
+  300 s for TCP.
+- **Health checks** run every `intervalInMillis` with the backend set's health checker: an HTTP
+  `GET` of `urlPath` that must answer `returnCode` with a body matching `responseBodyRegex`, or a
+  TCP connect, on `port` (0 is the backend's port), within `timeoutInMillis`. The regex is
+  matched against the first 64 KiB of the body. An HTTP check that runs out of time is aborted,
+  and the next check of that backend starts only once its connection is closed. A backend turns
+  `CRITICAL` after `retries` failed checks in a row and `OK` after as many passing ones. Each
+  GetBackendHealth carries the last check's `healthCheckStatus` (`OK`, `INVALID_STATUS_CODE`,
+  `TIMED_OUT`, `REGEX_MISMATCH`, `CONNECT_FAILED`, `IO_ERROR`, `OFFLINE`).
+- **Health roll-up** follows the oci-go-sdk `backend_set_health.go` and
+  `load_balancer_health.go` rules: a backend set no listener uses, or with more than half its
+  backends `UNKNOWN`, is `UNKNOWN`; all `OK` is `OK`; at least half `OK` is `WARNING`; fewer is
+  `CRITICAL`. A load balancer is `CRITICAL` when any set is, `WARNING` when any set is, and `OK`
+  when all are.
+- **Reaching backends**: `ipAddress` is dialled from the floci-oci process. A backend on
+  `127.0.0.1` is the host when floci-oci runs on the host, and the floci-oci container when it
+  runs in Docker: there, use an address or Compose service name the container can reach, and
+  publish the listener port range (`-p 14080-14179:14080-14179`). The ports floci-oci's own
+  container publishes do not count as taken when a listener picks its port. A host name is resolved once
+  per connection. Link-local addresses such as `169.254.169.254` are refused.
+- **Mock mode**: `FLOCI_OCI_SERVICES_LOADBALANCER_MOCK=true` binds no port and runs no check;
+  health reads `UNKNOWN`. That is the default in the test suite.
 
 ## Wire notes
 
@@ -76,6 +130,11 @@ oci lb listener create $E --load-balancer-id <loadBalancerId> --name http \
   --default-backend-set-name web --port 80 --protocol HTTP --wait-for-state SUCCEEDED
 
 oci lb load-balancer get $E --load-balancer-id <loadBalancerId> --query 'data.listeners'
+
+# The listener's host port is in the floci-oci log ("is served on host port 14080")
+curl http://localhost:14080/
+oci lb backend-health get $E --load-balancer-id <loadBalancerId> --backend-set-name web \
+  --backend-name 10.0.0.3:8080
 ```
 
 ## Inferred behavior
@@ -94,10 +153,18 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   listener on the same port, a duplicate name and deleting a load balancer with
   `isDeleteProtectionEnabled` are all `409 Conflict`.
 - Work request ids are the shared `ocid1.coreservicesworkrequest` OCIDs.
+- Data plane: the host port per listener, the 60 s and 300 s idle timeouts, a backend's first
+  health check deciding its status at once, traffic reaching a backend before its first check,
+  an `offline` backend reading `CRITICAL` with `healthCheckStatus` `OFFLINE`, an empty backend
+  set reading `UNKNOWN`, a load balancer with `OK` sets and at most half `UNKNOWN` ones reading
+  `WARNING`, the `502` with no backend left, and the forwarded headers (taken from the Load
+  Balancer documentation, not the SDK models). `healthCheckResults` holds one entry, from
+  `sourceIpAddress` `127.0.0.1`, since floci-oci runs one load balancer node.
 
 ## Notes & limitations
 
-- No data plane yet: nothing listens on a listener's port and no health check is run.
-- `ipMode`, `ipv6SubnetCidr` and the request id header settings are accepted but have no
-  effect. Reserved IPs are not emulated: `reservedIps` on create or update is a `501`.
+- Not in the data plane: TLS (listeners and backend sets reject `sslConfiguration`), session
+  persistence, `backendMaxConnections` and `maxConnections`, WebSocket upgrades, GRPC, and the
+  backend TCP proxy protocol.
+- `ipMode` and `ipv6SubnetCidr` are accepted but have no effect. Reserved IPs are not emulated: `reservedIps` on create or update is a `501`.
 - `ListLoadBalancers` ignores `detail`: the full shape is always returned.
