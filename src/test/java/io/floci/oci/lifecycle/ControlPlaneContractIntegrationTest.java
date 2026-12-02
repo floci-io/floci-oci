@@ -85,6 +85,19 @@ class ControlPlaneContractIntegrationTest {
                 .body("message", notNullValue());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci/sidecar-ca", "/_floci-oci/sidecar-ca"})
+    void sidecarCaServesTheCaCertificateEvenWithTlsOff(String path) {
+        given()
+            .when().get(path)
+            .then()
+                .statusCode(200)
+                .contentType("application/x-pem-file")
+                .header("opc-request-id", notNullValue())
+                .body(startsWith("-----BEGIN CERTIFICATE-----"))
+                .body(not(containsString("PRIVATE KEY")));
+    }
+
     @Test
     void tlsCertAnswersAClientThatAsksForPem() {
         given()

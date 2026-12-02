@@ -32,6 +32,8 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -142,6 +144,24 @@ class TlsIntegrationTest {
                 .extract().asString();
             assertEquals(tlsCert, caPem, path);
         }
+    }
+
+    @Test
+    void sidecarCaIsAGeneratedCaWhenTheHttpsCertificateIsTheUsers() throws Exception {
+        String sidecarCa = given()
+            .baseUri("http://localhost:" + testHttpPort)
+        .when()
+            .get("/_floci/sidecar-ca")
+        .then()
+            .statusCode(200)
+            .contentType("application/x-pem-file")
+            .body(not(containsString("PRIVATE KEY")))
+            .extract().asString();
+
+        X509Certificate ca = (X509Certificate) CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(sidecarCa.getBytes(StandardCharsets.US_ASCII)));
+        assertNotEquals(httpsPeerCertificate(), ca, "floci-oci holds no CA key for a certificate of the user's");
+        assertTrue(ca.getBasicConstraints() >= 0, "the sidecar CA is a CA");
     }
 
     /** The leaf certificate the HTTPS listener presents in its handshake. */

@@ -2,8 +2,9 @@
 
 OCI Cache clusters (Redis and Valkey), API version `20220315` (SDK package `redis`, client
 `RedisClusterClient`, CLI `oci redis redis-cluster`, Terraform `oci_redis_redis_cluster`). Each
-cluster is backed by a real Valkey or Redis container, so the primary endpoint `GetRedisCluster`
-returns is one an application can connect to with any Redis client. Real OCI serves the API on
+cluster is backed by a real Valkey or Redis container that accepts TLS only, as OCI Cache does, so
+the primary endpoint `GetRedisCluster` returns is one an application can connect to with any Redis
+client configured as in production. Real OCI serves the API on
 `redis.{region}.oci.{domain}`; floci-oci serves it on port 4599 with the other services.
 
 ## Supported operations
@@ -36,9 +37,8 @@ returns is one an application can connect to with any Redis client. Real OCI ser
 - **Endpoints.** `primaryFqdn`, `replicasFqdn` and every node's `privateEndpointFqdn` name the one
   container: `localhost` on the host, the container's name in a container. The IP fields carry the
   address that name resolves to from floci-oci (`127.0.0.1` for `localhost`).
-- **Single node, plain TCP.** `nodeCount` nodes are listed, but they are one server: there are no
-  replicas, and the replicas endpoint is the primary. Real OCI Cache accepts only TLS by default
-  ([Connecting to an OCI Cache Cluster](https://docs.oracle.com/en-us/iaas/Content/ocicache/connecttocluster.htm)); floci-oci serves plain RESP, so connect without TLS.
+- **Single node.** `nodeCount` nodes are listed, but they are one server: there are no replicas,
+  and the replicas endpoint is the primary.
 - **No persistence.** The server keeps its data in memory. A version change, a restart of
   floci-oci or a reset empties the cache, as a node replacement would on OCI.
 - **Delete** removes the container and releases its port, then the cluster itself: `GetRedisCluster`
@@ -48,6 +48,27 @@ returns is one an application can connect to with any Redis client. Real OCI ser
 - **Mock mode** (`FLOCI_OCI_SERVICES_REDIS_MOCK=true`) starts nothing: clusters become `ACTIVE` at
   once, with endpoints in OCI's documented shape (`<id>-p.redis.<region>.oci.oraclecloud.com`)
   that nothing listens on.
+
+## TLS
+
+OCI Cache "only supports TLS connections with clusters" by default, and a client without TLS gets
+`connection reset by peer`
+([Connecting to an OCI Cache Cluster](https://docs.oracle.com/en-us/iaas/Content/ocicache/connecttocluster.htm)).
+floci-oci does the same: every server listens with TLS only on 6379 (`--port 0 --tls-port 6379`),
+and there is no plain-TCP port or switch for one. The non-TLS exception OCI grants through a support
+request is not part of the API, so floci-oci has nothing to model it on.
+
+- **Trust.** The server certificate is issued by floci-oci's sidecar CA, which
+  `GET /_floci/sidecar-ca` returns (see [Emulator endpoints](../configuration/endpoints.md#sidecar-ca)).
+  With `FLOCI_OCI_TLS_ENABLED=true` it is the same certificate as `/_floci/tls-cert`.
+- **Names.** The certificate names `localhost`, `127.0.0.1`, `host.docker.internal`, the Docker host
+  floci-oci publishes ports on, and the cluster's container name, so certificate and
+  host name verification pass at the endpoints `GetRedisCluster` returns, from the host or from a
+  container on the shared network. OCI tells clients to use the endpoint names, not IP addresses; a
+  container's own IP is not in the certificate.
+- **Client certificates** are not asked for (`tls-auth-clients no`), as on OCI, where a client only
+  verifies the server.
+- A new certificate is issued each time a cluster's container starts.
 
 ## Wire notes
 
@@ -94,15 +115,16 @@ oci redis redis-cluster redis-cluster create \
   --display-name sessions --node-count 1 --node-memory-in-gbs 2 \
   --software-version VALKEY_8_1 --wait-for-state SUCCEEDED
 
-# Connect with the primary endpoint
+# Connect with the primary endpoint, over TLS, trusting floci-oci's sidecar CA
+curl -s http://localhost:4599/_floci/sidecar-ca -o floci-oci-sidecar-ca.pem
 HOST=$(oci redis redis-cluster redis-cluster-summary list-redis-clusters --compartment-id "$COMPARTMENT" \
   --display-name sessions --query 'data.items[0]."primary-fqdn"' --raw-output)
-valkey-cli -h "$HOST" -p 6379 PING
+valkey-cli --tls --cacert floci-oci-sidecar-ca.pem -h "$HOST" -p 6379 PING
 ```
 
 ## Not emulated
 
-TLS, IAM authentication and identity tokens, OCI Cache users and their attach and detach
+IAM authentication and identity tokens, OCI Cache users and their attach and detach
 operations, configuration sets and default configuration sets, engine options, backups and
 export to Object Storage, import from Object Storage, cross-region replication (secondary clusters,
 switchover, convert to standalone), sharded clusters with the sidecar, real replicas, and IPv6

@@ -9,19 +9,23 @@ import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
 import io.floci.oci.core.common.docker.PortAllocator;
+import io.floci.oci.core.tls.SidecarCertificates;
+import io.floci.oci.core.tls.SidecarCertificates.ServerCertificate;
 import io.floci.oci.services.redis.model.StoredRedisCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 /**
  * Runs one Valkey (or Redis) container per OCI Cache cluster. It owns only the mechanics: it never
  * reads the {@code mock} flag (the service gates every call) and knows nothing about lifecycle
- * states or work requests. The server keeps its data in memory only, as a cache does.
+ * states or work requests. The server accepts TLS only, as OCI Cache does by default, and keeps
+ * its data in memory only, as a cache does.
  */
 @ApplicationScoped
 public class RedisContainerManager {
@@ -33,6 +37,19 @@ public class RedisContainerManager {
      * (docs.oracle.com/en-us/iaas/Content/ocicache/connecttocluster.htm).
      */
     static final int REDIS_PORT = 6379;
+    static final String TLS_DIR = "/tls";
+    static final String TLS_CERT_ENV = "FLOCI_TLS_CERT";
+    static final String TLS_KEY_ENV = "FLOCI_TLS_KEY";
+    static final String TLS_CA_ENV = "FLOCI_TLS_CA";
+    /** Writes the TLS material the container received in its environment, then execs the server. */
+    private static final String TLS_SCRIPT = String.join(" && ",
+            "mkdir -p " + TLS_DIR,
+            "printf '%s\\n' \"$" + TLS_CERT_ENV + "\" > " + TLS_DIR + "/server.crt",
+            "printf '%s\\n' \"$" + TLS_KEY_ENV + "\" > " + TLS_DIR + "/server.key",
+            "printf '%s\\n' \"$" + TLS_CA_ENV + "\" > " + TLS_DIR + "/ca.crt",
+            "chmod 600 " + TLS_DIR + "/server.key",
+            "unset " + TLS_CERT_ENV + " " + TLS_KEY_ENV + " " + TLS_CA_ENV,
+            "exec ");
     private static final int SHORT_ID_LENGTH = 16;
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(5);
 
@@ -52,18 +69,21 @@ public class RedisContainerManager {
     private final ImageCacheService imageCacheService;
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
+    private final SidecarCertificates certificates;
 
     @Inject
     public RedisContainerManager(ContainerBuilder containerBuilder,
                                  ContainerLifecycleManager lifecycleManager,
                                  ImageCacheService imageCacheService,
                                  PortAllocator portAllocator,
-                                 EmulatorConfig config) {
+                                 EmulatorConfig config,
+                                 SidecarCertificates certificates) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.imageCacheService = imageCacheService;
         this.portAllocator = portAllocator;
         this.config = config;
+        this.certificates = certificates;
     }
 
     /** The engine behind each RedisClusterSoftwareVersionEnum value of oci-go-sdk/redis. */
@@ -97,22 +117,26 @@ public class RedisContainerManager {
 
     /**
      * Starts the cluster's container and records its host port on {@code cluster}. The image is
-     * pulled before a port is claimed, so a slow first pull holds nothing. On failure the container
-     * is removed and the port released before the exception is rethrown.
+     * pulled before a port is claimed, so a slow first pull holds nothing. The server serves TLS
+     * only, on 6379, with a certificate floci-oci's sidecar CA issues for the names clients reach
+     * it by. On failure the container is removed and the port released before the exception is
+     * rethrown.
      */
     public void start(StoredRedisCluster cluster) {
-        Engine engine = engine(cluster.getSoftwareVersion());
         String image = image(cluster.getSoftwareVersion());
         imageCacheService.ensureImageExists(containerBuilder.newContainer(image).build().image());
 
         String name = cluster.getContainerName();
+        ServerCertificate certificate = certificates.issue(List.of(name, lifecycleManager.daemonHost()));
         lifecycleManager.removeIfExists(name);
         int hostPort = claimPort(cluster.getHostPort());
         try {
             ContainerSpec spec = containerBuilder.newContainer(image)
                     .withName(name)
-                    .withCmd(List.of(engine.server(), "--port", String.valueOf(REDIS_PORT),
-                            "--protected-mode", "no", "--save", "", "--appendonly", "no"))
+                    .withCmd(command(cluster.getSoftwareVersion()))
+                    .withEnv(TLS_CERT_ENV, certificate.certificatePem())
+                    .withEnv(TLS_KEY_ENV, certificate.privateKeyPem())
+                    .withEnv(TLS_CA_ENV, certificate.caPem())
                     .withPortBinding(REDIS_PORT, hostPort)
                     .withDockerNetwork(Optional.empty())
                     .withEmbeddedDns()
@@ -130,15 +154,36 @@ public class RedisContainerManager {
         }
     }
 
+    /**
+     * The container's command: write the TLS material the environment carries where the server
+     * reads it, then start the server with TLS only on {@link #REDIS_PORT}.
+     */
+    static List<String> command(String softwareVersion) {
+        Engine engine = engine(softwareVersion);
+        return new ArrayList<>(List.of("sh", "-c", TLS_SCRIPT + engine.server() + " \"$@\"",
+                "sh",
+                "--port", "0",
+                "--tls-port", String.valueOf(REDIS_PORT),
+                "--tls-cert-file", TLS_DIR + "/server.crt",
+                "--tls-key-file", TLS_DIR + "/server.key",
+                "--tls-ca-cert-file", TLS_DIR + "/ca.crt",
+                "--tls-auth-clients", "no",
+                "--protected-mode", "no", "--save", "", "--appendonly", "no"));
+    }
+
     public boolean isRunning(StoredRedisCluster cluster) {
         return lifecycleManager.isContainerRunning(cluster.getContainerName());
     }
 
-    /** Whether the server answers a RESP PING, asked through its own CLI inside the container. */
+    /**
+     * Whether the server answers a RESP PING over TLS, asked through its own CLI inside the
+     * container, verifying it with the CA it was given.
+     */
     public boolean probeReady(StoredRedisCluster cluster) {
         Engine engine = engine(cluster.getSoftwareVersion());
         ExecResult result = lifecycleManager.exec(cluster.getContainerName(), List.of(),
-                List.of(engine.cli(), "-p", String.valueOf(REDIS_PORT), "PING"), PROBE_TIMEOUT);
+                List.of(engine.cli(), "--tls", "--cacert", TLS_DIR + "/ca.crt", "-h", "127.0.0.1",
+                        "-p", String.valueOf(REDIS_PORT), "PING"), PROBE_TIMEOUT);
         return result.succeeded() && result.stdout() != null && result.stdout().contains("PONG");
     }
 

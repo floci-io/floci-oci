@@ -480,6 +480,16 @@ class RedisServiceTest {
     }
 
     @Test
+    void serversAreTlsOnly() {
+        List<String> command = RedisContainerManager.command("VALKEY_8_1");
+        assertEquals(List.of("sh", "-c"), command.subList(0, 2));
+        assertTrue(command.get(2).endsWith("exec valkey-server \"$@\""), command.get(2));
+        assertEquals("0", command.get(command.indexOf("--port") + 1));
+        assertEquals("6379", command.get(command.indexOf("--tls-port") + 1));
+        assertEquals("no", command.get(command.indexOf("--tls-auth-clients") + 1));
+    }
+
+    @Test
     void enginesMapEachSoftwareVersion() {
         assertEquals(new RedisContainerManager.Engine(true, "8.1"), RedisContainerManager.engine("VALKEY_8_1"));
         assertEquals(new RedisContainerManager.Engine(true, "7.2"), RedisContainerManager.engine("VALKEY_7_2"));

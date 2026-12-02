@@ -15,6 +15,7 @@ refused for a region the tenancy has not subscribed to.
 | `POST` | `/_floci/state/reset` | `200` `{"status": "OK"}`, after clearing the state of every service |
 | `GET` | `/_floci/tls-cert` | `200` with the TLS certificate (`application/x-pem-file`), or `404` with a [JSON explanation](#tls-certificate) |
 | `GET` | `/_floci/ca.pem` | `200` with the same certificate as `/_floci/tls-cert`, as `text/plain`, or the same `404` |
+| `GET` | `/_floci/sidecar-ca` | `200` with the [CA of sidecar certificates](#sidecar-ca) (`application/x-pem-file`); floci-oci only |
 | any | `/_floci/<anything else>` | `404` `{"error": "NotFound", "path": "<path>"}` |
 
 The OKE token webhook, which k3s calls from the sidecar of each [Container Engine](../services/containerengine.md)
@@ -116,3 +117,20 @@ When no certificate is available it answers `404`:
 ```json
 {"tlsEnabled": false, "error": "TLS is not enabled", "message": "floci-oci is serving plain HTTP only. ..."}
 ```
+
+## Sidecar CA
+
+Sidecars that serve TLS themselves (every OCI Cache node) present a certificate issued by one CA, which
+`GET /_floci/sidecar-ca` returns. Trust it and a client verifies the sidecar, host name included:
+
+```bash
+curl -s http://localhost:4599/_floci/sidecar-ca -o floci-oci-sidecar-ca.pem
+valkey-cli --tls --cacert floci-oci-sidecar-ca.pem -h localhost -p 6379 PING
+```
+
+- With `FLOCI_OCI_TLS_ENABLED=true` and the generated self-signed certificate, the CA is that certificate,
+  the same one `/_floci/tls-cert` returns, so one trust anchor covers floci-oci and its sidecars. It is kept
+  under `{persistent-path}/tls` and survives restarts.
+- Otherwise (TLS off, or a certificate of your own in `FLOCI_OCI_TLS_CERT_PATH`, whose CA key floci-oci does
+  not hold) it is a CA generated at startup and never written to disk. Fetch it again after each restart:
+  sidecars started then get certificates from the new CA.

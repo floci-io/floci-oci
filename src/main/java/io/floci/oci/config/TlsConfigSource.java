@@ -43,8 +43,8 @@ public class TlsConfigSource implements ConfigSource {
 
     private static final Logger LOG = Logger.getLogger(TlsConfigSource.class);
 
-    private static final String SELF_SIGNED_CERT_NAME = "floci-selfsigned.crt";
-    private static final String SELF_SIGNED_KEY_NAME = "floci-selfsigned.key";
+    public static final String SELF_SIGNED_CERT_NAME = "floci-selfsigned.crt";
+    public static final String SELF_SIGNED_KEY_NAME = "floci-selfsigned.key";
     private static final String SELF_SIGNED_METADATA_NAME = "floci-selfsigned.metadata.json";
     private static final String TLS_DIR = "tls";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -80,7 +80,7 @@ public class TlsConfigSource implements ConfigSource {
             validateFileExists(keyPath, "TLS private key");
             LOG.infov("TLS: using user-provided certificate: {0}", certPath);
         } else if ("true".equalsIgnoreCase(selfSigned)) {
-            Path tlsDir = Path.of(persistentPath, TLS_DIR);
+            Path tlsDir = selfSignedDir(persistentPath);
             Path certFile = tlsDir.resolve(SELF_SIGNED_CERT_NAME);
             Path keyFile = tlsDir.resolve(SELF_SIGNED_KEY_NAME);
 
@@ -126,6 +126,11 @@ public class TlsConfigSource implements ConfigSource {
 
         LOG.infov("TLS: HTTPS enabled — proxy will listen on port {0} (HTTP+HTTPS), cert={1}",
                 resolveProperty("floci-oci.port", "4566"), certPath);
+    }
+
+    /** Where the self-signed certificate and its key are kept: {@code {persistent-path}/tls}. */
+    public static Path selfSignedDir(String persistentPath) {
+        return Path.of(persistentPath, TLS_DIR);
     }
 
     @Override
