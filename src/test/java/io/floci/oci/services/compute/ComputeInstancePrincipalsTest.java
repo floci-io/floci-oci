@@ -26,7 +26,9 @@ class ComputeInstancePrincipalsTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..unittesttenancy";
     private static final String COMPARTMENT = "ocid1.compartment.oc1..unittestcompartment";
-    private static final String INSTANCE = "ocid1.instance.oc1.iad.unittestinstance";
+    /** A real-length OCID (83 characters), longer than RFC 5280's 64-character CN limit. */
+    private static final String INSTANCE =
+            "ocid1.instance.oc1.iad.anuwcljtq3jxv7ycsmnd5xb6pz3q7g7ndfglc4pzyk7rqxvrbjmhvw2obxyq";
 
     private MutableClock clock;
     private ComputeInstancePrincipals principals;
@@ -62,7 +64,7 @@ class ComputeInstancePrincipalsTest {
         assertTrue(subject.contains("OU=opc-tenant:" + TENANCY), subject);
         assertTrue(subject.contains("OU=opc-instance:" + INSTANCE), subject);
         assertTrue(subject.contains("OU=opc-compartment:" + COMPARTMENT), subject);
-        assertTrue(subject.contains("CN=" + INSTANCE), subject);
+        assertTrue(subject.contains("CN=anuwcljtq3jxv7ycsmnd5xb6pz3q7g7ndfglc4pzyk7rqxvrbjmhvw2obxyq"), subject);
         cert.verify(intermediate.getPublicKey());
         assertTrue(leaf.privateKeyPem().startsWith("-----BEGIN RSA PRIVATE KEY-----"));
         assertSame(leaf, principals.leaf(instance), "the leaf is reused while it is valid");

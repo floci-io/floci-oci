@@ -228,7 +228,7 @@ public class ComputeInstancePrincipals implements Resettable {
         try {
             KeyPair keys = rsaKeys();
             X500NameBuilder subject = new X500NameBuilder(BCStyle.INSTANCE)
-                    .addRDN(BCStyle.CN, instance.getId())
+                    .addRDN(BCStyle.CN, commonName(instance.getId()))
                     .addRDN(BCStyle.OU, "opc-certtype:instance")
                     .addRDN(BCStyle.OU, OPC_COMPARTMENT + instance.getCompartmentId())
                     .addRDN(BCStyle.OU, OPC_INSTANCE + instance.getId())
@@ -245,6 +245,15 @@ public class ComputeInstancePrincipals implements Resettable {
         } catch (GeneralSecurityException | IOException | OperatorCreationException e) {
             throw new IllegalStateException("Could not issue the instance certificate of " + instance.getId(), e);
         }
+    }
+
+    /**
+     * The leaf's CN: the unique part of the instance OCID, at most RFC 5280's 64 characters (a full
+     * OCID is longer). No SDK reads the CN; they all read the {@code OU=opc-*} values.
+     */
+    static String commonName(String instanceId) {
+        String unique = instanceId.substring(instanceId.lastIndexOf('.') + 1);
+        return unique.length() > 64 ? unique.substring(0, 64) : unique;
     }
 
     private Authority authority() {
