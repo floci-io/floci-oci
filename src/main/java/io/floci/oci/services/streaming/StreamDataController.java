@@ -1,5 +1,6 @@
 package io.floci.oci.services.streaming;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,7 +28,7 @@ import java.util.Map;
  */
 @Path("/20180418")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class StreamDataController {
 

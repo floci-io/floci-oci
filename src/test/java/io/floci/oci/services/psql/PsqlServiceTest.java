@@ -1,7 +1,7 @@
 package io.floci.oci.services.psql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -18,6 +18,7 @@ import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -208,7 +209,7 @@ class PsqlServiceTest {
     void theMasterPasswordIsNeitherReturnedNorStored() throws Exception {
         PsqlService.Created created = mock.createDbSystem(createDetails());
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertFalse(mapper.writeValueAsString(created.system().toWire()).contains(PASSWORD));
         assertFalse(mapper.writeValueAsString(created.system()).contains(PASSWORD));
         assertFalse(created.system().toWire().containsKey("credentials"));

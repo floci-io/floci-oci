@@ -10,6 +10,14 @@ quarkus:
       max-body-size: ${floci-oci.max-request-size}M
   security:
     security-providers: BC
+  jackson:
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   shutdown:
     # Enables the pre-shutdown phase so stop hooks run before the HTTP server stops.
     delay-enabled: true

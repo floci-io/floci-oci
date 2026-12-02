@@ -1,7 +1,7 @@
 package io.floci.oci.services.notifications;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.functions.FunctionsService;
@@ -48,7 +48,7 @@ class NotificationsServiceTest {
         dispatcher = mock(NotificationDispatcher.class);
         functions = mock(FunctionsService.class);
         service = new NotificationsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, functions,
-                dispatcher, new ObjectMapper());
+                dispatcher, JacksonConfig.jsonMapper());
     }
 
     @Test

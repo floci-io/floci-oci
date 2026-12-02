@@ -1,5 +1,6 @@
 package io.floci.oci.services.psql;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Timestamps;
@@ -36,7 +37,7 @@ import java.util.Set;
  */
 @Path("/20220915")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class PsqlController {
 

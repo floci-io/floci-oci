@@ -99,7 +99,7 @@ public class EmulatorLifecycle {
 
     void onHttpStart(@ObservesAsync HttpServerStart event) {
         int expectedPort = config.tls().enabled() ? TLS_HTTP_BACKEND_PORT : HTTP_PORT;
-        if (event.options().getPort() != expectedPort) {
+        if (event.config().getTcpPort() != expectedPort) {
             return;
         }
         boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);

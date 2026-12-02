@@ -1,6 +1,5 @@
 package io.floci.oci.services.identity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.auth.AuthTokenResolver;
 import io.floci.oci.core.common.Etags;
@@ -15,6 +14,7 @@ import io.floci.oci.services.identity.model.StoredAuthToken;
 import io.floci.oci.services.identity.model.StoredUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

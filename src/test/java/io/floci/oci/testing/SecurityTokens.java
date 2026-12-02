@@ -1,8 +1,9 @@
 package io.floci.oci.testing;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.core.auth.SecurityTokenAuthority;
+import io.floci.oci.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -21,7 +22,7 @@ import java.util.Map;
  */
 public final class SecurityTokens {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
 
     private SecurityTokens() {
@@ -76,7 +77,7 @@ public final class SecurityTokens {
     public static String unsigned(Map<String, Object> claims) {
         try {
             return jwt(JSON.writeValueAsString(claims));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

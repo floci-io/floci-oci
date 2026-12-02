@@ -1,6 +1,5 @@
 package io.floci.oci.services.identity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.auth.PublicKeys;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
@@ -16,6 +15,7 @@ import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.openssl.PEMParser;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.io.StringReader;

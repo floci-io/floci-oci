@@ -1,6 +1,5 @@
 package io.floci.oci.services.organizations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
@@ -16,6 +15,7 @@ import io.floci.oci.services.organizations.model.StoredSenderInvitation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.Comparator;

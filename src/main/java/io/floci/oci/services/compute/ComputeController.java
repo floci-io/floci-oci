@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
@@ -41,7 +42,7 @@ import java.util.Map;
  */
 @Path("/20160918")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ComputeController {
 

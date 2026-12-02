@@ -1,6 +1,5 @@
 package io.floci.oci.services.psql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
@@ -13,6 +12,7 @@ import io.floci.oci.services.psql.model.StoredConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.util.Comparator;

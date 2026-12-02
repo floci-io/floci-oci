@@ -1,6 +1,7 @@
 package io.floci.oci.services.artifacts;
 
 import io.floci.oci.core.auth.SignatureAuthFilter;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RequestContext;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
@@ -92,7 +93,7 @@ public class OcirRegistryResource {
 
     @GET
     @Path(SignatureAuthFilter.OCIR_TOKEN_PATH)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response token(@Context HttpHeaders headers) {
         OcirLogin.Login outcome = login.login(headers.getHeaderString(HttpHeaders.AUTHORIZATION));
         if (outcome.isRejected()) {

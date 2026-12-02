@@ -179,14 +179,14 @@ public class EmbeddedDnsServer {
             Optional<String> resolvedAddress = qtype == 1 ? resolveARecord(qname, myIp) : Optional.empty();
             if (resolvedAddress.isPresent()) {
                 byte[] response = buildAResponse(data, txId, questionOffset, questionEnd, resolvedAddress.get());
-                socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {});
+                socket.send(Buffer.buffer(response), senderPort, senderHost);
                 return;
             }
             vertx.<Optional<DnsAnswer>>executeBlocking(() -> resolveFromRecordSources(qname, qtype), false)
                     .onSuccess(answer -> {
                         if (answer.isPresent()) {
                             byte[] response = buildResponse(data, txId, questionOffset, questionEnd, answer.get());
-                            socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {});
+                            socket.send(Buffer.buffer(response), senderPort, senderHost);
                         } else {
                             forwardAsync(vertx, socket, data, senderHost, senderPort);
                         }
@@ -371,7 +371,7 @@ public class EmbeddedDnsServer {
         }
         vertx.executeBlocking(() -> forwardToUpstreams(query, upstreams, DNS_PORT))
                 .onSuccess(response ->
-                        socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {}))
+                        socket.send(Buffer.buffer(response), senderPort, senderHost))
                 .onFailure(e ->
                         LOG.warnv("DNS forwarding failed on all upstreams {0}: {1}",
                                 upstreams, e.getMessage()));

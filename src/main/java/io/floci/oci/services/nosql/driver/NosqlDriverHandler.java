@@ -1,8 +1,6 @@
 package io.floci.oci.services.nosql.driver;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.nosql.NosqlService;
@@ -25,6 +23,9 @@ import io.floci.oci.services.nosql.query.NosqlSyntaxException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -63,7 +64,7 @@ import java.util.Optional;
 public class NosqlDriverHandler {
 
     private static final Logger LOG = Logger.getLogger(NosqlDriverHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final byte[] PREPARED_MAGIC = "floci-nosql-prepared/1\n".getBytes(StandardCharsets.UTF_8);
 
     private static final byte[] MULTI_DELETE_CONTINUATION =
@@ -826,7 +827,7 @@ public class NosqlDriverHandler {
         }
         try {
             return MAPPER.readValue(text, type);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "Invalid tags: " + e.getOriginalMessage());
         }
     }
@@ -834,7 +835,7 @@ public class NosqlDriverHandler {
     private static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode tags", e);
         }
     }

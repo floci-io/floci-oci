@@ -1,5 +1,6 @@
 package io.floci.oci.services.loadbalancer;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -31,7 +32,7 @@ import java.util.Map;
  */
 @Path(LoadBalancerService.API_PREFIX)
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LoadBalancerController {
 

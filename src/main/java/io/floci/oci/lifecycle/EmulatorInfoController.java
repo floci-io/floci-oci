@@ -1,6 +1,7 @@
 package io.floci.oci.lifecycle;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.storage.StorageFactory;
@@ -32,7 +33,7 @@ import java.util.regex.Pattern;
  * legacy {@code /_floci-oci} prefix still answers but is deprecated ({@link LegacyPrefixDeprecationFilter}).
  */
 @Path("{prefix:(_floci-oci|_floci)}")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EmulatorInfoController {
 
     private static final Logger LOG = Logger.getLogger(EmulatorInfoController.class);
@@ -151,7 +152,7 @@ public class EmulatorInfoController {
      */
     @GET
     @Path("/tls-cert")
-    @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
+    @Produces({PEM_FILE, MediaTypes.APPLICATION_JSON_UTF8})
     public Response tlsCert() {
         return certificateResponse(PEM_FILE);
     }
@@ -159,7 +160,7 @@ public class EmulatorInfoController {
     /** The same trust anchor as {@code tls-cert}, as {@code text/plain}, at the path every Floci emulator shares. */
     @GET
     @Path("/ca.pem")
-    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_PLAIN, MediaTypes.APPLICATION_JSON_UTF8})
     public Response caPem() {
         return certificateResponse(MediaType.TEXT_PLAIN);
     }

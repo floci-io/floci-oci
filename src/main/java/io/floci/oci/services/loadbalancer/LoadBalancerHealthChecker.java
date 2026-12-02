@@ -12,6 +12,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
@@ -361,7 +362,8 @@ public class LoadBalancerHealthChecker {
 
     private synchronized HttpClient httpClient() {
         if (httpClient == null) {
-            httpClient = vertx.createHttpClient(new HttpClientOptions().setKeepAlive(false).setMaxPoolSize(50));
+            httpClient = vertx.createHttpClient(new HttpClientOptions().setKeepAlive(false),
+                    new PoolOptions().setHttp1MaxSize(50));
         }
         return httpClient;
     }

@@ -1,5 +1,6 @@
 package io.floci.oci.services.queue;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -31,7 +32,7 @@ import java.util.Map;
  */
 @Path("/20210201")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class QueueAdminController {
 

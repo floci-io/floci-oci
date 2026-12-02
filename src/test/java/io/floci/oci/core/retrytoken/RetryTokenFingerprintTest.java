@@ -54,6 +54,30 @@ class RetryTokenFingerprintTest {
         assertEquals("", RetryTokenFilter.canonicalBody(new byte[0]));
     }
 
+    /**
+     * Receipts keep the fingerprint for 24 hours, so the canonical form must not change between releases: a retry
+     * after an upgrade would otherwise be refused as a different request. These are the forms Jackson 2 produced.
+     */
+    @Test
+    void theCanonicalFormKeptInReceiptsIsStable() {
+        assertCanonical("{\"a\":{\"c\":\"xé\\n\",\"d\":[3,1.5,true,null,-0.0,1000.0,12345678901234567890,0.1]},\"b\":1}",
+                "{\"b\":1,\"a\":{\"d\":[3,1.50,true,null,-0.0,1e3,12345678901234567890,0.1],\"c\":\"x\\u00e9\\n\"}}");
+        assertCanonical("[1,2,{\"y\":[],\"z\":{}}]", "[1,2,{\"z\":{},\"y\":[]}]");
+        assertCanonical("\"str\"", "\"str\"");
+        assertCanonical("{\"a\":1}", "{\"a\":1} trailing");
+        assertCanonical("{\"a\":1}", "{\"a\":1}{\"b\":2}");
+        assertCanonical("{\"big\":1.0,\"exp\":2.5E-7,\"neg\":-12}",
+                "  {\"big\":1.0000000000000000000001, \"neg\":-12, \"exp\":2.5E-7} ");
+        assertCanonical("null", "null");
+        assertCanonical("123", "123");
+        assertCanonical("{\"definedTags\":{\"ns\":{\"k\":true}},\"freeformTags\":{\"Z\":\"1\",\"a\":\"2\"}}",
+                "{\"freeformTags\":{\"Z\":\"1\",\"a\":\"2\"},\"definedTags\":{\"ns\":{\"k\":true}}}");
+    }
+
+    private static void assertCanonical(String expected, String body) {
+        assertEquals(expected, RetryTokenFilter.canonicalBody(body.getBytes(StandardCharsets.UTF_8)), body);
+    }
+
     private static String fingerprint(String body, MultivaluedMap<String, String> query) {
         return RetryTokenFilter.fingerprint(body.getBytes(StandardCharsets.UTF_8), query);
     }

@@ -1,7 +1,6 @@
 package io.floci.oci.services.notifications;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -21,6 +20,8 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,7 +35,7 @@ import java.util.Map;
  */
 @Path("/20181201")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class NotificationsController {
 
@@ -211,7 +212,7 @@ public class NotificationsController {
         String message = service.unsubscribe(id, token, protocol);
         try {
             return Response.ok(mapper.writeValueAsString(message), MediaType.APPLICATION_JSON_TYPE).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.internalServerError("Could not render the unsubscription result: " + e.getMessage());
         }
     }
@@ -285,7 +286,7 @@ public class NotificationsController {
         Map<String, Object> json = subscriptionFields(subscription);
         try {
             json.put("deliverPolicy", mapper.writeValueAsString(subscription.getDeliveryPolicy()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw OciException.internalServerError("Could not render the delivery policy: " + e.getMessage());
         }
         json.put("etag", subscription.getEtag());

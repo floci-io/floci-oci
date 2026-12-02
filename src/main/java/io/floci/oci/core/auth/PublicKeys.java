@@ -1,11 +1,11 @@
 package io.floci.oci.core.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -74,13 +74,13 @@ public final class PublicKeys {
      * base64url, standard base64 also accepted. Empty when it is not an RSA JWK.
      */
     public static Optional<PublicKey> fromJwk(JsonNode jwk) {
-        if (jwk == null || !jwk.isObject() || !"RSA".equals(jwk.path("kty").asText())
-                || !jwk.path("n").isTextual() || !jwk.path("e").isTextual()) {
+        if (jwk == null || !jwk.isObject() || !"RSA".equals(jwk.path("kty").asString(null))
+                || !jwk.path("n").isString() || !jwk.path("e").isString()) {
             return Optional.empty();
         }
         try {
-            BigInteger modulus = new BigInteger(1, base64(jwk.get("n").asText()));
-            BigInteger exponent = new BigInteger(1, base64(jwk.get("e").asText()));
+            BigInteger modulus = new BigInteger(1, base64(jwk.get("n").asString()));
+            BigInteger exponent = new BigInteger(1, base64(jwk.get("e").asString()));
             if (modulus.signum() == 0 || exponent.signum() == 0) {
                 return Optional.empty();
             }

@@ -1,7 +1,5 @@
 package io.floci.oci.services.monitoring;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Regions;
@@ -19,6 +17,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -514,7 +514,7 @@ public class AlarmEvaluator {
             json = "PRETTY_JSON".equals(spec.get("messageFormat"))
                     ? mapper.writerWithDefaultPrettyPrinter().writeValueAsString(message)
                     : mapper.writeValueAsString(message);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Alarm {0}: could not render the alarm message: {1}", alarm.getId(), e.getMessage());
             return null;
         }

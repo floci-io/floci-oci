@@ -1,9 +1,10 @@
 package io.floci.oci.core.auth;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +37,7 @@ public class SecurityTokenAuthority {
     private static final Logger LOG = Logger.getLogger(SecurityTokenAuthority.class);
     private static final String SIGNATURE_ALGORITHM = "SHA256withRSA";
     private static final String KEY_ID = "floci-oci-principals";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
 
     private final SecureRandom random = new SecureRandom();
@@ -55,7 +56,7 @@ public class SecurityTokenAuthority {
             signer.initSign(keys().getPrivate());
             signer.update(signingInput.getBytes(StandardCharsets.US_ASCII));
             return signingInput + "." + URL.encodeToString(signer.sign());
-        } catch (JsonProcessingException | GeneralSecurityException e) {
+        } catch (JacksonException | GeneralSecurityException e) {
             throw new IllegalStateException("Could not sign the security token", e);
         }
     }
@@ -91,7 +92,7 @@ public class SecurityTokenAuthority {
         jwk.put("use", "sig");
         try {
             return JSON.writeValueAsString(jwk);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not write the jwk claim", e);
         }
     }

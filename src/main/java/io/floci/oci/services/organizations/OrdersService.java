@@ -1,8 +1,6 @@
 package io.floci.oci.services.organizations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.StorageBackend;
@@ -13,8 +11,11 @@ import io.floci.oci.services.organizations.model.StoredOrderActivation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -41,7 +42,7 @@ import java.util.Optional;
 public class OrdersService {
 
     private static final Logger LOG = Logger.getLogger(OrdersService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String PENDING = "PENDING";
     static final String ACTIVATED = "ACTIVATED";
@@ -147,7 +148,7 @@ public class OrdersService {
                 throw notAJwt();
             }
             return node;
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             // Not base64url or not JSON: the client sent something that is not a JWT, which is a
             // 400 for it to fix, not an emulator fault worth logging.
             throw notAJwt();
@@ -182,7 +183,7 @@ public class OrdersService {
     /** A textual claim, or {@code fallback} when it is absent, blank or not a string. */
     private static String claim(JsonNode claims, String name, String fallback) {
         JsonNode value = claims.path(name);
-        return value.isTextual() && !value.asText().isBlank() ? value.asText() : fallback;
+        return value.isString() && !value.asString().isBlank() ? value.asString() : fallback;
     }
 
     private static String orderNumber(String hash) {

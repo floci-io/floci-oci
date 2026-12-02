@@ -1,5 +1,6 @@
 package io.floci.oci.services.psql;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.psql.model.StoredBackup;
 import io.floci.oci.services.psql.model.StoredDbSystem;
@@ -28,7 +29,7 @@ import java.util.Map;
  */
 @Path("/20220915")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class PsqlBackupsController {
 

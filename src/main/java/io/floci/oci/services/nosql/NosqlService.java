@@ -1,11 +1,9 @@
 package io.floci.oci.services.nosql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
@@ -44,6 +42,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -88,7 +89,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     static final String ENTITY_TABLE = "TABLE";
     private static final int ON_DEMAND_STORAGE_GB = 25;
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,255}");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int ISO_DATE_LENGTH = "uuuu-MM-dd".length();
 
     private final StorageBackend<String, StoredNosqlTable> tables;
@@ -1482,7 +1483,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         }
         try {
             return MAPPER.writeValueAsString(parts);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode a primary key of table " + table.getName(), e);
         }
     }

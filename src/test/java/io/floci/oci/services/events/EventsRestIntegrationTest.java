@@ -1,6 +1,6 @@
 package io.floci.oci.services.events;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -128,7 +128,7 @@ class EventsRestIntegrationTest {
                 notNullValue());
 
         @SuppressWarnings("unchecked")
-        Map<String, Object> envelope = new ObjectMapper().readValue(Base64.getDecoder().decode(value), Map.class);
+        Map<String, Object> envelope = JacksonConfig.jsonMapper().readValue(Base64.getDecoder().decode(value), Map.class);
         assertEquals("com.oraclecloud.objectstorage.createobject", envelope.get("eventType"));
         assertEquals("objectstorage", envelope.get("source"));
         @SuppressWarnings("unchecked")

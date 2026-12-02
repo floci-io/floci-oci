@@ -18,6 +18,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
@@ -511,7 +512,7 @@ public class LoadBalancerDataPlane {
                             })
                             .onFailure(error -> {
                                 if (request.response().headWritten()) {
-                                    request.response().close();
+                                    request.connection().close();
                                 } else {
                                     request.response().setStatusCode(502).end();
                                 }
@@ -637,10 +638,10 @@ public class LoadBalancerDataPlane {
                         "floci-oci.services.loadbalancer.backend-keep-alive-timeout-seconds must be non-negative");
             }
             proxyClient = vertx.createHttpClient(new HttpClientOptions()
-                    .setMaxPoolSize(100)
                     .setConnectTimeout(BACKEND_CONNECT_TIMEOUT_MILLIS)
                     .setKeepAlive(config.services().loadbalancer().backendKeepAlive())
-                    .setKeepAliveTimeout(keepAliveTimeout));
+                    .setKeepAliveTimeout(keepAliveTimeout),
+                    new PoolOptions().setHttp1MaxSize(100));
         }
         return proxyClient;
     }

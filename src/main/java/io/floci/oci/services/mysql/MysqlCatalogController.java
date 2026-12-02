@@ -1,5 +1,6 @@
 package io.floci.oci.services.mysql;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.mysql.model.StoredMysqlConfiguration;
@@ -29,7 +30,7 @@ import java.util.Set;
  */
 @Path(MysqlService.API_PREFIX)
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class MysqlCatalogController {
 

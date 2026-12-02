@@ -1,10 +1,9 @@
 package io.floci.oci.services.functions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.functions.model.StoredApplication;
@@ -12,6 +11,8 @@ import io.floci.oci.services.functions.model.StoredFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -20,8 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
  */
 class FunctionsImageResolutionTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String COMPARTMENT = "ocid1.compartment.oc1..fnimagetest";
     private static final String OCIR_IMAGE = "iad.ocir.localhost.floci.io/testns/fn-hello:1";
 
@@ -99,7 +100,7 @@ class FunctionsImageResolutionTest {
         JsonNode body = request.length == 0 || path.startsWith("/invoke/") ? null : MAPPER.readTree(request);
         calls.add(new Call(method, path, body));
         if (method.equals("POST") && path.equals("/v2/fns")) {
-            String name = body.get("name").asText();
+            String name = body.get("name").asString();
             if (fnIdsByName.containsKey(name)) {
                 respond(exchange, 409, "{\"message\":\"Fn with specified name already exists\"}");
                 return;
@@ -150,7 +151,7 @@ class FunctionsImageResolutionTest {
         service.invoke(fn.getId(), new byte[0], null);
 
         assertEquals("localhost:5201/iad/testns/fn-hello:1",
-                callsTo("POST", "/v2/fns").get(0).body().get("image").asText());
+                callsTo("POST", "/v2/fns").get(0).body().get("image").asString());
         assertEquals(OCIR_IMAGE, service.getFunction(fn.getId()).getImage());
     }
 
@@ -167,7 +168,7 @@ class FunctionsImageResolutionTest {
 
         List<Call> updates = callsTo("PUT", "/v2/fns/fn-1");
         assertEquals(1, updates.size());
-        assertEquals("localhost:5202/iad/testns/fn-hello:1", updates.get(0).body().get("image").asText());
+        assertEquals("localhost:5202/iad/testns/fn-hello:1", updates.get(0).body().get("image").asString());
         assertEquals(1, callsTo("POST", "/v2/fns").size());
     }
 
@@ -178,7 +179,7 @@ class FunctionsImageResolutionTest {
         service.invoke(fn.getId(), new byte[0], null);
 
         assertEquals("docker.io/fnproject/hello:latest",
-                callsTo("POST", "/v2/fns").get(0).body().get("image").asText());
+                callsTo("POST", "/v2/fns").get(0).body().get("image").asString());
     }
 
     @Test
@@ -191,7 +192,7 @@ class FunctionsImageResolutionTest {
         assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), invoke(fn));
         List<Call> updates = callsTo("PUT", "/v2/fns/fn-1");
         assertEquals(1, updates.size());
-        assertEquals("docker.io/fnproject/hello:2", updates.get(0).body().get("image").asText());
+        assertEquals("docker.io/fnproject/hello:2", updates.get(0).body().get("image").asString());
         assertEquals(1, callsTo("POST", "/v2/fns").size());
         assertEquals("docker.io/fnproject/hello:2", service.getFunction(fn.getId()).getImage());
     }
@@ -206,7 +207,7 @@ class FunctionsImageResolutionTest {
         invoke(fn);
 
         assertEquals("docker.io/fnproject/hello:latest@" + digest,
-                callsTo("PUT", "/v2/fns/fn-1").get(0).body().get("image").asText());
+                callsTo("PUT", "/v2/fns/fn-1").get(0).body().get("image").asString());
         assertEquals(1, callsTo("POST", "/v2/fns").size());
     }
 
@@ -222,7 +223,7 @@ class FunctionsImageResolutionTest {
         assertEquals(1, callsTo("PUT", "/v2/fns/fn-1").size());
         List<Call> creates = callsTo("POST", "/v2/fns");
         assertEquals(2, creates.size());
-        assertEquals("docker.io/fnproject/hello:2", creates.get(1).body().get("image").asText());
+        assertEquals("docker.io/fnproject/hello:2", creates.get(1).body().get("image").asString());
         assertEquals("fn-2", service.getFunction(fn.getId()).getFnFnId());
     }
 
@@ -243,7 +244,7 @@ class FunctionsImageResolutionTest {
         List<Call> updates = callsTo("PUT", "/v2/fns/fn-1");
         assertEquals(1, updates.size());
         JsonNode body = updates.get(0).body();
-        assertEquals("docker.io/fnproject/hello:1", body.get("image").asText());
+        assertEquals("docker.io/fnproject/hello:1", body.get("image").asString());
         assertEquals(256, body.get("memory").asInt());
         assertEquals(60, body.get("timeout").asInt());
         assertEquals(Map.of("KEPT", "1", "CHANGED", "new", "ADDED", "y", "REMOVED", ""),
@@ -309,6 +310,6 @@ class FunctionsImageResolutionTest {
 
         assertFalse(registryWaitedOut.get());
         assertEquals("localhost:5201/iad/testns/fn-hello:1",
-                callsTo("POST", "/v2/fns").getLast().body().get("image").asText());
+                callsTo("POST", "/v2/fns").getLast().body().get("image").asString());
     }
 }

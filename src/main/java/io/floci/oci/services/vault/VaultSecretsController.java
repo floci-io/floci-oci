@@ -1,5 +1,6 @@
 package io.floci.oci.services.vault;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.vault.model.StoredVaultSecret;
@@ -30,7 +31,7 @@ import java.util.Map;
  */
 @Path("/20180608/secrets")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class VaultSecretsController {
 

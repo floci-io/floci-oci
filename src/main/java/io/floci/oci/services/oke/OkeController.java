@@ -1,5 +1,6 @@
 package io.floci.oci.services.oke;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -30,7 +31,7 @@ import java.util.Map;
  * JAX-RS REST Controller for OCI Container Engine for Kubernetes (OKE) API (version 20180222).
  */
 @Path("/20180222")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class OkeController {
 

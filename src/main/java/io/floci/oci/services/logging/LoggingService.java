@@ -1,8 +1,5 @@
 package io.floci.oci.services.logging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
@@ -23,6 +20,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -447,7 +447,7 @@ public class LoggingService implements CompartmentUsage {
         if (trimmed.startsWith("{")) {
             try {
                 return mapper.readValue(trimmed, new TypeReference<Map<String, Object>>() {});
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.debugv("Log entry data is not a JSON object, stored as text: {0}", e.getOriginalMessage());
             }
         }

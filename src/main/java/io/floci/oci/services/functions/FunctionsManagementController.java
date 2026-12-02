@@ -1,5 +1,6 @@
 package io.floci.oci.services.functions;
 
+import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;
 import io.floci.oci.services.identity.CompartmentValidator;
@@ -29,7 +30,7 @@ import java.util.Map;
  */
 @Path("/20181201")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class FunctionsManagementController {
 

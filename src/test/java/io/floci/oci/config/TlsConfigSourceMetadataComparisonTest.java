@@ -1,10 +1,11 @@
 package io.floci.oci.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.oci.core.common.JacksonConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -227,7 +228,7 @@ class TlsConfigSourceMetadataComparisonTest {
         Path metadataFile = tlsDir.resolve("floci-selfsigned.metadata.json");
         CertificateMetadata metadata = CertificateMetadata.create(hostnames, "dev");
 
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         String json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
         Files.writeString(metadataFile, json);
     }
