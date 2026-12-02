@@ -13,6 +13,7 @@ import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMKeyPair;
@@ -99,6 +100,64 @@ public class CertificateGenerator {
         return buildCertificate(domainName, sans, keyAlgorithm, "CN=" + domainName, true);
     }
 
+    /**
+     * Issues a server certificate for {@code commonName} and {@code sans}, signed by the CA whose
+     * certificate and private key are given in PEM. It carries the subject and authority key
+     * identifiers strict verifiers (Python 3.13, OpenSSL with {@code X509_STRICT}) require of a
+     * certificate that is not self-signed.
+     */
+    public GeneratedCertificate issueCertificate(String commonName, List<String> sans, KeyAlgorithm keyAlgorithm,
+                                                 String issuerCertificatePem, String issuerKeyPem) {
+        try {
+            X509Certificate issuerCertificate = parseCertificate(issuerCertificatePem);
+            PrivateKey issuerKey = parsePrivateKey(issuerKeyPem);
+            KeyPair keyPair = generateKeyPair(keyAlgorithm);
+
+            Instant notBefore = Instant.now().minus(1, ChronoUnit.MINUTES);
+            Instant notAfter = notBefore.plus(365, ChronoUnit.DAYS);
+            BigInteger serial = new BigInteger(128, SECURE_RANDOM);
+            String subjectDn = "CN=" + commonName;
+            String signatureAlgorithm = issuerKey.getAlgorithm().startsWith("EC") ? "SHA256withECDSA" : "SHA256WithRSA";
+
+            X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(issuerCertificate, serial,
+                    Date.from(notBefore), Date.from(notAfter), new X500Name(subjectDn), keyPair.getPublic());
+            List<GeneralName> names = new ArrayList<>();
+            names.add(toGeneralName(commonName));
+            if (sans != null) {
+                for (String san : sans) {
+                    if (!san.equals(commonName)) {
+                        names.add(toGeneralName(san));
+                    }
+                }
+            }
+            JcaX509ExtensionUtils extensionUtils = new JcaX509ExtensionUtils();
+            builder.addExtension(Extension.subjectAlternativeName, false,
+                    new GeneralNames(names.toArray(new GeneralName[0])));
+            builder.addExtension(Extension.keyUsage, true,
+                    new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
+            builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
+            builder.addExtension(Extension.subjectKeyIdentifier, false,
+                    extensionUtils.createSubjectKeyIdentifier(keyPair.getPublic()));
+            builder.addExtension(Extension.authorityKeyIdentifier, false,
+                    extensionUtils.createAuthorityKeyIdentifier(issuerCertificate.getPublicKey()));
+
+            ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm)
+                    .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                    .build(issuerKey);
+            X509Certificate certificate = new JcaX509CertificateConverter()
+                    .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                    .getCertificate(builder.build(signer));
+            return new GeneratedCertificate(toPem(certificate), toPem(keyPair.getPrivate()), serial.toString(),
+                    notBefore, notAfter, subjectDn, issuerCertificate.getSubjectX500Principal().getName(),
+                    signatureAlgorithm);
+        } catch (CertificateGenerationException e) {
+            throw e;
+        } catch (Exception e) {
+            LOG.error("Failed to issue certificate", e);
+            throw new CertificateGenerationException("Certificate issuance failed: " + e.getMessage(), e);
+        }
+    }
+
     private GeneratedCertificate buildCertificate(String domainName, List<String> sans, KeyAlgorithm keyAlgorithm,
                                                   String issuerDn, boolean asCa) {
         try {
@@ -150,6 +209,12 @@ public class CertificateGenerator {
 
             // Add Basic Constraints — a trust anchor must be a CA so clients accept it as one.
             certBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(asCa));
+
+            // Subject Key Identifier: OpenSSL in strict mode (Python 3.13's default context
+            // among others) rejects a CA without one ("Missing Subject Key Identifier"), and
+            // certificates issued by this one carry an Authority Key Identifier that matches it.
+            certBuilder.addExtension(Extension.subjectKeyIdentifier, false,
+                    new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
 
             // Signed with the subject's own private key. For generateCertificate() the issuer DN is
             // a cosmetic Amazon DN (mimicking ACM); for generateSelfSignedCertificate() issuer ==

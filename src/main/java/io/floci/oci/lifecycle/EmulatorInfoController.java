@@ -4,6 +4,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.storage.StorageFactory;
+import io.floci.oci.core.tls.SidecarCertificates;
 import io.floci.oci.lifecycle.inithook.InitializationHook;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -50,18 +51,21 @@ public class EmulatorInfoController {
     private final StorageFactory storageFactory;
     private final Instance<Resettable> resettables;
     private final EmulatorConfig config;
+    private final SidecarCertificates sidecarCertificates;
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
                                   InitLifecycleState initLifecycleState,
                                   StorageFactory storageFactory,
                                   Instance<Resettable> resettables,
-                                  EmulatorConfig config) {
+                                  EmulatorConfig config,
+                                  SidecarCertificates sidecarCertificates) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
         this.storageFactory = storageFactory;
         this.resettables = resettables;
         this.config = config;
+        this.sidecarCertificates = sidecarCertificates;
         this.version = resolveVersion();
     }
 
@@ -179,6 +183,18 @@ public class EmulatorInfoController {
                     + "Check the startup logs for certificate generation or read errors.");
         }
         return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    /**
+     * The CA that issues the certificates of sidecars serving TLS themselves (OCI Cache nodes). It is
+     * the {@code /tls-cert} certificate when HTTPS runs on floci-oci's self-signed certificate, and a
+     * CA generated for this process otherwise, so it is always available.
+     */
+    @GET
+    @Path("/sidecar-ca")
+    @Produces(PEM_FILE)
+    public Response sidecarCa() {
+        return Response.ok(sidecarCertificates.caPem()).type(PEM_FILE).build();
     }
 
     private static Optional<String> currentCertificatePem() {

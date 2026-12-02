@@ -1,14 +1,32 @@
 package io.floci.oci.config;
 
+import io.floci.oci.core.tls.CertificateGenerator;
+import io.floci.oci.core.tls.KeyAlgorithm;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.StringWriter;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.Security;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -177,6 +195,60 @@ class TlsConfigSourceCertificateReuseTest {
             "Certificate should be reused (same timestamp)");
         assertEquals(initialMetadata, newMetadata, 
             "Metadata should be unchanged");
+    }
+
+    @Test
+    void certificateWithoutSubjectKeyIdentifierIsReplaced() throws Exception {
+        System.setProperty("floci-oci.tls.enabled", "true");
+        System.setProperty("floci-oci.tls.self-signed", "true");
+        System.setProperty("floci-oci.storage.persistent-path", tempDir.toString());
+        new TlsConfigSource();
+        Path certFile = tempDir.resolve("tls").resolve("floci-selfsigned.crt");
+        Path keyFile = tempDir.resolve("tls").resolve("floci-selfsigned.key");
+        assertTrue(TlsConfigSource.usableAsTrustAnchor(certFile), "a generated certificate is a usable trust anchor");
+
+        String[] legacy = selfSignedWithoutSubjectKeyIdentifier();
+        Files.writeString(certFile, legacy[0]);
+        Files.writeString(keyFile, legacy[1]);
+        assertFalse(TlsConfigSource.usableAsTrustAnchor(certFile), "no Subject Key Identifier, not usable");
+
+        new TlsConfigSource();
+
+        assertNotEquals(legacy[0], Files.readString(certFile), "the certificate was regenerated");
+        X509Certificate regenerated = new CertificateGenerator().parseCertificate(Files.readString(certFile));
+        assertNotNull(regenerated.getExtensionValue(Extension.subjectKeyIdentifier.getId()));
+    }
+
+    @Test
+    void generatedSelfSignedCertificatesCarryASubjectKeyIdentifier() {
+        X509Certificate certificate = new CertificateGenerator().parseCertificate(new CertificateGenerator()
+                .generateSelfSignedCertificate("localhost", List.of(), KeyAlgorithm.EC_prime256v1).certificatePem());
+
+        assertNotNull(certificate.getExtensionValue(Extension.subjectKeyIdentifier.getId()));
+        assertTrue(certificate.getBasicConstraints() >= 0);
+    }
+
+    /** A self-signed CA as older floci-oci versions wrote it: no Subject Key Identifier. Certificate, then key. */
+    private static String[] selfSignedWithoutSubjectKeyIdentifier() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keyPair = generator.generateKeyPair();
+        X500Name name = new X500Name("CN=localhost");
+        Instant now = Instant.now();
+        JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE,
+                Date.from(now), Date.from(now.plus(1, ChronoUnit.DAYS)), name, keyPair.getPublic());
+        builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        X509Certificate certificate = new JcaX509CertificateConverter().getCertificate(
+                builder.build(new JcaContentSignerBuilder("SHA256WithRSA").build(keyPair.getPrivate())));
+        return new String[]{pem(certificate), pem(keyPair.getPrivate())};
+    }
+
+    private static String pem(Object object) throws Exception {
+        StringWriter out = new StringWriter();
+        try (JcaPEMWriter writer = new JcaPEMWriter(out)) {
+            writer.writeObject(object);
+        }
+        return out.toString();
     }
 
     /**

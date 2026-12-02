@@ -536,7 +536,7 @@ public interface EmulatorConfig {
             @WithDefault("redis:{version}-alpine")
             String redisImage();
 
-            /** First host port published for a cluster's endpoint: 6379, the port clients assume. */
+            /** First host port published for a cluster (or shard) endpoint: 6379, the port clients assume. */
             @WithDefault("6379")
             int basePort();
 
@@ -544,7 +544,7 @@ public interface EmulatorConfig {
             @WithDefault("6478")
             int maxPort();
 
-            /** How long a cluster may take to answer PING before it is marked FAILED. */
+            /** How long a cluster may take to serve clients before it is marked FAILED. */
             @WithDefault("60")
             int readyTimeoutSeconds();
         }

@@ -20,12 +20,24 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManagerFactory;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -33,7 +45,11 @@ import static io.floci.oci.compat.EmulatorFixture.TENANCY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Validates OCI Cache clusters against the real oci-java-sdk, and the cluster's server over RESP. */
+/**
+ * Validates OCI Cache clusters against the real oci-java-sdk, and the cluster's server over RESP on
+ * TLS, verified against the CA floci-oci serves at {@code /_floci/sidecar-ca}, as OCI Cache only
+ * accepts TLS.
+ */
 class RedisCompatibilityTest {
 
     private static final Duration TIMEOUT = Duration.ofMinutes(5);
@@ -103,15 +119,40 @@ class RedisCompatibilityTest {
                 .satisfies(error -> assertThat(((BmcException) error).getStatusCode()).isEqualTo(404));
     }
 
-    /** An inline RESP PING on the port OCI Cache serves, the first line of the reply. */
+    /**
+     * An inline RESP PING over TLS on the port OCI Cache serves, verifying the certificate and the
+     * host name; the first line of the reply.
+     */
     private static String ping(String host) throws Exception {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, 6379), 5000);
+        try (Socket plain = new Socket()) {
+            plain.connect(new InetSocketAddress(host, 6379), 5000);
+            SSLSocket socket = (SSLSocket) trustingSidecarCa().getSocketFactory().createSocket(plain, host, 6379, true);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            socket.setSSLParameters(parameters);
             socket.setSoTimeout(5000);
+            socket.startHandshake();
             OutputStream out = socket.getOutputStream();
             out.write("PING\r\n".getBytes(StandardCharsets.UTF_8));
             out.flush();
             return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8)).readLine();
+        }
+    }
+
+    private static SSLContext trustingSidecarCa() throws Exception {
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            String pem = http.send(HttpRequest.newBuilder(URI.create(EmulatorFixture.ENDPOINT + "/_floci/sidecar-ca")).build(),
+                    HttpResponse.BodyHandlers.ofString()).body();
+            Certificate ca = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)));
+            KeyStore trust = KeyStore.getInstance(KeyStore.getDefaultType());
+            trust.load(null, null);
+            trust.setCertificateEntry("floci-oci-sidecar-ca", ca);
+            TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            factory.init(trust);
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, factory.getTrustManagers(), null);
+            return context;
         }
     }
 
