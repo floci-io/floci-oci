@@ -7,7 +7,9 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.compute.model.StoredBootVolume;
+import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredInstance;
+import io.floci.oci.services.compute.model.StoredVnicAttachment;
 import io.floci.oci.services.compute.model.StoredVolume;
 import io.floci.oci.services.compute.model.StoredVolumeAttachment;
 import io.floci.oci.testing.MutableClock;
@@ -43,6 +45,13 @@ class ComputeVolumeServiceTest {
     private ComputeInstanceManager manager;
     private ComputeService mock;
     private ComputeService real;
+    // Shared by both services, so a test can make state in mock mode and recover it in real mode.
+    private final InMemoryStorage<String, StoredInstance> instances = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredVnicAttachment> vnicAttachments = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredBootVolume> bootVolumes = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredBootVolumeAttachment> bootVolumeAttachments = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredVolume> volumes = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments = new InMemoryStorage<>();
 
     @BeforeEach
     void setUp() {
@@ -65,8 +74,8 @@ class ComputeVolumeServiceTest {
     }
 
     private ComputeService service(ComputeInstanceManager withManager, NetworkReferences network) {
-        return new ComputeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), config, null, workRequests,
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootVolumeAttachments, volumes,
+                volumeAttachments, config, null, workRequests,
                 withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> ad.equalsIgnoreCase(AD) || ad.equalsIgnoreCase(AD2), (tenancy, region, task) -> task.run(),
                 new MutableClock(), Runnable::run);
@@ -377,6 +386,41 @@ class ComputeVolumeServiceTest {
         elsewhere.put("availabilityDomain", AD2);
         elsewhere.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", bootVolume));
         refused(400, "InvalidParameter", () -> mock.launch(elsewhere));
+    }
+
+    @Test
+    void aFailedLaunchFromAPreservedBootVolumeLeavesItAvailable() {
+        StoredInstance first = real.launch(launchDetails()).instance();
+        real.terminate(first.getId(), null, true);
+        Map<String, Object> relaunch = launchDetails();
+        relaunch.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", first.getBootVolumeId()));
+        when(manager.start(any(), any(), anyMap(), anyList())).thenThrow(new IllegalStateException("start failed"));
+
+        StoredInstance failed = real.launch(relaunch).instance();
+
+        assertEquals("TERMINATED", real.get(failed.getId()).getLifecycleState());
+        assertEquals("AVAILABLE", real.getBootVolume(first.getBootVolumeId()).lifecycleState());
+        verify(manager, never()).removeBootVolume(first.getBootVolumeId());
+        reset(manager);
+        when(manager.start(any(), any(), anyMap(), anyList()))
+                .thenReturn(new ComputeInstanceManager.Started("172.18.0.9", 12200));
+        assertEquals("RUNNING", real.get(real.launch(relaunch).instance().getId()).getLifecycleState(),
+                "the boot volume can be launched from again");
+    }
+
+    @Test
+    void anAbandonedLaunchFromAPreservedBootVolumeLeavesItAvailable() {
+        StoredInstance first = mock.launch(launchDetails()).instance();
+        mock.terminate(first.getId(), null, true);
+        Map<String, Object> relaunch = launchDetails();
+        relaunch.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", first.getBootVolumeId()));
+        StoredInstance second = mock.launch(relaunch).instance();
+        second.setLifecycleState("PROVISIONING");
+
+        real.restartPersisted();
+
+        assertEquals("TERMINATED", real.get(second.getId()).getLifecycleState());
+        assertEquals("AVAILABLE", real.getBootVolume(first.getBootVolumeId()).lifecycleState());
     }
 
     @Test

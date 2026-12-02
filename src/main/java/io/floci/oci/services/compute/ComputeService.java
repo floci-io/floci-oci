@@ -1376,7 +1376,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 instance.setWorkRequestId(null);
                 workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "FAILED",
                         List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", instance.getLifecycleDetails())));
-                markTerminated(instance, false);
+                markTerminated(instance, launchedFromBootVolume(instance));
             }
             cleanUp(current);
             return;
@@ -1655,6 +1655,16 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         reapVolumes();
     }
 
+    /**
+     * Whether the instance was launched from an existing boot volume. A launch that fails, or that a
+     * restart of floci-oci abandons, leaves such a volume AVAILABLE: it existed before the launch and
+     * the instance never ran on it.
+     */
+    private static boolean launchedFromBootVolume(StoredInstance instance) {
+        Map<String, Object> source = ComputeRequests.map(instance.getAttributes(), "sourceDetails");
+        return source != null && "bootVolume".equals(source.get("sourceType"));
+    }
+
     /** TERMINATED: the VNIC deleted, the attachments DETACHED, the boot volume TERMINATED unless preserved. */
     private void markTerminated(StoredInstance instance, boolean preserveBootVolume) {
         String now = clock.instant().toString();
@@ -1738,7 +1748,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             case "PROVISIONING" -> {
                 instance.setLifecycleDetails(INTERRUPTED);
                 finishPending(instance, INTERRUPTED);
-                markTerminated(instance, false);
+                markTerminated(instance, launchedFromBootVolume(instance));
                 StoredInstance stale = instance;
                 submit(instance, () -> cleanUp(stale));
             }
