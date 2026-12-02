@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
@@ -26,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -53,6 +55,7 @@ class ContainerInstancesServiceTest {
     private InMemoryStorage<String, StoredContainer> containers;
     private ContainerInstancesService mock;
     private ContainerInstancesService real;
+    private MutableClock clock;
 
     @BeforeEach
     void setUp() {
@@ -71,6 +74,7 @@ class ContainerInstancesServiceTest {
         lenient().when(manager.startPod(any(), anyList(), any())).thenReturn("172.18.0.9");
         instances = new InMemoryStorage<>();
         containers = new InMemoryStorage<>();
+        clock = new MutableClock();
         mock = service(null);
         real = service(manager);
     }
@@ -78,7 +82,7 @@ class ContainerInstancesServiceTest {
     private ContainerInstancesService service(ContainerInstanceManager withManager) {
         return new ContainerInstancesService(instances, containers, config, null, workRequests, withManager,
                 OciContext.fromConfig(config), network, UnaryOperator.identity(), ad -> ad.equalsIgnoreCase(AD), null,
-                (tenancy, region, task) -> task.run(), new MutableClock(), Runnable::run);
+                (tenancy, region, task) -> task.run(), clock, Runnable::run);
     }
 
     private static Map<String, Object> details() {
@@ -175,13 +179,53 @@ class ContainerInstancesServiceTest {
         assertRejected("InvalidParameter", d -> d.put("containerRestartPolicy", "SOMETIMES"));
         assertRejected("InvalidParameter", d -> d.put("vnics", List.of(Map.of("subnetId", SUBNET),
                 Map.of("subnetId", SUBNET))));
-        assertRejected("InvalidParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+        assertRejected("MissingParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
                 "volumeType", "OCI_FSS_FILE_SYSTEM"))));
         assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
                 "volumeMounts", List.of(Map.of("volumeName", "missing", "mountPath", "/data"))))));
         assertRejected("InvalidParameter", d -> d.put("imagePullSecrets", List.of(Map.of("secretType", "OTHER",
                 "registryEndpoint", "iad.ocir.io"))));
         assertEquals(0, instances.scan(k -> true).size(), "nothing is stored for a rejected create");
+    }
+
+    @Test
+    void securityContextsAndDnsConfigAreValidatedAndReadBack() {
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsGroup", 10)))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsUser", -1)))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX",
+                        "capabilities", Map.of("addCapabilities", List.of("CAP_SYS_ADMIN")))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "securityContext", Map.of("securityContextType", "LINUX", "isRootFileSystemReadonly", "yes")))));
+        assertRejected("MissingParameter", d -> d.put("securityContext", Map.of("fsGroup", 10)));
+        assertRejected("InvalidParameter", d -> d.put("securityContext", Map.of("securityContextType", "LINUX",
+                "fsGroupChangePolicy", "SOMETIMES")));
+        assertRejected("InvalidParameter", d -> d.put("dnsConfig", Map.of("nameservers", List.of("dns.example"))));
+        assertRejected("InvalidParameter", d -> d.put("dnsConfig", Map.of("options", List.of("ndots: 2"))));
+
+        Map<String, Object> d = details();
+        d.put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000,
+                "fsGroupChangePolicy", "ON_ROOT_MISMATCH"));
+        d.put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2", "fd00::53"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2", "edns0")));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "securityContext", Map.of(
+                "securityContextType", "LINUX", "runAsUser", 1000, "runAsGroup", 2000,
+                "isNonRootUserCheckEnabled", true, "isRootFileSystemReadonly", true,
+                "capabilities", Map.of("dropCapabilities", List.of("ALL"),
+                        "addCapabilities", List.of("CAP_NET_BIND_SERVICE"))))));
+        StoredContainerInstance instance = mock.create(d).instance();
+
+        assertEquals(Map.of("securityContextType", "LINUX", "fsGroup", 3000L, "fsGroupChangePolicy", "ON_ROOT_MISMATCH"),
+                instance.getAttributes().get("securityContext"));
+        assertEquals(Map.of("nameservers", List.of("10.0.0.2", "fd00::53"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2", "edns0")), instance.getAttributes().get("dnsConfig"));
+        assertEquals(Map.of("securityContextType", "LINUX", "runAsUser", 1000L, "runAsGroup", 2000L,
+                        "isNonRootUserCheckEnabled", true, "isRootFileSystemReadonly", true,
+                        "capabilities", Map.of("dropCapabilities", List.of("ALL"),
+                                "addCapabilities", List.of("CAP_NET_BIND_SERVICE"))),
+                mock.containersOf(instance).get(0).getAttributes().get("securityContext"));
     }
 
     private void assertRejected(String code, Consumer<Map<String, Object>> change) {
@@ -330,6 +374,179 @@ class ContainerInstancesServiceTest {
         verify(manager).restartContainer(any(), any());
     }
 
+    private static final Instant STARTED = Instant.parse("2026-01-01T00:00:00Z");
+
+    private static ContainerInstanceManager.ContainerState running() {
+        return new ContainerInstanceManager.ContainerState(true, null, null, STARTED);
+    }
+
+    private String createWithHealthCheck(Map<String, Object> check) {
+        Map<String, Object> d = details();
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(check))));
+        return real.create(d).instance().getId();
+    }
+
+    @Test
+    void aHealthCheckThatFailsUnderKillStopsTheContainerAndTheRestartPolicyRestartsIt() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "HTTP", "name", "ready", "path", "/healthz",
+                "port", 8080, "intervalInSeconds", 1, "failureThreshold", 2));
+        when(manager.state(any())).thenReturn(Optional.of(running()), Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 143, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "ready: 503"));
+
+        real.refreshActive();
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertEquals("UNKNOWN", container.getHealthStates().get(0).getStatus(), "one failure is below the threshold");
+        verify(manager, never()).killContainer(any(), any());
+
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        container = real.containersOf(real.get(id)).get(0);
+        verify(manager).killContainer(any(), any());
+        verify(manager).restartContainer(any(), any());
+        assertEquals(1, container.getContainerRestartAttemptCount());
+        assertEquals("ACTIVE", container.getLifecycleState());
+        StoredContainer.HealthState health = container.getHealthStates().get(0);
+        assertEquals("UNHEALTHY", health.getStatus());
+        assertEquals("ready: 503", health.getStatusDetails());
+        assertEquals(0, health.getFailures(), "the streak starts again after the restart");
+        assertEquals("Health check failed: ready: 503", container.getLifecycleDetails());
+        Map<String, Object> wire = ContainerInstancesController.containerWire(container);
+        assertEquals("UNHEALTHY", ContainerInstanceManager.mapList(wire.get("healthChecks")).get(0).get("status"));
+        assertEquals("ready: 503", ContainerInstanceManager.mapList(wire.get("healthChecks")).get(0).get("statusDetails"));
+    }
+
+    @Test
+    void aKillThatDockerRefusesIsTriedAgainAtTheNextFailingRun() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "intervalInSeconds", 1,
+                "failureThreshold", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()), Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 143, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(manager).killContainer(any(), any());
+
+        real.refreshActive();
+        assertEquals(0, real.containersOf(real.get(id)).get(0).getContainerRestartAttemptCount());
+        assertEquals(1, real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getFailures());
+
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        verify(manager, times(2)).killContainer(any(), any());
+        verify(manager).restartContainer(any(), any());
+        assertEquals(1, real.containersOf(real.get(id)).get(0).getContainerRestartAttemptCount());
+    }
+
+    @Test
+    void aKilledContainerUnderNeverBecomesInactive() {
+        Map<String, Object> d = details();
+        d.put("containerRestartPolicy", "NEVER");
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(Map.of(
+                "healthCheckType", "TCP", "port", 5432, "failureThreshold", 1)))));
+        String id = real.create(d).instance().getId();
+        when(manager.state(any())).thenReturn(Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 137, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+
+        real.refreshActive();
+
+        assertEquals("INACTIVE", real.containersOf(real.get(id)).get(0).getLifecycleState());
+        assertEquals(137, real.containersOf(real.get(id)).get(0).getExitCode());
+        verify(manager, never()).restartContainer(any(), any());
+    }
+
+    @Test
+    void underNoneAFailingCheckIsOnlyReportedAndRecoversAfterTheSuccessThreshold() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "failureAction", "NONE",
+                "failureThreshold", 1, "successThreshold", 2, "intervalInSeconds", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"),
+                new ContainerHealthChecks.Result(true, null));
+
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus());
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus(),
+                "one success is below the success threshold");
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertEquals("HEALTHY", container.getHealthStates().get(0).getStatus());
+        assertNull(container.getHealthStates().get(0).getStatusDetails());
+        assertNull(container.getLifecycleDetails());
+        verify(manager, never()).killContainer(any(), any());
+        verify(manager, never()).restartContainer(any(), any());
+    }
+
+    @Test
+    void aCheckRunsAfterItsInitialDelayAndThenEveryInterval() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432,
+                "initialDelayInSeconds", 30, "intervalInSeconds", 20));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(true, null));
+
+        real.refreshActive();
+        verify(manager, never()).probe(any(), any(), any());
+
+        clock.advance(Duration.ofSeconds(30));
+        real.refreshActive();
+        verify(manager, times(1)).probe(any(), any(), any());
+        assertEquals("HEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus(),
+                "the first success makes an UNKNOWN check HEALTHY");
+
+        clock.advance(Duration.ofSeconds(10));
+        real.refreshActive();
+        verify(manager, times(1)).probe(any(), any(), any());
+
+        clock.advance(Duration.ofSeconds(10));
+        real.refreshActive();
+        verify(manager, times(2)).probe(any(), any(), any());
+    }
+
+    @Test
+    void healthCheckSettingsAreValidatedAndFailureActionDefaultsToKill() {
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "TCP", "port", 80, "intervalInSeconds", 0))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "TCP", "port", 80, "failureThreshold", 1.5))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "COMMAND", "port", 80))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "HTTP", "path", "/", "port", 80,
+                        "headers", List.of(Map.of("name", "Bad Header", "value", "x"))))))));
+
+        Map<String, Object> d = details();
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(Map.of(
+                "healthCheckType", "HTTP", "path", "/", "port", 80,
+                "headers", List.of(Map.of("name", "X-Probe", "value", "1")))))));
+        StoredContainer container = mock.containersOf(mock.create(d).instance()).get(0);
+        assertEquals(List.of(Map.of("healthCheckType", "HTTP", "path", "/", "port", 80,
+                        "headers", List.of(Map.of("name", "X-Probe", "value", "1")), "failureAction", "KILL")),
+                container.getAttributes().get("healthChecks"));
+    }
+
+    @Test
+    void startingTheInstanceAgainClearsTheHealthStates() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "failureAction", "NONE",
+                "failureThreshold", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus());
+
+        real.stop(id, null);
+        real.start(id, null);
+
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertTrue(container.getHealthStates().isEmpty());
+        assertNull(container.getLifecycleDetails());
+        assertEquals("UNKNOWN", ContainerInstanceManager.mapList(
+                ContainerInstancesController.containerWire(container).get("healthChecks")).get(0).get("status"));
+    }
+
     @Test
     void onFailureRestartsOnlyANonZeroExit() {
         Map<String, Object> d = details();
@@ -351,6 +568,72 @@ class ContainerInstancesServiceTest {
         assertEquals(other, mock.get(id).getCompartmentId());
         assertEquals(other, mock.containersOf(mock.get(id)).get(0).getCompartmentId());
         assertEquals(1, mock.listContainers(other, id, null, null, null, null, null).size());
+    }
+
+    private static final String EXPORT = "ocid1.export.oc1.iad.unittestexport";
+    private static final String MOUNT_TARGET = "ocid1.mounttarget.oc1.iad.unittestmounttarget";
+
+    private static Map<String, Object> fssVolume() {
+        return Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID", "id", EXPORT));
+    }
+
+    @Test
+    void fileStorageVolumesAreValidatedAndReadBack() {
+        assertRejected("InvalidParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+                "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "IP", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID", "id", EXPORT)))));
+        assertRejected("MissingParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+                "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID")))));
+        assertRejected("InvalidParameter", d -> {
+            Map<String, Object> volume = new HashMap<>(fssVolume());
+            volume.put("security", Map.of("auth", "KERBEROS"));
+            d.put("volumes", List.of(volume));
+        });
+
+        Map<String, Object> volume = new HashMap<>(fssVolume());
+        volume.put("security", Map.of("auth", "SYS", "isEncryptedInTransit", true));
+        volume.put("mountCommand", Map.of("mountOptions", List.of(Map.of("option", "nfsvers", "value", "3"))));
+        volume.put("subnetId", SUBNET);
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(volume));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss")))));
+        StoredContainerInstance instance = mock.create(d).instance();
+
+        Map<String, Object> read = ContainerInstanceManager.mapList(instance.getAttributes().get("volumes")).get(0);
+        assertEquals(Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET), read.get("mountTarget"));
+        assertEquals(Map.of("ociFssExportType", "OCID", "id", EXPORT), read.get("export"));
+        assertEquals(Map.of("auth", "SYS", "isEncryptedInTransit", true), read.get("security"));
+        assertEquals(Map.of("mountOptions", List.of(Map.of("option", "nfsvers", "value", "3"))),
+                read.get("mountCommand"));
+        assertEquals(SUBNET, read.get("subnetId"));
+        verify(network, atLeast(2)).requireSubnet(SUBNET);
+    }
+
+    @Test
+    void aFileStorageVolumeOnAnUnknownSubnetIsRejected() {
+        String other = "ocid1.subnet.oc1.iad.unknown";
+        doThrow(OciException.relatedResourceNotAuthorizedOrNotFound("subnet")).when(network).requireSubnet(other);
+        Map<String, Object> volume = new HashMap<>(fssVolume());
+        volume.put("subnetId", other);
+        assertRejected("RelatedResourceNotAuthorizedOrNotFound", d -> d.put("volumes", List.of(volume)));
+    }
+
+    @Test
+    void clearRemovesTheFileStorageVolumesToo() {
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+        real.create(d);
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+
+        real.clear();
+
+        verify(manager).removeFssVolume("floci-oci-ci-fss-0011");
     }
 
     @Test
@@ -473,6 +756,90 @@ class ContainerInstancesServiceTest {
         assertEquals(1, removed.getAllValues().get(1).size(),
                 "the reset wiped the stored containers, so the orphan removal must get the started ones");
         verify(network, never()).setVnicPrivateIp(any(), any());
+    }
+
+    @Test
+    void aStartThatFinishesAfterAResetRemovesTheExportVolumeItRecreated() {
+        when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+            real.clear();
+            return "172.18.0.9";
+        });
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+
+        real.create(d);
+
+        verify(manager, times(2)).removeFssVolume("floci-oci-ci-fss-0011");
+    }
+
+    @Test
+    void anExportVolumeThatALiveInstanceMountsSurvivesTheOrphanRemoval() {
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+        when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+            real.clear();
+            mock.create(d);
+            return "172.18.0.9";
+        });
+
+        real.create(d);
+
+        verify(manager, times(1)).removeFssVolume("floci-oci-ci-fss-0011");
+    }
+
+    @Test
+    void aCreateForTheSameExportDuringTheOrphanCleanupNeverHasItsVolumeRemoved() throws Exception {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
+            ContainerInstancesService pooled = new ContainerInstancesService(instances, containers, config, null,
+                    workRequests, manager, OciContext.fromConfig(config), network, UnaryOperator.identity(),
+                    ad -> ad.equalsIgnoreCase(AD), null, (tenancy, region, task) -> task.run(), new MutableClock(),
+                    pool);
+            Map<String, Object> d = details();
+            d.put("volumes", List.of(fssVolume()));
+            AtomicInteger starts = new AtomicInteger();
+            AtomicReference<String> forgottenId = new AtomicReference<>();
+            when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+                if (starts.getAndIncrement() == 0) {
+                    forgottenId.set(call.getArgument(0, StoredContainerInstance.class).getId());
+                    pooled.clear();
+                }
+                return "172.18.0.9";
+            });
+            AtomicInteger forgottenLookups = new AtomicInteger();
+            AtomicReference<String> second = new AtomicReference<>();
+            when(manager.fssVolumeNames(any())).thenAnswer(call -> {
+                StoredContainerInstance instance = call.getArgument(0);
+                if (instance.getId().equals(forgottenId.get()) && forgottenLookups.incrementAndGet() == 2) {
+                    Thread create = new Thread(() -> second.set(pooled.create(d).instance().getId()));
+                    create.start();
+                    create.join(300);
+                }
+                return List.of("floci-oci-ci-fss-0011");
+            });
+            AtomicReference<String> removedWhileInUse = new AtomicReference<>();
+            doAnswer(call -> {
+                instances.scan(k -> true).stream()
+                        .filter(i -> !i.getId().equals(forgottenId.get()))
+                        .findFirst()
+                        .ifPresent(i -> removedWhileInUse.set(i.getId()));
+                return null;
+            }).when(manager).removeFssVolume("floci-oci-ci-fss-0011");
+
+            pooled.create(d);
+
+            for (int i = 0; i < 200 && second.get() == null; i++) {
+                Thread.sleep(50);
+            }
+            assertNotNull(second.get(), "the create for the same export went through");
+            awaitState(pooled, second.get(), "ACTIVE");
+            assertNull(removedWhileInUse.get(), "the export volume was removed while an instance mounting it was stored");
+            verify(manager, times(2)).removeFssVolume("floci-oci-ci-fss-0011");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

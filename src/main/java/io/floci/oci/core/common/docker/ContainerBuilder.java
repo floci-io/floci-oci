@@ -136,6 +136,10 @@ public class ContainerBuilder {
         private final List<String> capAdd = new ArrayList<>();
         private final List<String> devices = new ArrayList<>();
         private final List<String> dnsServers = new ArrayList<>();
+        private final List<String> capDrop = new ArrayList<>();
+        private boolean readonlyRootfs;
+        private final List<String> dnsSearch = new ArrayList<>();
+        private final List<String> dnsOptions = new ArrayList<>();
         private final Map<String, String> labels = new LinkedHashMap<>();
 
         Builder(String image, EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -430,6 +434,49 @@ public class ContainerBuilder {
         }
 
         /**
+         * Drops Linux capabilities from the container (Docker {@code --cap-drop}). Names are
+         * Docker's, without the {@code CAP_} prefix, or {@code ALL}; an unknown name is rejected
+         * here rather than by the daemon.
+         */
+        public Builder withCapDrop(String... capabilities) {
+            for (String capability : capabilities) {
+                Capability.valueOf(capability);
+                if (!this.capDrop.contains(capability)) {
+                    this.capDrop.add(capability);
+                }
+            }
+            return this;
+        }
+
+        /** Mounts the container's root filesystem read-only (Docker {@code --read-only}). */
+        public Builder withReadonlyRootfs(boolean readonlyRootfs) {
+            this.readonlyRootfs = readonlyRootfs;
+            return this;
+        }
+
+        /**
+         * Sets the container's DNS servers (Docker {@code --dns}) in place of any added so far,
+         * such as Floci's embedded DNS.
+         */
+        public Builder withDnsServers(List<String> servers) {
+            this.dnsServers.clear();
+            this.dnsServers.addAll(servers);
+            return this;
+        }
+
+        /** Adds DNS search domains (Docker {@code --dns-search}). */
+        public Builder withDnsSearch(List<String> domains) {
+            this.dnsSearch.addAll(domains);
+            return this;
+        }
+
+        /** Adds resolv.conf options (Docker {@code --dns-option}), such as {@code ndots:2}. */
+        public Builder withDnsOptions(List<String> options) {
+            this.dnsOptions.addAll(options);
+            return this;
+        }
+
+        /**
          * Makes a host device available in the container at the same path, with read, write and
          * mknod permission (Docker {@code --device <path>}).
          */
@@ -514,7 +561,11 @@ public class ContainerBuilder {
                     List.copyOf(devices),
                     Map.copyOf(labels),
                     nanoCpus,
-                    List.copyOf(loopbackPorts)
+                    List.copyOf(loopbackPorts),
+                    List.copyOf(capDrop),
+                    readonlyRootfs,
+                    List.copyOf(dnsSearch),
+                    List.copyOf(dnsOptions)
             );
         }
     }

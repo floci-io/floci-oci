@@ -13,7 +13,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Optional;
-import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -138,7 +138,7 @@ class ContainerLifecycleManagerVolumeTest {
         when(dockerClient.inspectVolumeCmd("shared")).thenReturn(cmd);
         when(cmd.exec()).thenReturn(mock(InspectVolumeResponse.class)); // volume already exists
 
-        manager.ensureSharedVolume("shared", OptionalInt.empty(), OptionalInt.empty(),
+        manager.ensureSharedVolume("shared", OptionalLong.empty(), OptionalLong.empty(),
                 Optional.empty(), "busybox:stable");
 
         // No ownership requested -> degrades to a plain named volume: no helper container is
@@ -171,10 +171,10 @@ class ContainerLifecycleManagerVolumeTest {
         RemoveContainerCmd rcc = mock(RemoveContainerCmd.class, RETURNS_SELF);
         when(dockerClient.removeContainerCmd("helper-id")).thenReturn(rcc);
 
-        manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.of(1001),
+        manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.of(1001),
                 Optional.of("2775"), "busybox:stable");
         // Second call is a no-op thanks to the run-once guard.
-        manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.of(1001),
+        manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.of(1001),
                 Optional.of("2775"), "busybox:stable");
 
         verify(imageCacheService, times(1)).ensureImageExists("busybox:stable");
@@ -186,6 +186,59 @@ class ContainerLifecycleManagerVolumeTest {
     }
 
     @Test
+    void ensureSharedVolume_afterTheVolumeIsDeleted_setsOwnershipUpAgain() {
+        InspectVolumeCmd ivc = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("shared")).thenReturn(ivc);
+        when(ivc.exec()).thenReturn(mock(InspectVolumeResponse.class));
+        CreateContainerCmd ccc = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(ccc);
+        CreateContainerResponse resp = mock(CreateContainerResponse.class);
+        when(resp.getId()).thenReturn("helper-id");
+        when(ccc.exec()).thenReturn(resp);
+        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
+        WaitContainerCmd wcc = mock(WaitContainerCmd.class);
+        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wcc);
+        WaitContainerResultCallback wcb = mock(WaitContainerResultCallback.class);
+        when(wcc.exec(any(WaitContainerResultCallback.class))).thenReturn(wcb);
+        when(wcb.awaitStatusCode(anyLong(), any())).thenReturn(0);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+        when(dockerClient.removeVolumeCmd("shared")).thenReturn(mock(RemoveVolumeCmd.class));
+
+        manager.ensureSharedVolume("shared", OptionalLong.of(0), OptionalLong.of(3000), Optional.of("2775"),
+                "busybox:stable");
+        manager.deleteVolume("shared");
+        manager.ensureSharedVolume("shared", OptionalLong.of(0), OptionalLong.of(3000), Optional.of("2775"),
+                "busybox:stable");
+
+        verify(dockerClient, times(2)).createContainerCmd("busybox:stable");
+    }
+
+    @Test
+    void ensureSharedVolume_withAGroupIdAboveTheIntRange_chownsItUnchanged() {
+        InspectVolumeCmd ivc = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("shared")).thenReturn(ivc);
+        when(ivc.exec()).thenReturn(mock(InspectVolumeResponse.class));
+        CreateContainerCmd ccc = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(ccc);
+        CreateContainerResponse resp = mock(CreateContainerResponse.class);
+        when(resp.getId()).thenReturn("helper-id");
+        when(ccc.exec()).thenReturn(resp);
+        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
+        WaitContainerCmd wcc = mock(WaitContainerCmd.class);
+        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wcc);
+        WaitContainerResultCallback wcb = mock(WaitContainerResultCallback.class);
+        when(wcc.exec(any(WaitContainerResultCallback.class))).thenReturn(wcb);
+        when(wcb.awaitStatusCode(anyLong(), any())).thenReturn(0);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+
+        manager.ensureSharedVolume("shared", OptionalLong.of(0), OptionalLong.of(4_294_967_294L),
+                Optional.of("2775"), "busybox:stable");
+
+        verify(ccc).withCmd("sh", "-c",
+                "chown 0:4294967294 /floci-shared-volume && chmod 2775 /floci-shared-volume && true");
+    }
+
+    @Test
     void ensureSharedVolume_partialOwnershipConfig_isRejected() {
         InspectVolumeCmd cmd = mock(InspectVolumeCmd.class);
         when(dockerClient.inspectVolumeCmd("shared")).thenReturn(cmd);
@@ -194,7 +247,7 @@ class ContainerLifecycleManagerVolumeTest {
         // owner-uid without owner-gid is not a valid CreationInfo — reject rather than emit
         // a malformed `chown 1001:` that fails in busybox.
         assertThrows(IllegalArgumentException.class, () ->
-                manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.empty(),
+                manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.empty(),
                         Optional.empty(), "busybox:stable"));
         verify(dockerClient, never()).createContainerCmd(anyString());
     }
@@ -207,7 +260,7 @@ class ContainerLifecycleManagerVolumeTest {
 
         // Non-octal permissions must be rejected before being spliced into the helper's sh -c.
         assertThrows(IllegalArgumentException.class, () ->
-                manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.of(1001),
+                manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.of(1001),
                         Optional.of("999"), "busybox:stable"));
         verify(dockerClient, never()).createContainerCmd(anyString());
     }
@@ -233,9 +286,9 @@ class ContainerLifecycleManagerVolumeTest {
 
         // A non-zero helper exit must not memoise the volume as initialised — the next launch
         // retries rather than leaving the root root:root 0755 forever.
-        manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.of(1001),
+        manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.of(1001),
                 Optional.of("0777"), "busybox:stable");
-        manager.ensureSharedVolume("shared", OptionalInt.of(1001), OptionalInt.of(1001),
+        manager.ensureSharedVolume("shared", OptionalLong.of(1001), OptionalLong.of(1001),
                 Optional.of("0777"), "busybox:stable");
 
         verify(dockerClient, times(2)).createContainerCmd("busybox:stable");

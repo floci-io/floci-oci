@@ -38,6 +38,13 @@ import java.util.Map;
  * @param nanoCpus CPU limit in billionths of a CPU (null = no limit)
  * @param loopbackPorts Container ports in {@code portBindings} whose host port listens on
  *                      {@code 127.0.0.1} only, instead of every interface of the Docker host
+ * @param capDrop Linux capabilities dropped from the container (Docker {@code --cap-drop}), by
+ *                Docker's name, or {@code ALL}
+ * @param readonlyRootfs Whether the container's root filesystem is mounted read-only (Docker
+ *                       {@code --read-only})
+ * @param dnsSearch DNS search domains of the container (Docker {@code --dns-search})
+ * @param dnsOptions resolv.conf options of the container (Docker {@code --dns-option}), such as
+ *                   {@code ndots:2}
  */
 public record ContainerSpec(
         String image,
@@ -63,14 +70,18 @@ public record ContainerSpec(
         List<String> devices,
         Map<String, String> labels,
         Long nanoCpus,
-        List<Integer> loopbackPorts
+        List<Integer> loopbackPorts,
+        List<String> capDrop,
+        boolean readonlyRootfs,
+        List<String> dnsSearch,
+        List<String> dnsOptions
 ) {
     /**
      * Creates a minimal spec with just the image name.
      * All other fields will be null or empty lists.
      */
     public ContainerSpec(String image) {
-        this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), null, false, null, List.of(), null, null, List.of(), List.of(), List.of(), Map.of(), null, List.of());
+        this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), null, false, null, List.of(), null, null, List.of(), List.of(), List.of(), Map.of(), null, List.of(), List.of(), false, List.of(), List.of());
     }
 
     /**

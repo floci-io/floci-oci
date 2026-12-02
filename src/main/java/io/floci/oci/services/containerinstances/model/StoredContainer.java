@@ -2,7 +2,9 @@ package io.floci.oci.services.containerinstances.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -32,6 +34,7 @@ public class StoredContainer {
     private Map<String, String> freeformTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private Map<String, Object> attributes = new LinkedHashMap<>();
+    private List<HealthState> healthStates = new ArrayList<>();
 
     public StoredContainer() {
     }
@@ -178,5 +181,67 @@ public class StoredContainer {
 
     public void setAttributes(Map<String, Object> attributes) {
         this.attributes = attributes;
+    }
+
+    /** What floci-oci has seen of each health check, in the order of {@code healthChecks}. */
+    public List<HealthState> getHealthStates() {
+        return healthStates;
+    }
+
+    public void setHealthStates(List<HealthState> healthStates) {
+        this.healthStates = healthStates;
+    }
+
+    /**
+     * The run state of one health check: its ContainerHealthCheck {@code status} and
+     * {@code statusDetails}, and the consecutive results and last run behind them.
+     */
+    @RegisterForReflection
+    public static class HealthState {
+        private String status = "UNKNOWN";
+        private String statusDetails;
+        private int successes;
+        private int failures;
+        private String lastRun;
+
+        public String getStatus() {
+            return status;
+        }
+
+        public void setStatus(String status) {
+            this.status = status;
+        }
+
+        public String getStatusDetails() {
+            return statusDetails;
+        }
+
+        public void setStatusDetails(String statusDetails) {
+            this.statusDetails = statusDetails;
+        }
+
+        public int getSuccesses() {
+            return successes;
+        }
+
+        public void setSuccesses(int successes) {
+            this.successes = successes;
+        }
+
+        public int getFailures() {
+            return failures;
+        }
+
+        public void setFailures(int failures) {
+            this.failures = failures;
+        }
+
+        public String getLastRun() {
+            return lastRun;
+        }
+
+        public void setLastRun(String lastRun) {
+            this.lastRun = lastRun;
+        }
     }
 }

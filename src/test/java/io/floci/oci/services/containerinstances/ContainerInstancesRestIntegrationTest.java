@@ -102,6 +102,8 @@ class ContainerInstancesRestIntegrationTest {
                 .body("volumeMounts[0].mountPath", equalTo("/data"))
                 .body("healthChecks[0].healthCheckType", equalTo("HTTP"))
                 .body("healthChecks[0].status", equalTo("UNKNOWN"))
+                .body("healthChecks[0].failureAction", equalTo("KILL"))
+                .body("healthChecks[0]", not(hasKey("statusDetails")))
                 .body("isResourcePrincipalDisabled", equalTo(false))
                 .body("lifecycleState", equalTo("ACTIVE"));
 
@@ -265,9 +267,94 @@ class ContainerInstancesRestIntegrationTest {
             .when().post("/20210415/containerInstances")
             .then().statusCode(400).body("code", equalTo("InvalidParameter"));
 
+        Map<String, Object> badCheck = details("it-bad");
+        badCheck.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks",
+                List.of(Map.of("healthCheckType", "TCP", "port", 80, "intervalInSeconds", 0)))));
+        given().contentType("application/json").body(badCheck)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("containers.healthChecks.intervalInSeconds must be a whole number of at least 1: 0"));
+
         given().when().get("/20210415/containerInstances/ocid1.computecontainerinstance.oc1.iad.missing")
             .then().statusCode(404)
                 .body("code", equalTo("NotAuthorizedOrNotFound"));
+    }
+
+    @Test
+    void theSecurityContextsAndDnsConfigReadBackAsTheSdkModelsThem() {
+        Map<String, Object> d = details("it-security");
+        d.put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000));
+        d.put("dnsConfig", Map.of("nameservers", List.of("10.0.0.2"), "searches", List.of("corp.example"),
+                "options", List.of("ndots:2")));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "securityContext", Map.of(
+                "securityContextType", "LINUX", "runAsUser", 1000, "runAsGroup", 2000,
+                "isRootFileSystemReadonly", true,
+                "capabilities", Map.of("dropCapabilities", List.of("ALL"))))));
+        Response created = given().contentType("application/json").body(d)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(200)
+                .body("securityContext.securityContextType", equalTo("LINUX"))
+                .body("securityContext.fsGroup", equalTo(3000))
+                .body("dnsConfig.nameservers", contains("10.0.0.2"))
+                .body("dnsConfig.searches", contains("corp.example"))
+                .body("dnsConfig.options", contains("ndots:2"))
+                .extract().response();
+
+        given().when().get("/20210415/containers/" + created.path("containers[0].containerId"))
+            .then().statusCode(200)
+                .body("securityContext.securityContextType", equalTo("LINUX"))
+                .body("securityContext.runAsUser", equalTo(1000))
+                .body("securityContext.runAsGroup", equalTo(2000))
+                .body("securityContext.isRootFileSystemReadonly", equalTo(true))
+                .body("securityContext.capabilities.dropCapabilities", contains("ALL"));
+
+        Map<String, Object> groupOnly = details("it-security-bad");
+        groupOnly.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "securityContext", Map.of("securityContextType", "LINUX", "runAsGroup", 2000))));
+        given().contentType("application/json").body(groupOnly)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("containers.securityContext.runAsUser must be provided if runAsGroup is provided"));
+    }
+
+    @Test
+    void aFileStorageVolumeReadsBackAsAContainerOciFssVolume() {
+        Map<String, Object> d = details("it-fss");
+        d.put("volumes", List.of(Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.it"),
+                "export", Map.of("ociFssExportType", "OCID", "id", "ocid1.export.oc1.iad.it"),
+                "security", Map.of("auth", "SYS", "isEncryptedInTransit", false),
+                "subnetId", network.subnetId())));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss")))));
+        Response created = given().contentType("application/json").body(d)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(200)
+                .body("volumes[0].volumeType", equalTo("OCI_FSS_FILE_SYSTEM"))
+                .body("volumes[0].mountTarget.ociFssMountTargetType", equalTo("OCID"))
+                .body("volumes[0].mountTarget.id", equalTo("ocid1.mounttarget.oc1.iad.it"))
+                .body("volumes[0].export.ociFssExportType", equalTo("OCID"))
+                .body("volumes[0].export.id", equalTo("ocid1.export.oc1.iad.it"))
+                .body("volumes[0].security.auth", equalTo("SYS"))
+                .body("volumes[0].subnetId", equalTo(network.subnetId()))
+                .extract().response();
+
+        given().when().get("/20210415/containerInstances/" + created.path("id"))
+            .then().statusCode(200).body("volumes[0].export.id", equalTo("ocid1.export.oc1.iad.it"));
+
+        Map<String, Object> noExport = details("it-fss-bad");
+        noExport.put("volumes", List.of(Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.it"))));
+        noExport.put("containers", List.of(Map.of("imageUrl", "busybox:1.36")));
+        given().contentType("application/json").body(noExport)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"))
+                .body("message", equalTo("Missing required parameter: volumes.export"));
     }
 
     @Test

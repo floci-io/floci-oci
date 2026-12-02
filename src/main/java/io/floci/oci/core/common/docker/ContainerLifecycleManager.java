@@ -7,11 +7,13 @@ import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -42,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -269,7 +272,7 @@ public class ContainerLifecycleManager {
      * @param rootPermissions octal permissions for the volume root (e.g. {@code "0777"}); empty skips init
      * @param initImage       lightweight image used for the one-off chown/chmod helper
      */
-    public void ensureSharedVolume(String volumeName, OptionalInt ownerUid, OptionalInt ownerGid,
+    public void ensureSharedVolume(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                    Optional<String> rootPermissions, String initImage) {
         ensureVolume(volumeName);
         if (rootPermissions.isEmpty() && ownerUid.isEmpty() && ownerGid.isEmpty()) {
@@ -305,7 +308,7 @@ public class ContainerLifecycleManager {
         });
     }
 
-    private void initSharedVolumeRoot(String volumeName, OptionalInt ownerUid, OptionalInt ownerGid,
+    private void initSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                       Optional<String> rootPermissions, String initImage) {
         String mount = "/floci-shared-volume";
         StringBuilder script = new StringBuilder();
@@ -313,7 +316,7 @@ public class ContainerLifecycleManager {
         // always has both operands (no trailing colon). setgid is expressed via a 4-digit octal
         // rootPermissions (e.g. "2775"), matching CreationInfo.Permissions.
         if (ownerUid.isPresent() && ownerGid.isPresent()) {
-            script.append("chown ").append(ownerUid.getAsInt()).append(':').append(ownerGid.getAsInt())
+            script.append("chown ").append(ownerUid.getAsLong()).append(':').append(ownerGid.getAsLong())
                     .append(' ').append(mount).append(" && ");
         }
         rootPermissions.ifPresent(p -> script.append("chmod ").append(p).append(' ').append(mount).append(" && "));
@@ -357,8 +360,10 @@ public class ContainerLifecycleManager {
     public void removeVolume(String volumeName) {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Removed volume {0}", volumeName);
         } catch (NotFoundException e) {
+            initializedSharedVolumes.remove(volumeName);
             // Already gone — nothing to do
         } catch (Exception e) {
             LOG.warnv("Error removing volume {0}: {1}", volumeName, e.getMessage());
@@ -373,8 +378,10 @@ public class ContainerLifecycleManager {
     public void deleteVolume(String volumeName) {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Removed volume {0}", volumeName);
         } catch (NotFoundException e) {
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Volume {0} is already gone", volumeName);
         }
     }
@@ -529,6 +536,18 @@ public class ContainerLifecycleManager {
         } catch (NotFoundException e) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The {@code USER} of a local image's config, blank when the image sets none (it then runs as
+     * root).
+     *
+     * @throws NotFoundException when the image has not been pulled
+     */
+    public String imageUser(String image) {
+        InspectImageResponse inspect = dockerClient.inspectImageCmd(image).exec();
+        ContainerConfig imageConfig = inspect.getConfig();
+        return imageConfig == null || imageConfig.getUser() == null ? "" : imageConfig.getUser();
     }
 
     /**
@@ -872,6 +891,12 @@ public class ContainerLifecycleManager {
         if (spec.capAdd() != null && !spec.capAdd().isEmpty()) {
             hostConfig.withCapAdd(spec.capAdd().stream().map(Capability::valueOf).toArray(Capability[]::new));
         }
+        if (spec.capDrop() != null && !spec.capDrop().isEmpty()) {
+            hostConfig.withCapDrop(spec.capDrop().stream().map(Capability::valueOf).toArray(Capability[]::new));
+        }
+        if (spec.readonlyRootfs()) {
+            hostConfig.withReadonlyRootfs(true);
+        }
         if (spec.devices() != null && !spec.devices().isEmpty()) {
             hostConfig.withDevices(spec.devices().stream().map(path -> new Device("rwm", path, path)).toList());
         }
@@ -946,6 +971,12 @@ public class ContainerLifecycleManager {
         // can resolve *.localhost.floci.io to Floci's Docker network IP.
         if (spec.dnsServers() != null && !spec.dnsServers().isEmpty()) {
             hostConfig.withDns(spec.dnsServers().toArray(new String[0]));
+        }
+        if (spec.dnsSearch() != null && !spec.dnsSearch().isEmpty()) {
+            hostConfig.withDnsSearch(spec.dnsSearch().toArray(new String[0]));
+        }
+        if (spec.dnsOptions() != null && !spec.dnsOptions().isEmpty()) {
+            hostConfig.withDnsOptions(spec.dnsOptions());
         }
 
         return hostConfig;
