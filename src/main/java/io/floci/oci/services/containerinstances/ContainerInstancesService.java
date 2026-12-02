@@ -778,6 +778,16 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
             LOG.warnv("Could not remove the pod of forgotten container instance {0}: {1}", forgotten.getId(),
                     e.getMessage());
         }
+        removeUnusedFssVolumes(forgotten);
+    }
+
+    /**
+     * Removes the forgotten instance's export volumes that no stored instance mounts. The check and
+     * the removal hold the lock a create takes to store its instance, so an instance created for the
+     * same export either is stored first (and keeps the volume) or is stored after the removal (and
+     * its own start prepares the volume again).
+     */
+    private synchronized void removeUnusedFssVolumes(StoredContainerInstance forgotten) {
         Set<String> inUse = liveFssVolumes();
         for (String volume : manager.fssVolumeNames(forgotten)) {
             if (inUse.contains(volume)) {

@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -786,6 +787,58 @@ class ContainerInstancesServiceTest {
         real.create(d);
 
         verify(manager, times(1)).removeFssVolume("floci-oci-ci-fss-0011");
+    }
+
+    @Test
+    void aCreateForTheSameExportDuringTheOrphanCleanupNeverHasItsVolumeRemoved() throws Exception {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
+            ContainerInstancesService pooled = new ContainerInstancesService(instances, containers, config, null,
+                    workRequests, manager, OciContext.fromConfig(config), network, UnaryOperator.identity(),
+                    ad -> ad.equalsIgnoreCase(AD), null, (tenancy, region, task) -> task.run(), new MutableClock(),
+                    pool);
+            Map<String, Object> d = details();
+            d.put("volumes", List.of(fssVolume()));
+            AtomicInteger starts = new AtomicInteger();
+            when(manager.startPod(any(), anyList(), any())).thenAnswer(call -> {
+                if (starts.getAndIncrement() == 0) {
+                    pooled.clear();
+                }
+                return "172.18.0.9";
+            });
+            AtomicReference<String> forgottenId = new AtomicReference<>();
+            AtomicInteger forgottenLookups = new AtomicInteger();
+            AtomicReference<String> second = new AtomicReference<>();
+            when(manager.fssVolumeNames(any())).thenAnswer(call -> {
+                StoredContainerInstance instance = call.getArgument(0);
+                if (instance.getId().equals(forgottenId.get()) && forgottenLookups.incrementAndGet() == 2) {
+                    Thread create = new Thread(() -> second.set(pooled.create(d).instance().getId()));
+                    create.start();
+                    create.join(300);
+                }
+                return List.of("floci-oci-ci-fss-0011");
+            });
+            AtomicReference<String> removedWhileInUse = new AtomicReference<>();
+            doAnswer(call -> {
+                instances.scan(k -> true).stream()
+                        .filter(i -> !i.getId().equals(forgottenId.get()))
+                        .findFirst()
+                        .ifPresent(i -> removedWhileInUse.set(i.getId()));
+                return null;
+            }).when(manager).removeFssVolume("floci-oci-ci-fss-0011");
+
+            forgottenId.set(pooled.create(d).instance().getId());
+
+            for (int i = 0; i < 200 && second.get() == null; i++) {
+                Thread.sleep(50);
+            }
+            assertNotNull(second.get(), "the create for the same export went through");
+            awaitState(pooled, second.get(), "ACTIVE");
+            assertNull(removedWhileInUse.get(), "the export volume was removed while an instance mounting it was stored");
+            verify(manager, times(2)).removeFssVolume("floci-oci-ci-fss-0011");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
