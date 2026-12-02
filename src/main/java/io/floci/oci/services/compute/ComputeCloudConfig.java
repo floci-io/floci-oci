@@ -29,6 +29,7 @@ final class ComputeCloudConfig {
     static final Set<String> SUPPORTED = Set.of("bootcmd", "write_files", "groups", "users", "ssh_authorized_keys",
             "timezone", "package_update", "package_upgrade", "packages", "runcmd", "final_message");
     private static final String SUDOERS = "/etc/sudoers.d/90-cloud-init-users";
+    private static final String MODULE_END = "FLOCI_CLOUD_CONFIG_MODULE_END";
 
     /** The script and the top-level keys it leaves out. */
     record Script(String text, List<String> ignored) {
@@ -305,12 +306,20 @@ final class ComputeCloudConfig {
         module(lines, "packages", body);
     }
 
-    /** One module as a subshell that stops at its first failure and reports it, then lets the next run. */
+    /**
+     * One module in its own {@code sh -e}, read from a quoted here-document, which stops at its first
+     * failing step and reports it, then lets the next module run. A subshell would not do: {@code set -e} is ignored inside a command
+     * whose status {@code ||} tests.
+     */
     private static void module(List<String> lines, String name, List<String> body) {
-        lines.add("(");
-        lines.add("set -e");
+        lines.add("sh -e <<'" + MODULE_END + "' || echo " + quote("floci-oci: cloud-config " + name
+                + " failed with exit") + " \"$?\"");
+        // One brace group, parsed whole before it runs, with stdin from /dev/null: a step that reads
+        // stdin (a package manager prompt) cannot eat the rest of the here-document.
+        lines.add("{");
         lines.addAll(body);
-        lines.add(") || echo " + quote("floci-oci: cloud-config " + name + " failed"));
+        lines.add("} </dev/null");
+        lines.add(MODULE_END);
     }
 
     private static String ensureGroup(String group) {

@@ -1,9 +1,12 @@
 package io.floci.oci.services.compute;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -136,6 +139,27 @@ class ComputeCloudConfigTest {
 
         assertTrue(output.contains("floci-oci: runcmd command failed with exit 3"), output);
         assertTrue(output.contains("after"), "the next command still runs: " + output);
+    }
+
+    @Test
+    void aModuleStopsAtItsFirstFailingStepAndReportsIt(@TempDir Path dir) throws Exception {
+        Path broken = dir.resolve("broken");
+        Path next = dir.resolve("next");
+        String config = String.join("\n",
+                "#cloud-config",
+                "write_files:",
+                "  - path: " + broken,
+                "    encoding: b64",
+                "    content: '@@@ not base64 @@@'",
+                "  - path: " + next,
+                "    content: written",
+                "");
+
+        String output = run(ComputeCloudConfig.toScript(config, "opc").text());
+
+        assertTrue(output.contains("floci-oci: cloud-config write_files " + broken + " failed"),
+                "a failing step before the last one is reported: " + output);
+        assertEquals("written", Files.readString(next), "the next module still runs");
     }
 
     @Test
