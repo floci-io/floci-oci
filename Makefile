@@ -110,8 +110,8 @@ compat-docker: ## Build the emulator + suite images and run every suite on a sha
 # require-signature=true. A throwaway key pair is generated per run; the emulator trusts its
 # public half (trusted-public-keys), and each suite signs with it through FLOCI_OCI_KEY_FILE and
 # FLOCI_OCI_KEY_FINGERPRINT. Set MAVEN_ARGS (Java) or BATS_TESTS (CLI) to narrow a suite. Every
-# suite runs and the emulator is torn down even when one fails: a leftover emulator would still
-# trust the previous run's key.
+# suite runs, and an exit trap tears the emulator down on every path (a failing suite, a failed
+# start or an interrupted run): a leftover emulator would still trust the previous run's key.
 
 COMPAT_STRICT_SUITES ?= sdk-test-java sdk-test-cli
 COMPAT_STRICT_KEYS   ?= $(CURDIR)/test-results/strict-keys
@@ -122,8 +122,9 @@ compat-docker-strict: ## Run the Java and CLI suites against an emulator in stri
 	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $(COMPAT_STRICT_KEYS)/compat_key.pem 2>/dev/null
 	openssl pkey -in $(COMPAT_STRICT_KEYS)/compat_key.pem -pubout -out $(COMPAT_STRICT_KEYS)/compat_key.pub
 	chmod 644 $(COMPAT_STRICT_KEYS)/compat_key.pem $(COMPAT_STRICT_KEYS)/compat_key.pub
-	FLOCI_OCI_SERVICES_OKE_ENDPOINT_MODE=network FLOCI_OCI_SERVICES_DATABASE_MOCK=true $(COMPOSE_STRICT) up -d --build --force-recreate
-	@status=0; \
+	@trap '$(COMPOSE_STRICT) down' EXIT INT TERM; \
+	FLOCI_OCI_SERVICES_OKE_ENDPOINT_MODE=network FLOCI_OCI_SERVICES_DATABASE_MOCK=true $(COMPOSE_STRICT) up -d --build --force-recreate || exit 1; \
+	status=0; \
 	fingerprint=$$(openssl pkey -in $(COMPAT_STRICT_KEYS)/compat_key.pem -pubout -outform DER | openssl md5 -c | awk '{print $$NF}'); \
 	for suite in $(COMPAT_STRICT_SUITES); do \
 		echo "=== $$suite (strict) ==="; \
@@ -138,5 +139,4 @@ compat-docker-strict: ## Run the Java and CLI suites against an emulator in stri
 			-v $(CURDIR)/test-results/$$suite-strict:/results \
 			floci-oci-compat-$$suite || status=1; \
 	done; \
-	$(COMPOSE_STRICT) down; \
 	exit $$status
