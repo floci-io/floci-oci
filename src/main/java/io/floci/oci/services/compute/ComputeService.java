@@ -1590,9 +1590,31 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         Optional<String> ip = manager.resume(current);
         if (ip.isEmpty()) {
             startContainer(current);
-            return;
+        } else {
+            recordIp(current.getId(), ip.get());
         }
-        recordIp(current.getId(), ip.get());
+        // A restart of floci-oci between a remount's container start and its settle leaves changes
+        // pending whose mounts are already in place: finish them now.
+        settleAttachments(current.getId(), true, changesInPlace(current.getId()));
+    }
+
+    /**
+     * The instance's pending attachment changes that its container already reflects: ATTACHING ones
+     * it mounts and DETACHING ones it does not.
+     */
+    private synchronized Set<String> changesInPlace(String instanceId) {
+        StoredInstance instance = instances.get(instanceId).orElse(null);
+        Set<String> mounted = new HashSet<>(instance != null && instance.getMountedAttachmentIds() != null
+                ? instance.getMountedAttachmentIds() : List.of());
+        Set<String> done = new HashSet<>();
+        for (StoredVolumeAttachment attachment : attachmentsOf(instanceId)) {
+            boolean attached = "ATTACHING".equals(attachment.lifecycleState()) && mounted.contains(attachment.id());
+            boolean detached = "DETACHING".equals(attachment.lifecycleState()) && !mounted.contains(attachment.id());
+            if (attached || detached) {
+                done.add(attachment.id());
+            }
+        }
+        return done;
     }
 
     @FunctionalInterface

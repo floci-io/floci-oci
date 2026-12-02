@@ -304,6 +304,38 @@ class ComputeVolumeServiceTest {
     }
 
     @Test
+    void aRestartAfterTheRemountsContainerStartedFinishesItsPendingChanges() {
+        StoredInstance instance = real.launch(launchDetails()).instance();
+        String attaching = real.createVolume(volumeDetails()).getId();
+        String detaching = real.createVolume(volumeDetails()).getId();
+        String attachWorkRequest = workRequests.inProgress(ComputeService.WR_SERVICE, "AttachVolume", COMPARTMENT,
+                List.of());
+        String detachWorkRequest = workRequests.inProgress(ComputeService.WR_SERVICE, "DetachVolume", COMPARTMENT,
+                List.of());
+        // floci-oci stopped after the new container started (mounts recorded) and before the settle.
+        volumeAttachments.put("va-attaching", new StoredVolumeAttachment("va-attaching", instance.getId(), attaching,
+                COMPARTMENT, AD, "paravirtualized", "/dev/oracleoci/oraclevdb", null, false, false, false,
+                "/mnt/oraclevdb", "ATTACHING", "2026-12-01T10:00:00Z", attachWorkRequest));
+        volumeAttachments.put("va-detaching", new StoredVolumeAttachment("va-detaching", instance.getId(), detaching,
+                COMPARTMENT, AD, "paravirtualized", "/dev/oracleoci/oraclevdc", null, false, false, false,
+                "/mnt/oraclevdc", "DETACHING", "2026-12-01T10:00:00Z", detachWorkRequest));
+        StoredInstance stored = real.get(instance.getId());
+        stored.setMountedAttachmentIds(new ArrayList<>(List.of("va-attaching")));
+        instances.put(stored.getId(), stored);
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.9"));
+
+        real.restartPersisted();
+
+        assertEquals("RUNNING", real.get(instance.getId()).getLifecycleState());
+        assertEquals("ATTACHED", real.getVolumeAttachment("va-attaching").lifecycleState());
+        assertEquals("DETACHED", real.getVolumeAttachment("va-detaching").lifecycleState());
+        assertEquals("SUCCEEDED", workRequests.get(ComputeService.WR_SERVICE, attachWorkRequest).getStatus());
+        assertEquals("SUCCEEDED", workRequests.get(ComputeService.WR_SERVICE, detachWorkRequest).getStatus());
+        verify(manager, never()).commitBootVolume(any());
+        real.detachVolume("va-attaching", null);
+    }
+
+    @Test
     void aFailedRemountDetachesTheVolumeAndFailsTheWorkRequest() {
         String instance = real.launch(launchDetails()).instance().getId();
         String volume = real.createVolume(volumeDetails()).getId();
