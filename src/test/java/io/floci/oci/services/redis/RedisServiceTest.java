@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -26,7 +27,6 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -101,7 +101,15 @@ class RedisServiceTest {
         clock = new MutableClock();
         containers = mock(RedisContainerManager.class);
         lenient().when(containers.containerName(any())).thenAnswer(call -> "floci-oci-redis-" + call.getArgument(0));
-        lenient().when(containers.clientEndpoint(any())).thenReturn(new EndpointInfo("localhost", 6379));
+        lenient().when(containers.clientEndpoints(any())).thenAnswer(call -> {
+            StoredRedisCluster cluster = call.getArgument(0);
+            int nodes = "SHARDED".equals(cluster.getClusterMode()) ? cluster.getShardCount() : 1;
+            List<EndpointInfo> endpoints = new ArrayList<>();
+            for (int node = 0; node < nodes; node++) {
+                endpoints.add(new EndpointInfo("localhost", 6379 + node));
+            }
+            return endpoints;
+        });
         lenient().when(containers.isRunning(any())).thenReturn(true);
 
         mock = service(null);
@@ -221,6 +229,10 @@ class RedisServiceTest {
 
         assertEquals("ACTIVE", cluster.getLifecycleState());
         assertEquals(3, cluster.toWire().get("shardCount"));
+        assertTrue(((String) cluster.toWire().get("discoveryFqdn")).endsWith(".redis.us-ashburn-1.oci.oraclecloud.com"));
+        assertEquals("127.0.0.1", cluster.toWire().get("discoveryEndpointIpAddress"));
+        assertEquals("", cluster.toWire().get("primaryFqdn"));
+        assertEquals("", cluster.toWire().get("replicasFqdn"));
         List<Map<String, Object>> nodes = mock.listNodes(cluster.getId(), null, null, null);
         assertEquals(6, nodes.size());
         assertEquals(3, nodes.getLast().get("shardNumber"));
@@ -368,16 +380,84 @@ class RedisServiceTest {
     }
 
     @Test
-    void shardedClustersFailInRealMode() {
+    void shardedClustersRunInRealModeBehindADiscoveryEndpoint() {
         Map<String, Object> details = createDetails();
         details.put("clusterMode", "SHARDED");
+        details.put("nodeCount", 2);
 
         RedisService.Created created = real.createCluster(details);
+        String id = created.cluster().getId();
+        assertEquals("CREATING", real.getCluster(id).getLifecycleState());
+        verify(containers).start(any());
 
-        assertEquals("FAILED", real.getCluster(created.cluster().getId()).getLifecycleState());
-        assertEquals(RedisService.SHARDING_NOT_EMULATED, real.getCluster(created.cluster().getId()).getLifecycleDetails());
-        assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
-        verify(containers, never()).start(any());
+        when(containers.probeReady(any())).thenReturn(true);
+        real.pollReadiness();
+
+        StoredRedisCluster active = real.getCluster(id);
+        assertEquals("ACTIVE", active.getLifecycleState());
+        assertEquals("SUCCEEDED", workRequest(created.workRequestId()).getStatus());
+        Map<String, Object> wire = active.toWire();
+        assertEquals("localhost", wire.get("discoveryFqdn"));
+        assertEquals("127.0.0.1", wire.get("discoveryEndpointIpAddress"));
+        assertEquals("", wire.get("primaryFqdn"));
+        assertEquals("", wire.get("replicasEndpointIpAddress"));
+        List<Map<String, Object>> nodes = real.listNodes(id, null, null, null);
+        assertEquals(6, nodes.size());
+        assertEquals(1, nodes.getFirst().get("shardNumber"));
+        assertEquals(3, nodes.getLast().get("shardNumber"));
+        assertEquals("sessions-3-2", nodes.getLast().get("displayName"));
+    }
+
+    @Test
+    void aNewShardCountRestartsTheShards() {
+        Map<String, Object> details = createDetails();
+        details.put("clusterMode", "SHARDED");
+        details.put("nodeCount", 1);
+        RedisService.Created created = real.createCluster(details);
+        when(containers.probeReady(any())).thenReturn(true);
+        real.pollReadiness();
+        String id = created.cluster().getId();
+
+        String workRequestId = real.updateCluster(id, Map.of("shardCount", 4), null);
+
+        assertEquals("UPDATING", real.getCluster(id).getLifecycleState());
+        verify(containers, times(2)).start(any());
+        real.pollReadiness();
+        assertEquals("ACTIVE", real.getCluster(id).getLifecycleState());
+        assertEquals(4, real.getCluster(id).getNodes().size());
+        assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
+
+        real.updateCluster(id, Map.of("shardCount", 4), null);
+        verify(containers, times(2)).start(any());
+    }
+
+    @Test
+    void shardNodesAreTlsOnlyClusterNodesThatAnnounceTheClientEndpoint() {
+        List<String> plain = RedisContainerManager.command("VALKEY_8_1", null);
+        assertEquals(List.of("sh", "-c"), plain.subList(0, 2));
+        assertTrue(plain.get(2).endsWith("exec valkey-server \"$@\""), plain.get(2));
+        assertEquals("0", plain.get(plain.indexOf("--port") + 1));
+        assertEquals("6379", plain.get(plain.indexOf("--tls-port") + 1));
+        assertEquals("no", plain.get(plain.indexOf("--tls-auth-clients") + 1));
+        assertFalse(plain.contains("--cluster-enabled"));
+
+        List<String> shard = RedisContainerManager.command("REDIS_7_0",
+                new EndpointInfo("localhost", 6381));
+        assertTrue(shard.get(2).endsWith("exec redis-server \"$@\""));
+        assertEquals("yes", shard.get(shard.indexOf("--cluster-enabled") + 1));
+        assertEquals("yes", shard.get(shard.indexOf("--tls-cluster") + 1));
+        assertEquals("localhost", shard.get(shard.indexOf("--cluster-announce-hostname") + 1));
+        assertEquals("6381", shard.get(shard.indexOf("--cluster-announce-tls-port") + 1));
+        assertEquals("hostname", shard.get(shard.indexOf("--cluster-preferred-endpoint-type") + 1));
+    }
+
+    @Test
+    void slotsAreSplitEvenlyAndCoverTheWholeKeySpace() {
+        List<int[]> ranges = RedisContainerManager.slotRanges(3);
+        assertArrayEquals(new int[]{0, 5461}, ranges.get(0));
+        assertArrayEquals(new int[]{5462, 10922}, ranges.get(1));
+        assertArrayEquals(new int[]{10923, 16383}, ranges.get(2));
+        assertArrayEquals(new int[]{0, 16383}, RedisContainerManager.slotRanges(1).getFirst());
     }
 
     @Test
@@ -477,16 +557,6 @@ class RedisServiceTest {
         verify(containers, times(2)).start(any());
         real.pollReadiness();
         assertEquals("ACTIVE", real.getCluster(cluster.getId()).getLifecycleState());
-    }
-
-    @Test
-    void serversAreTlsOnly() {
-        List<String> command = RedisContainerManager.command("VALKEY_8_1");
-        assertEquals(List.of("sh", "-c"), command.subList(0, 2));
-        assertTrue(command.get(2).endsWith("exec valkey-server \"$@\""), command.get(2));
-        assertEquals("0", command.get(command.indexOf("--port") + 1));
-        assertEquals("6379", command.get(command.indexOf("--tls-port") + 1));
-        assertEquals("no", command.get(command.indexOf("--tls-auth-clients") + 1));
     }
 
     @Test

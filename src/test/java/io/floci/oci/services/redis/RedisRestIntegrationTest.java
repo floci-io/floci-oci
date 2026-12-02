@@ -74,6 +74,37 @@ class RedisRestIntegrationTest {
     }
 
     @Test
+    void aShardedClusterHasADiscoveryEndpointAndNodesPerShard() {
+        Map<String, Object> details = createDetails("it-sharded");
+        details.put("clusterMode", "SHARDED");
+        details.put("shardCount", 3);
+        details.put("nodeCount", 1);
+        String id = given().contentType("application/json").body(details)
+            .when().post("/20220315/redisClusters")
+            .then()
+                .statusCode(200)
+                .body("clusterMode", equalTo("SHARDED"))
+                .body("shardCount", equalTo(3))
+                .body("discoveryFqdn", endsWith(".redis.us-ashburn-1.oci.oraclecloud.com"))
+                .body("discoveryEndpointIpAddress", notNullValue())
+                .body("primaryFqdn", equalTo(""))
+                .body("replicasFqdn", equalTo(""))
+                .body("nodeCollection.items", hasSize(3))
+                .extract().path("id");
+
+        given().queryParam("compartmentId", compartment).queryParam("displayName", "it-sharded")
+            .when().get("/20220315/redisClusters")
+            .then()
+                .statusCode(200)
+                .body("items[0].discoveryFqdn", endsWith(".redis.us-ashburn-1.oci.oraclecloud.com"));
+
+        given().when().get("/20220315/redisClusters/" + id + "/nodes")
+            .then()
+                .statusCode(200)
+                .body("items.shardNumber", contains(1, 2, 3));
+    }
+
+    @Test
     void theCreateWorkRequestNamesTheClusterAsCreated() {
         Response created = create("it-workrequest");
         String id = created.path("id");

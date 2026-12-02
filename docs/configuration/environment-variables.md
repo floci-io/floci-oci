@@ -100,9 +100,9 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_REDIS_MOCK` | `false` | Skip the cache sidecar; clusters become `ACTIVE` at once with nothing listening on their endpoints |
 | `FLOCI_OCI_SERVICES_REDIS_VALKEY_IMAGE` | `valkey/valkey:{version}-alpine` | Image for `VALKEY_8_1` and `VALKEY_7_2` clusters; `{version}` is replaced with `8.1` or `7.2` |
 | `FLOCI_OCI_SERVICES_REDIS_REDIS_IMAGE` | `redis:{version}-alpine` | Image for `REDIS_7_0` and `V7_0_5` clusters; `{version}` is replaced with `7.0` or `7.0.5` |
-| `FLOCI_OCI_SERVICES_REDIS_BASE_PORT` | `6379` | First host port for cluster endpoints; the first cluster gets the 6379 clients assume |
+| `FLOCI_OCI_SERVICES_REDIS_BASE_PORT` | `6379` | First host port for cluster endpoints (one per non-sharded cluster, one per shard of a sharded one); the first cluster gets the 6379 clients assume |
 | `FLOCI_OCI_SERVICES_REDIS_MAX_PORT` | `6478` | Last host port for cluster endpoints |
-| `FLOCI_OCI_SERVICES_REDIS_READY_TIMEOUT_SECONDS` | `60` | How long a cluster may take to answer `PING` before it goes `FAILED` |
+| `FLOCI_OCI_SERVICES_REDIS_READY_TIMEOUT_SECONDS` | `60` | How long a cluster may take to serve clients (answer `PING` over TLS; for a sharded cluster, have every slot assigned) before it goes `FAILED` |
 | `FLOCI_OCI_SERVICES_DOCKER_NETWORK` | – | Shared Docker network for sidecar containers |
 | `FLOCI_OCI_DOCKER_RESOURCE_NAMESPACE` | – | Namespace inserted into sidecar container/volume names (`floci-oci-<ns>-…`) so parallel emulator instances on one Docker host don't collide |
 | `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` | `300` | How long one sidecar image pull may take before the start fails. Raise it for large images on a slow connection, or pull the image beforehand |

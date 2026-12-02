@@ -208,7 +208,7 @@ floci-oci:
       mock: false            # true = no Docker; OCI Cache clusters are management-plane only
       valkey-image: "valkey/valkey:{version}-alpine"  # VALKEY_7_2 and VALKEY_8_1 clusters
       redis-image: "redis:{version}-alpine"           # REDIS_7_0 and V7_0_5 clusters
-      base-port: 6379        # host ports published for cluster endpoints, one per cluster
+      base-port: 6379        # host ports published for cluster endpoints, one per cluster or shard
       max-port: 6478
       ready-timeout-seconds: 60
 

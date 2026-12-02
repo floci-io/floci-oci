@@ -13,6 +13,13 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import redis.clients.jedis.ConnectionPool;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisClientConfig;
+import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.exceptions.JedisMovedDataException;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -34,21 +41,25 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Clusters backed by real Valkey containers, used the way an application would: over TLS,
  * verifying the server against the CA {@code /_floci/sidecar-ca} serves and the host name
- * GetRedisCluster returns. Skipped when Docker is not available. The last test deletes every
+ * GetRedisCluster returns, and for a sharded cluster with a cluster-aware client that follows the
+ * topology and MOVED redirects. Skipped when Docker is not available. The last test deletes every
  * cluster, so nothing is left running.
  */
 @QuarkusTest
@@ -66,6 +77,7 @@ class RedisDockerTest {
     private String workRequestId;
     private int hostPort;
     private String secondClusterId;
+    private String shardedClusterId;
 
     @BeforeAll
     void requireDocker() {
@@ -158,8 +170,68 @@ class RedisDockerTest {
 
     @Test
     @Order(6)
+    void aShardedClusterServesAClusterAwareClientAcrossEveryShard() throws Exception {
+        Map<String, Object> details = details("docker-valkey-sharded");
+        details.put("clusterMode", "SHARDED");
+        details.put("shardCount", 3);
+        shardedClusterId = given().contentType("application/json").body(details)
+            .when().post("/20220315/redisClusters")
+            .then().statusCode(200).extract().path("id");
+        awaitState(shardedClusterId, "ACTIVE");
+        assertEquals(3, dockerPs(shardedClusterId).size(), "one container per shard");
+
+        Response cluster = given().when().get("/20220315/redisClusters/" + shardedClusterId)
+            .then().statusCode(200)
+                .body("primaryFqdn", equalTo(""))
+                .body("nodeCollection.items", hasSize(3))
+                .extract().response();
+        String discovery = cluster.path("discoveryFqdn");
+        String firstShard = dockerPs(shardedClusterId).stream()
+                .filter(container -> containerName(container).endsWith("-1"))
+                .findFirst().orElseThrow();
+        int discoveryPort = publishedPort(firstShard);
+
+        SSLParameters verifyHostName = new SSLParameters();
+        verifyHostName.setEndpointIdentificationAlgorithm("HTTPS");
+        JedisClientConfig config = DefaultJedisClientConfig.builder()
+                .ssl(true)
+                .sslSocketFactory(trustingSidecarCa().getSocketFactory())
+                .sslParameters(verifyHostName)
+                .socketTimeoutMillis(5000)
+                .build();
+        try (JedisCluster client = new JedisCluster(Set.of(new HostAndPort(discovery, discoveryPort)), config)) {
+            for (int i = 0; i < 100; i++) {
+                client.set("key-" + i, "value-" + i);
+            }
+            for (int i = 0; i < 100; i++) {
+                assertEquals("value-" + i, client.get("key-" + i));
+            }
+            Map<String, ConnectionPool> nodes = client.getClusterNodes();
+            assertEquals(3, nodes.size(), "the client discovered every shard: " + nodes.keySet());
+            for (Map.Entry<String, ConnectionPool> node : nodes.entrySet()) {
+                try (Jedis shard = new Jedis(node.getValue().getResource())) {
+                    assertTrue(shard.dbSize() > 0, "keys landed on " + node.getKey());
+                }
+            }
+        }
+
+        // A client that ignores the topology is redirected to a shard it can reach.
+        try (Jedis single = new Jedis(new HostAndPort(discovery, discoveryPort), config)) {
+            JedisMovedDataException moved = assertThrows(
+                    JedisMovedDataException.class,
+                    () -> {
+                        for (int i = 0; i < 100; i++) {
+                            single.get("key-" + i);
+                        }
+                    });
+            assertEquals(discovery, moved.getTargetNode().getHost());
+        }
+    }
+
+    @Test
+    @Order(7)
     void cleanup() throws Exception {
-        for (String id : new String[]{secondClusterId}) {
+        for (String id : new String[]{secondClusterId, shardedClusterId}) {
             if (id != null) {
                 String delete = given().when().delete("/20220315/redisClusters/" + id)
                     .then().statusCode(202).extract().header("opc-work-request-id");
@@ -240,6 +312,17 @@ class RedisDockerTest {
         List<String> containers = dockerPs(id);
         assertEquals(1, containers.size(), "one container per non-sharded cluster");
         return containers.getFirst();
+    }
+
+    private static String containerName(String container) {
+        try {
+            Process inspect = new ProcessBuilder("docker", "inspect", "--format", "{{.Name}}", container)
+                    .redirectErrorStream(true).start();
+            assertTrue(inspect.waitFor(10, TimeUnit.SECONDS));
+            return new String(inspect.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not inspect " + container, e);
+        }
     }
 
     /** The host port Docker publishes 6379 of a container on. */

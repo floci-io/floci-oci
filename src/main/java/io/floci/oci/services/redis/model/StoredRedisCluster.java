@@ -32,6 +32,8 @@ public class StoredRedisCluster {
     private String primaryEndpointIpAddress;
     private String replicasFqdn;
     private String replicasEndpointIpAddress;
+    private String discoveryFqdn;
+    private String discoveryEndpointIpAddress;
     private List<Node> nodes = new ArrayList<>();
     private String timeCreated;
     private String timeUpdated;
@@ -42,6 +44,7 @@ public class StoredRedisCluster {
     private String tenancyId;
     private String region;
     private int hostPort;
+    private List<Integer> shardHostPorts = new ArrayList<>();
     private String containerName;
     private String workRequestId;
 
@@ -144,6 +147,12 @@ public class StoredRedisCluster {
         wire.put("softwareVersion", softwareVersion);
         wire.put("subnetId", subnetId);
         wire.put("lifecycleState", lifecycleState);
+        if (discoveryFqdn != null) {
+            wire.put("discoveryFqdn", discoveryFqdn);
+        }
+        if (discoveryEndpointIpAddress != null) {
+            wire.put("discoveryEndpointIpAddress", discoveryEndpointIpAddress);
+        }
         if (lifecycleDetails != null) {
             wire.put("lifecycleDetails", lifecycleDetails);
         }
@@ -289,6 +298,22 @@ public class StoredRedisCluster {
         this.replicasEndpointIpAddress = replicasEndpointIpAddress;
     }
 
+    public String getDiscoveryFqdn() {
+        return discoveryFqdn;
+    }
+
+    public void setDiscoveryFqdn(String discoveryFqdn) {
+        this.discoveryFqdn = discoveryFqdn;
+    }
+
+    public String getDiscoveryEndpointIpAddress() {
+        return discoveryEndpointIpAddress;
+    }
+
+    public void setDiscoveryEndpointIpAddress(String discoveryEndpointIpAddress) {
+        this.discoveryEndpointIpAddress = discoveryEndpointIpAddress;
+    }
+
     public List<Node> getNodes() {
         return nodes;
     }
@@ -359,6 +384,15 @@ public class StoredRedisCluster {
 
     public void setHostPort(int hostPort) {
         this.hostPort = hostPort;
+    }
+
+    /** The host port of each shard's container, in shard order; empty for a non-sharded cluster. */
+    public List<Integer> getShardHostPorts() {
+        return shardHostPorts;
+    }
+
+    public void setShardHostPorts(List<Integer> shardHostPorts) {
+        this.shardHostPorts = shardHostPorts != null ? new ArrayList<>(shardHostPorts) : new ArrayList<>();
     }
 
     public String getContainerName() {

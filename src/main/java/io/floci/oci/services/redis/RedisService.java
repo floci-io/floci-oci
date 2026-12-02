@@ -56,11 +56,12 @@ import java.util.function.Function;
  * requests Terraform waits on and the action types it matches follow
  * terraform-provider-oci/internal/service/redis/redis_redis_cluster_resource.go.
  *
- * <p>Only non-sharded clusters run for real, as one container that every node of the cluster
- * points at: replicas are not emulated. Create, a software version change and delete run on one
- * worker thread; a poller moves a starting cluster to ACTIVE once the server answers PING, or to
- * FAILED when the container exits or the ready timeout passes. Every outcome finishes the work
- * request clients wait on.
+ * <p>A non-sharded cluster runs as one container that every node of the cluster points at; a
+ * sharded one as one container per shard, joined into a Valkey cluster. Replicas are not
+ * emulated, and every server accepts TLS only. Create, a restart (a new software version or shard
+ * count) and delete run on one worker thread; a poller moves a starting cluster to ACTIVE once it
+ * serves clients, or to FAILED when a container exits or the ready timeout passes. Every outcome
+ * finishes the work request clients wait on.
  */
 @ApplicationScoped
 public class RedisService implements Resettable, CompartmentUsage, NetworkUsage {
@@ -75,8 +76,6 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
     private static final long READINESS_POLL_SECONDS = 1;
     static final String INTERRUPTED = "The operation was interrupted by a restart of floci-oci";
     static final String SUPERSEDED = "The operation was superseded by another operation on the cluster";
-    static final String SHARDING_NOT_EMULATED = "Sharded clusters are not emulated yet: floci-oci runs "
-            + "NONSHARDED clusters only when mock is false";
 
     static final Set<String> LIFECYCLE_STATES = Set.of("CREATING", "UPDATING", "ACTIVE", "DELETING", "DELETED",
             "FAILED");
@@ -279,10 +278,6 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         cluster.setWorkRequestId(workRequestId);
         // Stored before the start is queued: the worker looks the cluster up by its partition.
         clusters.put(cluster.getId(), cluster);
-        if ("SHARDED".equals(clusterMode)) {
-            fail(cluster, SHARDING_NOT_EMULATED);
-            return new Created(cluster, workRequestId);
-        }
         launchStart(cluster);
         LOG.infov("createRedisCluster {0} ({1}), {2}", cluster.getId(), displayName, softwareVersion);
         return new Created(cluster, workRequestId);
@@ -354,9 +349,10 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
     }
 
     /**
-     * Applies the editable fields. Only a new {@code softwareVersion} reaches the running server,
-     * by restarting it on the new image, which empties the cache; every other field is a
-     * management-plane fact, so its work request is finished at once.
+     * Applies the editable fields. A new {@code softwareVersion} or {@code shardCount} reaches the
+     * running servers by restarting them, on the new image or with the new number of shards, which
+     * empties the cache; every other field is a management-plane fact, so its work request is
+     * finished at once.
      */
     public String updateCluster(String clusterId, Map<String, Object> details, String ifMatch) {
         try (NetworkClaims.Claim claim = NetworkClaims.claim(networkIds(details))) {
@@ -393,6 +389,7 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         if (memory != null) {
             cluster.setNodeMemoryInGBs(memory);
         }
+        boolean newShardCount = shardCount != null && !shardCount.equals(cluster.getShardCount());
         if (shardCount != null) {
             cluster.setShardCount(shardCount);
         }
@@ -409,13 +406,13 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         if (softwareVersion != null) {
             cluster.setSoftwareVersion(softwareVersion);
         }
-        if (newVersion && realMode()) {
+        if ((newVersion || newShardCount) && realMode()) {
             String workRequestId = begin(cluster, "UPDATING", "UPDATE_REDIS_CLUSTER", "UPDATED");
             launchStart(cluster);
             return workRequestId;
         }
         if (realMode()) {
-            applyEndpoint(cluster, cluster.getPrimaryFqdn(), cluster.getPrimaryEndpointIpAddress());
+            applyRealEndpoints(cluster);
         } else {
             applyMockEndpoints(cluster);
         }
@@ -493,39 +490,79 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
     private void applyMockEndpoints(StoredRedisCluster cluster) {
         String unique = shortId(cluster.getId());
         String domain = ".redis." + cluster.getRegion() + ".oci.oraclecloud.com";
-        cluster.setPrimaryFqdn(unique + "-p" + domain);
-        cluster.setPrimaryEndpointIpAddress(LOOPBACK);
-        cluster.setReplicasFqdn(unique + "-r" + domain);
-        cluster.setReplicasEndpointIpAddress(LOOPBACK);
+        boolean sharded = "SHARDED".equals(cluster.getClusterMode());
+        if (sharded) {
+            clearPrimaryEndpoints(cluster);
+            cluster.setDiscoveryFqdn(unique + domain);
+            cluster.setDiscoveryEndpointIpAddress(LOOPBACK);
+        } else {
+            cluster.setPrimaryFqdn(unique + "-p" + domain);
+            cluster.setPrimaryEndpointIpAddress(LOOPBACK);
+            cluster.setReplicasFqdn(unique + "-r" + domain);
+            cluster.setReplicasEndpointIpAddress(LOOPBACK);
+        }
         List<StoredRedisCluster.Node> nodes = new ArrayList<>();
-        int shards = "SHARDED".equals(cluster.getClusterMode()) ? cluster.getShardCount() : 1;
+        int shards = sharded ? cluster.getShardCount() : 1;
         for (int shard = 1; shard <= shards; shard++) {
             for (int n = 1; n <= cluster.getNodeCount(); n++) {
-                String nodeName = shards > 1 ? cluster.getDisplayName() + "-" + shard + "-" + n
+                String nodeName = sharded ? cluster.getDisplayName() + "-" + shard + "-" + n
                         : cluster.getDisplayName() + "-" + n;
                 nodes.add(new StoredRedisCluster.Node(nodeName,
-                        unique + "-" + (shards > 1 ? shard + "-" : "") + n + domain, LOOPBACK,
-                        shards > 1 ? shard : null));
+                        unique + "-" + (sharded ? shard + "-" : "") + n + domain, LOOPBACK,
+                        sharded ? shard : null));
             }
         }
         cluster.setNodes(nodes);
     }
 
     /**
-     * Real mode: the primary, the replicas and every node are the one container, at the host the
-     * client endpoint names. The port cannot travel on the wire, so it is logged when it is not
-     * the 6379 clients assume.
+     * Real mode, at the hosts the client endpoints name. Non-sharded: the primary, the replicas and
+     * every node are the one container. Sharded: there is no primary or replicas endpoint, the
+     * discovery endpoint is the first shard's container, and each shard's nodes are that shard's
+     * container. Ports cannot travel on the wire, so they are logged when the cluster goes ACTIVE.
      */
-    private void applyEndpoint(StoredRedisCluster cluster, String host, String ip) {
-        cluster.setPrimaryFqdn(host);
-        cluster.setPrimaryEndpointIpAddress(ip);
-        cluster.setReplicasFqdn(host);
-        cluster.setReplicasEndpointIpAddress(ip);
+    private void applyRealEndpoints(StoredRedisCluster cluster) {
+        List<EndpointInfo> endpoints = containers.clientEndpoints(cluster);
         List<StoredRedisCluster.Node> nodes = new ArrayList<>();
-        for (int n = 1; n <= cluster.getNodeCount(); n++) {
-            nodes.add(new StoredRedisCluster.Node(cluster.getDisplayName() + "-" + n, host, ip, null));
+        if (!"SHARDED".equals(cluster.getClusterMode())) {
+            String host = endpoints.getFirst().host();
+            String ip = ipOf(host);
+            cluster.setPrimaryFqdn(host);
+            cluster.setPrimaryEndpointIpAddress(ip);
+            cluster.setReplicasFqdn(host);
+            cluster.setReplicasEndpointIpAddress(ip);
+            cluster.setDiscoveryFqdn(null);
+            cluster.setDiscoveryEndpointIpAddress(null);
+            for (int n = 1; n <= cluster.getNodeCount(); n++) {
+                nodes.add(new StoredRedisCluster.Node(cluster.getDisplayName() + "-" + n, host, ip, null));
+            }
+            cluster.setNodes(nodes);
+            return;
+        }
+        clearPrimaryEndpoints(cluster);
+        cluster.setDiscoveryFqdn(endpoints.getFirst().host());
+        cluster.setDiscoveryEndpointIpAddress(ipOf(endpoints.getFirst().host()));
+        for (int shard = 1; shard <= endpoints.size(); shard++) {
+            String host = endpoints.get(shard - 1).host();
+            String ip = ipOf(host);
+            for (int n = 1; n <= cluster.getNodeCount(); n++) {
+                nodes.add(new StoredRedisCluster.Node(cluster.getDisplayName() + "-" + shard + "-" + n, host, ip,
+                        shard));
+            }
         }
         cluster.setNodes(nodes);
+    }
+
+    /**
+     * A sharded cluster has no cluster-level primary or replicas endpoint
+     * (docs.oracle.com/en-us/iaas/Content/ocicache/connecttocluster.htm); the fields are mandatory
+     * in the SDK model, so they go out empty (inferred).
+     */
+    private static void clearPrimaryEndpoints(StoredRedisCluster cluster) {
+        cluster.setPrimaryFqdn(null);
+        cluster.setPrimaryEndpointIpAddress(null);
+        cluster.setReplicasFqdn(null);
+        cluster.setReplicasEndpointIpAddress(null);
     }
 
     /** The address of {@code host}, or loopback when it does not resolve from here. */
@@ -652,8 +689,9 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
     }
 
     /**
-     * One pass over the starting clusters: ACTIVE once the server answers PING, FAILED when the
-     * container has exited or the ready timeout has passed.
+     * One pass over the starting clusters: ACTIVE once they serve clients (a PING answered, and for
+     * a sharded cluster every slot assigned), FAILED when a container has exited or the ready
+     * timeout has passed.
      */
     void pollReadiness() {
         for (Map.Entry<String, Pending> entry : pending.entrySet()) {
@@ -676,24 +714,24 @@ public class RedisService implements Resettable, CompartmentUsage, NetworkUsage 
         int timeout = config.services().redis().readyTimeoutSeconds();
         if (probeReady(cluster)) {
             settle(cluster, () -> {
-                EndpointInfo endpoint = containers.clientEndpoint(cluster);
-                applyEndpoint(cluster, endpoint.host(), ipOf(endpoint.host()));
+                applyRealEndpoints(cluster);
                 cluster.setLifecycleState("ACTIVE");
                 cluster.setLifecycleDetails(null);
                 touch(cluster);
                 saveIn(cluster);
                 finishWorkRequest(cluster, "SUCCEEDED", null);
-                if (endpoint.port() != RedisContainerManager.REDIS_PORT) {
-                    LOG.infov("OCI Cache cluster {0} is ACTIVE at {1}: clients must use port {2}, not 6379",
-                            cluster.getId(), endpoint, String.valueOf(endpoint.port()));
+                List<EndpointInfo> endpoints = containers.clientEndpoints(cluster);
+                if (endpoints.getFirst().port() != RedisContainerManager.REDIS_PORT) {
+                    LOG.infov("OCI Cache cluster {0} is ACTIVE at {1} (TLS): clients must use port {2}, not 6379",
+                            cluster.getId(), endpoints, String.valueOf(endpoints.getFirst().port()));
                 } else {
-                    LOG.infov("OCI Cache cluster {0} is ACTIVE at {1}", cluster.getId(), endpoint);
+                    LOG.infov("OCI Cache cluster {0} is ACTIVE at {1} (TLS)", cluster.getId(), endpoints);
                 }
             });
         } else if (!containers.isRunning(cluster)) {
-            settle(cluster, () -> fail(cluster, "The cache container exited before it answered PING"));
+            settle(cluster, () -> fail(cluster, "A cache container exited before the cluster served clients"));
         } else if (clock.instant().isAfter(waiting.since().plusSeconds(timeout))) {
-            settle(cluster, () -> fail(cluster, "The cache did not answer PING after " + timeout + " seconds"));
+            settle(cluster, () -> fail(cluster, "The cache did not serve clients after " + timeout + " seconds"));
         }
     }
 
