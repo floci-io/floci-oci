@@ -81,7 +81,24 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
   their tenancy's home region, so they are unaffected.
   `CreateRegionSubscription` is accepted in every region: the SDKs do not tie it to the home
   region, so floci-oci does not either.
-- Policy statements are stored verbatim; the policy language is not parsed or enforced.
+- Policy statements are parsed on `CreatePolicy` and `UpdatePolicy`: a statement that is not valid
+  policy syntax is `400 InvalidParameter`, and a valid one is stored verbatim. Keywords are
+  case-insensitive and `to` is optional. As on real OCI, a permission, a condition variable or a
+  `request.operation` value that does not exist is accepted. The messages are the ones real OCI
+  returns: `Failed to parse policy due to an issue with token: <token> at character: <n>` for an
+  unexpected token, `no permissions found for metaverb: <verb> and resource-kind: <type>` for an
+  unknown verb, `Invalid parameter` for text after the statement or an unclosed `any`/`all`
+  block, and `1:<n>LexerNoViableAltException(...)` for a quote or a pattern that is never closed.
+- Not checked, where real OCI answers `400 InvalidParameter`: an unknown resource-type
+  (`No permissions found`), a compartment name or OCID that does not exist, and a `service`
+  subject that does not exist. A group or dynamic group that does not exist is accepted, as on
+  real OCI. `define`, `admit` and `endorse` statements are accepted without being parsed.
+- `any` and `all` blocks nest at most 100 deep; a deeper condition is `400 InvalidParameter`. The
+  limit and its error are emulator choices: real OCI accepts 3,000 levels and answers
+  `500 InternalError` at 10,000.
+- Policies are not enforced: every request is allowed whatever the statements say.
+- Real OCI checks the syntax of a statement before the home region: a malformed statement sent to
+  another region is `400 InvalidParameter` there. floci-oci answers `403 NotAllowed` first.
 - Customer Secret Keys (`/20160918/users/{userId}/customerSecretKeys`) are served for the
   [Amazon S3 Compatibility API](object-storage.md#amazon-s3-compatibility-api): create returns the
   secret once, list returns summaries without it.

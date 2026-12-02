@@ -27,6 +27,7 @@ import io.floci.oci.services.identity.model.StoredPolicy;
 import io.floci.oci.services.identity.model.StoredRegionSubscription;
 import io.floci.oci.services.identity.model.StoredUser;
 import io.floci.oci.services.identity.model.StoredUserGroupMembership;
+import io.floci.oci.services.identity.policy.PolicyStatementParser;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -687,6 +688,7 @@ public class IdentityService {
         if (statements == null || statements.isEmpty()) {
             throw OciException.invalidParameter("statements must contain at least one statement");
         }
+        PolicyStatementParser.validate(statements);
         String compartment = compartmentId != null ? compartmentId : tenancyId();
         boolean duplicate = policies.scan(k -> true).stream()
                 .anyMatch(p -> name.equals(p.getName()) && "ACTIVE".equals(p.getLifecycleState()));
@@ -728,6 +730,9 @@ public class IdentityService {
                                      String ifMatch) {
         StoredPolicy p = getPolicy(policyId);
         Etags.checkIfMatch(ifMatch, p.getEtag());
+        if (statements != null) {
+            PolicyStatementParser.validate(statements);
+        }
         if (description != null) {
             p.setDescription(description);
         }
