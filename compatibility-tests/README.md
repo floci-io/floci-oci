@@ -78,3 +78,31 @@ make compat-docker
 
 CI (`.github/workflows/compatibility.yml`) builds the native image once and runs each
 suite from the same matrix.
+
+## Strict signature verification leg
+
+By default the emulator runs with `signature-verification=off`, so the suites sign with throwaway
+keys it never checks. The strict leg runs the Java and CLI suites against an emulator with
+`FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION=strict` and `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE=true`, so every
+request the real oci-java-sdk and oci-cli signers make must verify:
+
+```bash
+make compat-docker-strict
+```
+
+The target generates a throwaway RSA key pair under `test-results/strict-keys/`, starts the compose
+emulator with `compatibility-tests/docker-compose.strict.yml` (which lists the public half in
+`FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS`), and runs each suite with `FLOCI_OCI_KEY_FILE` and
+`FLOCI_OCI_KEY_FINGERPRINT` set, so every client signs with that key. A trusted key verifies any
+tenancy and user, which the suites need: they sign as fixed user OCIDs and as child tenancies they
+create. On top of that, `StrictSignatureCompatibilityTest` (Java) and `test_strict_signature.bats`
+(CLI) create a user, upload an API key through Identity, sign Identity and Object Storage requests
+with it (including a PutObject whose body the signer leaves out), and check that the same keyId
+signed with another key is `401 NotAuthenticated`. Both skip outside the strict leg.
+
+`COMPAT_STRICT_SUITES` picks the suites, `MAVEN_ARGS` (for example `-Dtest=IdentityCompatibilityTest`)
+narrows the Java suite and `BATS_TESTS` (for example `test/test_identity.bats`) the CLI suite. Results
+land in `test-results/<suite>-strict/`.
+
+In CI the leg is opt-in: run the Compatibility Tests workflow by hand (`workflow_dispatch`) on a
+branch with `strict` checked.
