@@ -2383,10 +2383,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     private synchronized void resume(String id) {
-        StoredInstance instance = instances.get(id).orElse(null);
-        if (instance == null) {
+        StoredInstance stored = instances.get(id).orElse(null);
+        if (stored == null) {
             return;
         }
+        // Shape changes finished before the restart settle first, so a container recovered below
+        // is created with the limits the API reports, not with a size Docker refused.
+        settleFinishedResizes(stored);
+        StoredInstance instance = instances.get(id).orElse(stored);
         switch (instance.getLifecycleState()) {
             case "PROVISIONING" -> {
                 instance.setLifecycleDetails(INTERRUPTED);
@@ -2418,6 +2422,19 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .mapToLong(ComputeService::generationOf)
                 .sorted()
                 .forEach(generation -> submit(instance, () -> runResize(id, generation)));
+    }
+
+    /** Settles, in the order they were asked for, the pending shape changes whose work request is finished. */
+    private void settleFinishedResizes(StoredInstance instance) {
+        List<Map<String, Object>> queued = pendingResizes(instance).stream()
+                .sorted(Comparator.comparingLong(ComputeService::generationOf))
+                .toList();
+        for (Map<String, Object> pending : queued) {
+            String recorded = finishedStatus(String.valueOf(pending.get("workRequestId")));
+            if (recorded != null) {
+                settleResize(instance, generationOf(pending), pending, "SUCCEEDED".equals(recorded));
+            }
+        }
     }
 
     private void submit(StoredInstance instance, Runnable task) {

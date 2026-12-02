@@ -893,6 +893,29 @@ class ComputeServiceTest {
     }
 
     @Test
+    void aRestartSettlesARefusedResizeBeforeItRecoversTheContainer() {
+        StoredInstance instance = real.launch(details()).instance();
+        String refused = queued(new ArrayList<>()).update(instance.getId(), resizeTo(8, 32), null).workRequestId();
+        workRequests.finish(TENANCY, "us-ashburn-1", refused, "FAILED",
+                List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", "refused")));
+        List<String> shapesAtResume = new ArrayList<>();
+        doAnswer(invocation -> {
+            StoredInstance recovered = invocation.getArgument(0);
+            shapesAtResume.add(recovered.getShape() + " "
+                    + asMap(recovered.getAttributes().get("shapeConfig")).get("memoryInGBs"));
+            return Optional.of("10.0.1.2");
+        }).when(manager).resume(any());
+
+        real.restartPersisted();
+
+        verify(manager, never()).resize(any(), anyMap());
+        assertEquals(List.of("VM.Standard.E4.Flex 8.0"), shapesAtResume);
+        StoredInstance stored = real.get(instance.getId());
+        assertEquals("VM.Standard.E4.Flex", stored.getShape());
+        assertEquals(List.of(), stored.getAttributes().get(ComputeService.PENDING_RESIZES));
+    }
+
+    @Test
     void aResizeInterruptedOnAnInstanceThatDidNotSurviveTheRestartFails() {
         StoredInstance instance = real.launch(details()).instance();
         String workRequestId = queued(new ArrayList<>()).update(instance.getId(), resizeTo(4, 16), null)
