@@ -34,8 +34,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * API Gateway's data plane: requests to a gateway's hostname, rewritten by
@@ -44,13 +42,14 @@ import java.util.regex.Pattern;
  * specification (see {@link DeploymentSpec}), and on to the route's backend:
  * <ul>
  *   <li>STOCK_RESPONSE_BACKEND answers with its status, headers and body;</li>
- *   <li>HTTP_BACKEND forwards to its URL, with {@code ${request.path[...]}},
- *       {@code ${request.query[...]}} and {@code ${request.headers[...]}} substituted
- *       (local/oracle/oci-docs/apigw-context-variables.md) and the request's query string passed on
+ *   <li>HTTP_BACKEND forwards to its URL, with its context variables substituted (see
+ *       {@link ContextTables}) and the request's query string passed on
  *       (inferred);</li>
  *   <li>ORACLE_FUNCTIONS_BACKEND invokes the function through {@link FunctionInvoker}.</li>
  * </ul>
- * CORS policies are enforced, the route's in place of the deployment's. DYNAMIC_ROUTING and OAUTH2
+ * CORS policies are enforced, the route's in place of the deployment's, and so are authentication and
+ * route authorization (see {@link ApiGatewayAuthenticator}), whose {@code request.auth} table the
+ * backend's context variables see. DYNAMIC_ROUTING and OAUTH2
  * backends answer 501. The gateway's own errors are {@code {"code": <status>, "message": ...}}
  * (inferred).
  */
@@ -60,7 +59,6 @@ public class ApiGatewayDataPlaneResource {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayDataPlaneResource.class);
 
-    private static final Pattern CONTEXT_VARIABLE = Pattern.compile("\\$\\{(request\\.[a-z_]+)\\[([^\\]]*)\\]\\}");
     private static final String ORIGIN = "Origin";
     private static final List<String> BACKEND_CORS_HEADERS = List.of("Access-Control-Allow-Origin",
             "Access-Control-Allow-Credentials", "Access-Control-Expose-Headers", "Access-Control-Allow-Methods",
@@ -70,14 +68,17 @@ public class ApiGatewayDataPlaneResource {
     private final ApiGatewayHttpBackend httpBackend;
     private final Instance<FunctionInvoker> functions;
     private final RequestContext requestContext;
+    private final ApiGatewayAuthenticator authenticator;
 
     @Inject
     public ApiGatewayDataPlaneResource(ApiGatewayService service, ApiGatewayHttpBackend httpBackend,
-                                       Instance<FunctionInvoker> functions, RequestContext requestContext) {
+                                       Instance<FunctionInvoker> functions, RequestContext requestContext,
+                                       ApiGatewayAuthenticator authenticator) {
         this.service = service;
         this.httpBackend = httpBackend;
         this.functions = functions;
         this.requestContext = requestContext;
+        this.authenticator = authenticator;
     }
 
     @GET
@@ -166,7 +167,18 @@ public class ApiGatewayDataPlaneResource {
         if (match.isEmpty()) {
             return spec.matchPath(routePath).isPresent() ? error(405, "Method Not Allowed") : error(404, "Not Found");
         }
-        Response.ResponseBuilder response = dispatch(match.get(), method, uri, headers, body);
+        ContextTables tables = new ContextTables(match.get().pathParams(), uri.getRequestUri().getRawQuery(), headers,
+                headers.getHeaderString(HttpHeaders.HOST), body, Map.of());
+        ApiGatewayAuthenticator.Decision decision = authenticator.decide(deployment.get().getId(), spec,
+                match.get().route(), tables, requestUrl(uri, headers));
+        Response.ResponseBuilder response;
+        if (decision.allowed()) {
+            ContextTables authorized = decision.principal() == null ? tables
+                    : tables.withAuth(decision.principal().auth());
+            response = dispatch(match.get(), method, uri, headers, body, authorized);
+        } else {
+            response = decision.denial();
+        }
         Map<String, Object> cors = spec.corsFor(match.get().route());
         if (cors != null) {
             // The gateway's policy decides CORS: the backend's own headers would bypass or contradict it.
@@ -189,11 +201,11 @@ public class ApiGatewayDataPlaneResource {
     }
 
     private Response.ResponseBuilder dispatch(DeploymentSpec.Match match, String method, UriInfo uri,
-                                              HttpHeaders headers, byte[] body) {
+                                              HttpHeaders headers, byte[] body, ContextTables tables) {
         Map<String, Object> backend = match.route().backend();
         return switch (match.route().backendType()) {
             case DeploymentSpec.STOCK_RESPONSE_BACKEND -> stockResponse(backend);
-            case DeploymentSpec.HTTP_BACKEND -> httpBackend(backend, match, method, uri, headers, body);
+            case DeploymentSpec.HTTP_BACKEND -> httpBackend(backend, tables, method, uri, headers, body);
             case DeploymentSpec.ORACLE_FUNCTIONS_BACKEND -> function(backend, method, uri, headers, body);
             default -> errorBuilder(501, "floci-oci does not route " + match.route().backendType() + " backends");
         };
@@ -214,9 +226,9 @@ public class ApiGatewayDataPlaneResource {
         return response;
     }
 
-    private Response.ResponseBuilder httpBackend(Map<String, Object> backend, DeploymentSpec.Match match,
+    private Response.ResponseBuilder httpBackend(Map<String, Object> backend, ContextTables tables,
                                                  String method, UriInfo uri, HttpHeaders headers, byte[] body) {
-        String url = substitute((String) backend.get("url"), match.pathParams(), uri, headers);
+        String url = tables.substitute((String) backend.get("url"));
         String query = uri.getRequestUri().getRawQuery();
         if (query != null && !query.isEmpty()) {
             url = url + (url.contains("?") ? "&" : "?") + query;
@@ -264,44 +276,6 @@ public class ApiGatewayDataPlaneResource {
         String query = request.getRawQuery();
         return request.getScheme() + "://" + headers.getHeaderString(HttpHeaders.HOST)
                 + (path.isEmpty() ? "/" : path) + (query == null || query.isEmpty() ? "" : "?" + query);
-    }
-
-    /**
-     * Replaces each {@code ${<table>[<key>]}} with the first value of the key in the context table:
-     * {@code request.path}, {@code request.query} or {@code request.headers}. A key the table does
-     * not hold, or a table floci-oci does not fill, becomes the empty string, as the docs say.
-     */
-    static String substitute(String template, Map<String, String> pathParams, UriInfo uri, HttpHeaders headers) {
-        Matcher m = CONTEXT_VARIABLE.matcher(template);
-        StringBuilder result = new StringBuilder();
-        while (m.find()) {
-            String key = m.group(2);
-            String value = switch (m.group(1)) {
-                case "request.path" -> pathParams.get(key);
-                case "request.query" -> firstQueryValue(uri.getRequestUri().getRawQuery(), key);
-                case "request.headers" -> headers.getHeaderString(key) == null ? null
-                        : headers.getRequestHeader(key).getFirst();
-                default -> null;
-            };
-            m.appendReplacement(result, Matcher.quoteReplacement(value != null ? value : ""));
-        }
-        m.appendTail(result);
-        return result.toString();
-    }
-
-    /** The first value of {@code key} in the raw query string, still encoded as it arrived. */
-    private static String firstQueryValue(String rawQuery, String key) {
-        if (rawQuery == null) {
-            return null;
-        }
-        for (String pair : rawQuery.split("&")) {
-            int equals = pair.indexOf('=');
-            String name = equals < 0 ? pair : pair.substring(0, equals);
-            if (name.equals(key)) {
-                return equals < 0 ? "" : pair.substring(equals + 1);
-            }
-        }
-        return null;
     }
 
     private static Map<String, List<String>> forwardable(HttpHeaders headers) {
@@ -371,7 +345,7 @@ public class ApiGatewayDataPlaneResource {
         return errorBuilder(status, message).build();
     }
 
-    private static Response.ResponseBuilder errorBuilder(int status, String message) {
+    static Response.ResponseBuilder errorBuilder(int status, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", status);
         body.put("message", message);

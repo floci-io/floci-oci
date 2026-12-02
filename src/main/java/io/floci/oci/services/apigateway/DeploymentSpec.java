@@ -15,8 +15,8 @@ import java.util.Set;
 /**
  * A typed view of a deployment's ApiSpecification (oci-go-sdk/apigateway ApiSpecification): the
  * routes the data plane matches and the CORS policies it enforces. The specification itself is
- * stored and returned as sent; this view only checks what routing needs and lists the policies
- * floci-oci keeps without enforcing.
+ * stored and returned as sent; this view only checks what routing and authentication need (see
+ * {@link AuthPolicyChecks}) and lists the policies floci-oci keeps without enforcing.
  *
  * <p>Route paths follow the RFC 6570 subset the API Gateway docs describe: literal segments,
  * {@code {name}} for one segment and {@code {name*}} as the last segment for the rest of the path.
@@ -43,8 +43,11 @@ final class DeploymentSpec {
         }
     }
 
+    /**
+     * @param authorization the route's {@code requestPolicies.authorization}, or null
+     */
     record Route(int index, String path, List<Segment> segments, Set<String> methods, Map<String, Object> backend,
-                 Map<String, Object> cors) {
+                 Map<String, Object> cors, Map<String, Object> authorization) {
 
         boolean allows(String method) {
             return methods.contains("ANY") || methods.contains(method.toUpperCase(Locale.ROOT));
@@ -73,13 +76,21 @@ final class DeploymentSpec {
         return byLength != 0 ? byLength : Integer.compare(a.index(), b.index());
     };
 
+    /** The deployment-wide request policies floci-oci enforces. */
+    private static final Set<String> ENFORCED_REQUEST_POLICIES = Set.of("cors", "authentication");
+    /** The route request policies floci-oci enforces. */
+    private static final Set<String> ENFORCED_ROUTE_POLICIES = Set.of("cors", "authorization");
+
     private final List<Route> routes;
     private final Map<String, Object> cors;
+    private final Map<String, Object> authentication;
     private final List<String> unenforcedPolicies;
 
-    private DeploymentSpec(List<Route> routes, Map<String, Object> cors, List<String> unenforcedPolicies) {
+    private DeploymentSpec(List<Route> routes, Map<String, Object> cors, Map<String, Object> authentication,
+                           List<String> unenforcedPolicies) {
         this.routes = routes;
         this.cors = cors;
+        this.authentication = authentication;
         this.unenforcedPolicies = unenforcedPolicies;
     }
 
@@ -96,10 +107,13 @@ final class DeploymentSpec {
         Map<String, Object> requestPolicies = ApiGatewayRequests.object(specification.get("requestPolicies"),
                 "specification.requestPolicies");
         Map<String, Object> cors = null;
+        Map<String, Object> authentication = null;
         if (requestPolicies != null) {
             cors = cors(requestPolicies.get("cors"), "specification.requestPolicies.cors");
+            authentication = AuthPolicyChecks.authentication(requestPolicies.get("authentication"),
+                    "specification.requestPolicies.authentication", unenforced);
             requestPolicies.forEach((name, value) -> {
-                if (!"cors".equals(name) && value != null) {
+                if (!ENFORCED_REQUEST_POLICIES.contains(name) && value != null) {
                     unenforced.add("requestPolicies." + name);
                 }
             });
@@ -115,7 +129,7 @@ final class DeploymentSpec {
                         unenforced));
             }
         }
-        return new DeploymentSpec(List.copyOf(routes), cors, List.copyOf(unenforced));
+        return new DeploymentSpec(List.copyOf(routes), cors, authentication, List.copyOf(unenforced));
     }
 
     List<Route> routes() {
@@ -125,6 +139,11 @@ final class DeploymentSpec {
     /** The deployment-wide CORS policy, or null. */
     Map<String, Object> cors() {
         return cors;
+    }
+
+    /** The deployment's {@code requestPolicies.authentication}, or null. */
+    Map<String, Object> authentication() {
+        return authentication;
     }
 
     /** The policies the specification sets that floci-oci stores without enforcing, by their path. */
@@ -220,12 +239,15 @@ final class DeploymentSpec {
             methods.add("ANY");
         }
         Map<String, Object> cors = null;
+        Map<String, Object> authorization = null;
         Map<String, Object> requestPolicies = ApiGatewayRequests.object(route.get("requestPolicies"),
                 name + ".requestPolicies");
         if (requestPolicies != null) {
             cors = cors(requestPolicies.get("cors"), name + ".requestPolicies.cors");
+            authorization = AuthPolicyChecks.authorization(requestPolicies.get("authorization"),
+                    name + ".requestPolicies.authorization");
             requestPolicies.forEach((policy, value) -> {
-                if (!"cors".equals(policy) && value != null) {
+                if (!ENFORCED_ROUTE_POLICIES.contains(policy) && value != null) {
                     unenforced.add("routes[" + index + "].requestPolicies." + policy);
                 }
             });
@@ -236,7 +258,7 @@ final class DeploymentSpec {
         if (hasEntries(route.get("loggingPolicies"))) {
             unenforced.add("routes[" + index + "].loggingPolicies");
         }
-        return new Route(index, routePath, segments, Set.copyOf(methods), backend, cors);
+        return new Route(index, routePath, segments, Set.copyOf(methods), backend, cors, authorization);
     }
 
     private static List<Segment> pattern(String path, String name) {

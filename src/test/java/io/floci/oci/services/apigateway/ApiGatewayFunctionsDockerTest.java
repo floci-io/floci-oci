@@ -29,7 +29,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Real-sidecar lane for an ORACLE_FUNCTIONS_BACKEND route: flips Functions to {@code mock=false},
  * so a request to the gateway's hostname runs a real FDK image in fnserver. The function reads the
  * HTTP context the gateway sends and answers 201 with a header of its own, which proves the
- * {@code Fn-Http-*} encoding both ways. Skips when no Docker engine answers.
+ * {@code Fn-Http-*} encoding both ways. The same function then serves as a CUSTOM_AUTHENTICATION
+ * authorizer for a second deployment. Skips when no Docker engine answers.
  */
 @QuarkusTest
 @TestProfile(ApiGatewayFunctionsDockerTest.RealFunctionsProfile.class)
@@ -45,6 +46,7 @@ class ApiGatewayFunctionsDockerTest {
     private String functionId;
     private String gatewayId;
     private String deploymentId;
+    private String secureDeploymentId;
     private String host;
 
     @BeforeAll
@@ -120,7 +122,43 @@ class ApiGatewayFunctionsDockerTest {
 
     @Test
     @Order(3)
+    void theFunctionAuthorizesRequestsToASecuredDeployment() {
+        secureDeploymentId = given().contentType("application/json")
+                .body(Map.of("gatewayId", gatewayId, "compartmentId", compartment, "pathPrefix", "/secure",
+                        "specification", Map.of(
+                                "requestPolicies", Map.of("authentication", Map.of("type", "CUSTOM_AUTHENTICATION",
+                                        "functionId", functionId, "tokenHeader", "X-Api-Key")),
+                                "routes", List.of(
+                                        Map.of("path", "/greet", "methods", List.of("POST"),
+                                                "backend", Map.of("type", "ORACLE_FUNCTIONS_BACKEND",
+                                                        "functionId", functionId),
+                                                "requestPolicies", Map.of("authorization", Map.of("type", "ANY_OF",
+                                                        "allowedScope", List.of("read:greet")))),
+                                        Map.of("path", "/admin", "methods", List.of("GET"),
+                                                "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200),
+                                                "requestPolicies", Map.of("authorization", Map.of("type", "ANY_OF",
+                                                        "allowedScope", List.of("admin"))))))))
+            .when().post("/20190501/deployments")
+            .then().statusCode(200).extract().path("id");
+
+        given().header("Host", host).contentType("text/plain").body("hello")
+            .when().post("/secure/greet")
+            .then().statusCode(401);
+        given().header("Host", host).header("X-Api-Key", "wrong").contentType("text/plain").body("hello")
+            .when().post("/secure/greet")
+            .then().statusCode(401).header("WWW-Authenticate", "Bearer realm=\"fn-gateway\"");
+        given().header("Host", host).header("X-Api-Key", "let-me-in").contentType("text/plain").body("hello")
+            .when().post("/secure/greet")
+            .then().statusCode(201).header("X-Fn", "gateway").body("payload", equalTo("hello"));
+        given().header("Host", host).header("X-Api-Key", "let-me-in")
+            .when().get("/secure/admin")
+            .then().statusCode(403);
+    }
+
+    @Test
+    @Order(4)
     void cleanUpStateAndSidecar() {
+        given().delete("/20190501/deployments/" + secureDeploymentId).then().statusCode(202);
         given().delete("/20190501/deployments/" + deploymentId).then().statusCode(202);
         given().delete("/20190501/gateways/" + gatewayId).then().statusCode(202);
         given().delete("/20181201/functions/" + functionId).then().statusCode(204);
