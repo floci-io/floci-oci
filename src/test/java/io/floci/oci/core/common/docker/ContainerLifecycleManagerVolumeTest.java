@@ -186,6 +186,34 @@ class ContainerLifecycleManagerVolumeTest {
     }
 
     @Test
+    void ensureSharedVolume_afterTheVolumeIsDeleted_setsOwnershipUpAgain() {
+        InspectVolumeCmd ivc = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("shared")).thenReturn(ivc);
+        when(ivc.exec()).thenReturn(mock(InspectVolumeResponse.class));
+        CreateContainerCmd ccc = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(ccc);
+        CreateContainerResponse resp = mock(CreateContainerResponse.class);
+        when(resp.getId()).thenReturn("helper-id");
+        when(ccc.exec()).thenReturn(resp);
+        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
+        WaitContainerCmd wcc = mock(WaitContainerCmd.class);
+        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wcc);
+        WaitContainerResultCallback wcb = mock(WaitContainerResultCallback.class);
+        when(wcc.exec(any(WaitContainerResultCallback.class))).thenReturn(wcb);
+        when(wcb.awaitStatusCode(anyLong(), any())).thenReturn(0);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+        when(dockerClient.removeVolumeCmd("shared")).thenReturn(mock(RemoveVolumeCmd.class));
+
+        manager.ensureSharedVolume("shared", OptionalInt.of(0), OptionalInt.of(3000), Optional.of("2775"),
+                "busybox:stable");
+        manager.deleteVolume("shared");
+        manager.ensureSharedVolume("shared", OptionalInt.of(0), OptionalInt.of(3000), Optional.of("2775"),
+                "busybox:stable");
+
+        verify(dockerClient, times(2)).createContainerCmd("busybox:stable");
+    }
+
+    @Test
     void ensureSharedVolume_partialOwnershipConfig_isRejected() {
         InspectVolumeCmd cmd = mock(InspectVolumeCmd.class);
         when(dockerClient.inspectVolumeCmd("shared")).thenReturn(cmd);

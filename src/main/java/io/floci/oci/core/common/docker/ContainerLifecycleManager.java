@@ -359,8 +359,10 @@ public class ContainerLifecycleManager {
     public void removeVolume(String volumeName) {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Removed volume {0}", volumeName);
         } catch (NotFoundException e) {
+            initializedSharedVolumes.remove(volumeName);
             // Already gone — nothing to do
         } catch (Exception e) {
             LOG.warnv("Error removing volume {0}: {1}", volumeName, e.getMessage());
@@ -375,8 +377,10 @@ public class ContainerLifecycleManager {
     public void deleteVolume(String volumeName) {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Removed volume {0}", volumeName);
         } catch (NotFoundException e) {
+            initializedSharedVolumes.remove(volumeName);
             LOG.debugv("Volume {0} is already gone", volumeName);
         }
     }
