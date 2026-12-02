@@ -55,7 +55,11 @@ public class ContainerInstanceManager {
     private static final String SEED_MOUNT = "/floci-config";
 
     /** What Docker reports for one container. */
-    record ContainerState(boolean running, Integer exitCode, Instant finishedAt) {
+    record ContainerState(boolean running, Integer exitCode, Instant finishedAt, Instant startedAt) {
+
+        ContainerState(boolean running, Integer exitCode, Instant finishedAt) {
+            this(running, exitCode, finishedAt, null);
+        }
     }
 
     private final EmulatorConfig config;
@@ -74,6 +78,11 @@ public class ContainerInstanceManager {
 
     String podName(StoredContainerInstance instance) {
         return ContainerStorageHelper.dockerName(config, "ci-" + instance.getId());
+    }
+
+    /** The helper that runs the health checks in the pod's network namespace. */
+    String probeName(StoredContainerInstance instance) {
+        return podName(instance) + "-probe";
     }
 
     String containerName(StoredContainer container) {
@@ -136,6 +145,7 @@ public class ContainerInstanceManager {
             applyDnsConfig(pauseBuilder, instance);
             ContainerSpec pauseSpec = pauseBuilder.build();
             lifecycle.createAndStart(pauseSpec);
+            startProbe(instance, containers);
             seedConfigVolumes(instance);
             for (StoredContainer container : containers) {
                 createAndStart(instance, container, pullable);
@@ -151,6 +161,73 @@ public class ContainerInstanceManager {
             }
             throw e;
         }
+    }
+
+    private static boolean hasHealthChecks(List<StoredContainer> containers) {
+        return containers.stream().anyMatch(container -> !mapList(container.getAttributes().get("healthChecks")).isEmpty());
+    }
+
+    /**
+     * Starts the health-check helper when any container has a health check: a container of the
+     * helper image that sleeps in the pod's network namespace, so a check reaches the containers on
+     * {@code localhost} as OCI's own checks do, whatever tools their images carry.
+     */
+    private void startProbe(StoredContainerInstance instance, List<StoredContainer> containers) {
+        if (!hasHealthChecks(containers)) {
+            return;
+        }
+        String probe = probeName(instance);
+        lifecycle.removeIfExists(probe);
+        ContainerSpec spec = containerBuilder.newContainer(config.services().containerinstances().helperImage())
+                .withName(probe)
+                .withNetworkMode("container:" + podName(instance))
+                .withEntrypoint(List.of("sleep"))
+                .withCmd(List.of("2147483647"))
+                .withLabels(labels(instance, instance.getId()))
+                .build();
+        lifecycle.createAndStart(spec);
+    }
+
+    /**
+     * Runs one HTTP or TCP health check in the helper: an HTTP GET of {@code localhost:<port><path>}
+     * with the check's headers, healthy on a 2xx or 3xx answer (busybox wget fails on 4xx and 5xx),
+     * or a TCP connect to {@code localhost:<port>}, each bounded by {@code timeoutInSeconds}.
+     */
+    ContainerHealthChecks.Result probe(StoredContainerInstance instance, Map<String, Object> check,
+                                       ContainerHealthChecks.Settings settings) {
+        int port = ((Number) check.get("port")).intValue();
+        String timeout = String.valueOf(settings.timeoutSeconds());
+        List<String> command = new ArrayList<>();
+        if ("HTTP".equals(check.get("healthCheckType"))) {
+            String path = String.valueOf(check.get("path"));
+            command.addAll(List.of("wget", "-q", "-O", "/dev/null", "-T", timeout));
+            for (Map<String, Object> header : mapList(check.get("headers"))) {
+                command.add("--header");
+                command.add(header.get("name") + ": " + header.get("value"));
+            }
+            command.add("http://127.0.0.1:" + port + (path.startsWith("/") ? path : "/" + path));
+        } else {
+            command.addAll(List.of("nc", "-z", "-w", timeout, "127.0.0.1", String.valueOf(port)));
+        }
+        ContainerLifecycleManager.ExecResult result = lifecycle.exec(probeName(instance), List.of(), command,
+                Duration.ofSeconds(settings.timeoutSeconds() + 5L));
+        if (result.succeeded()) {
+            return new ContainerHealthChecks.Result(true, null);
+        }
+        String output = (result.stderr() + " " + result.stdout()).strip();
+        String target = "HTTP".equals(check.get("healthCheckType")) ? command.get(command.size() - 1)
+                : "port " + port;
+        String details = result.exitCode() < 0 ? "timed out after " + settings.timeoutSeconds() + "s"
+                : output.isEmpty() ? "failed with exit code " + result.exitCode() : output;
+        return new ContainerHealthChecks.Result(false, settings.name() + " of " + target + ": " + details);
+    }
+
+    /**
+     * Stops a container whose health check failed under KILL, giving it the instance's
+     * gracefulShutdownTimeoutInSeconds; the restart policy then decides whether it runs again.
+     */
+    void killContainer(StoredContainerInstance instance, StoredContainer container) {
+        stop(containerName(container), shutdownTimeout(instance));
     }
 
     /**
@@ -507,6 +584,7 @@ public class ContainerInstanceManager {
         for (StoredContainer container : containers) {
             failures.attempt(() -> stop(containerName(container), timeout));
         }
+        failures.attempt(() -> stop(probeName(instance), 0));
         failures.attempt(() -> stop(podName(instance), timeout));
         failures.throwIfAny();
     }
@@ -529,11 +607,15 @@ public class ContainerInstanceManager {
                       UnaryOperator<String> pullable) {
         String pause = podName(instance);
         boolean intact = lifecycle.findByName(pause).isPresent()
-                && containers.stream().allMatch(container -> lifecycle.findByName(containerName(container)).isPresent());
+                && containers.stream().allMatch(container -> lifecycle.findByName(containerName(container)).isPresent())
+                && (!hasHealthChecks(containers) || lifecycle.findByName(probeName(instance)).isPresent());
         if (!intact) {
             return startPod(instance, containers, pullable);
         }
         start(pause);
+        if (hasHealthChecks(containers)) {
+            start(probeName(instance));
+        }
         for (StoredContainer container : containers) {
             start(containerName(container));
         }
@@ -577,6 +659,7 @@ public class ContainerInstanceManager {
         for (StoredContainer container : containers) {
             failures.attempt(() -> lifecycle.forceRemove(containerName(container)));
         }
+        failures.attempt(() -> lifecycle.forceRemove(probeName(instance)));
         failures.attempt(() -> lifecycle.forceRemove(podName(instance)));
         for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
             if ("CONFIGFILE".equals(volume.get("volumeType"))) {
@@ -620,7 +703,13 @@ public class ContainerInstanceManager {
             if (!running && finished != null && !finished.startsWith("0001-")) {
                 finishedAt = Instant.parse(finished);
             }
-            return new ContainerState(running, running || exitCode == null ? null : exitCode.intValue(), finishedAt);
+            Instant startedAt = null;
+            String started = state.getStartedAt();
+            if (started != null && !started.startsWith("0001-")) {
+                startedAt = Instant.parse(started);
+            }
+            return new ContainerState(running, running || exitCode == null ? null : exitCode.intValue(), finishedAt,
+                    startedAt);
         });
     }
 

@@ -274,25 +274,70 @@ final class ContainerInstancesRequests {
                 stringMap(requested, "freeformTags"), definedTags(requested));
     }
 
+    /**
+     * CreateContainerHealthCheckDetails by {@code healthCheckType} (HTTP or TCP, the only two in
+     * oci-go-sdk/containerinstances/create_container_health_check_details.go), read as
+     * ContainerHealthCheck without the status, which the container's read adds.
+     */
     private static Map<String, Object> healthCheck(Map<String, Object> check) {
         String type = requireString(check, "healthCheckType", "containers.healthChecks.healthCheckType");
-        Map<String, Object> read = new LinkedHashMap<>(check);
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("healthCheckType", type);
+        String name = string(check, "name");
+        if (name != null) {
+            read.put("name", name);
+        }
         switch (type) {
             case "HTTP" -> {
-                requireString(check, "path", "containers.healthChecks.path");
-                requirePort(check);
+                read.put("path", requireString(check, "path", "containers.healthChecks.path"));
+                read.put("port", requirePort(check));
+                List<Map<String, Object>> headers = new ArrayList<>();
+                for (Map<String, Object> header : objects(check, "headers")) {
+                    String headerName = requireString(header, "name", "containers.healthChecks.headers.name");
+                    String value = string(header, "value");
+                    if (value == null) {
+                        throw OciException.missingParameter("Missing required parameter: containers.healthChecks.headers.value");
+                    }
+                    if (!headerName.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+") || value.contains("\r") || value.contains("\n")) {
+                        throw OciException.invalidParameter("Invalid containers.healthChecks.headers entry: " + headerName);
+                    }
+                    headers.add(new LinkedHashMap<>(Map.of("name", headerName, "value", value)));
+                }
+                if (!headers.isEmpty()) {
+                    read.put("headers", headers);
+                }
             }
-            case "TCP" -> requirePort(check);
+            case "TCP" -> read.put("port", requirePort(check));
             default -> throw OciException.invalidParameter("Invalid containers.healthChecks.healthCheckType: " + type);
         }
-        requireEnum(string(check, "failureAction"), FAILURE_ACTIONS, "containers.healthChecks.failureAction");
+        healthCheckNumber(check, read, "initialDelayInSeconds", 0);
+        healthCheckNumber(check, read, "intervalInSeconds", 1);
+        healthCheckNumber(check, read, "timeoutInSeconds", 1);
+        healthCheckNumber(check, read, "successThreshold", 1);
+        healthCheckNumber(check, read, "failureThreshold", 1);
+        String failureAction = string(check, "failureAction");
+        requireEnum(failureAction, FAILURE_ACTIONS, "containers.healthChecks.failureAction");
+        read.put("failureAction", failureAction != null ? failureAction : "KILL");
         return read;
     }
 
-    private static void requirePort(Map<String, Object> check) {
+    private static void healthCheckNumber(Map<String, Object> check, Map<String, Object> read, String key, int min) {
+        Object value = check.get(key);
+        if (value == null) {
+            return;
+        }
+        if (!(value instanceof Integer number) || number < min) {
+            throw OciException.invalidParameter("containers.healthChecks." + key + " must be a whole number of at least "
+                    + min + ": " + value);
+        }
+        read.put(key, number);
+    }
+
+    private static int requirePort(Map<String, Object> check) {
         if (!(check.get("port") instanceof Number port) || port.intValue() < 1 || port.intValue() > 65535) {
             throw OciException.missingParameter("Missing required parameter: containers.healthChecks.port");
         }
+        return port.intValue();
     }
 
     /**

@@ -77,6 +77,24 @@ back for `oci_container_instances_container_instance`.
   check of an instance runs in turn with that instance's stop, start, restart and delete (each
   instance has its own queue, so a slow image pull for one never delays another), and restarts a
   container only while its instance is `ACTIVE` with nothing pending, so it never undoes a stop.
+- **Health checks.** A container's `HTTP` and `TCP` health checks (the only two types in the
+  SDK) run from a helper container (`busybox:1.36` by default, see
+  `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_HELPER_IMAGE`) that shares the pod's network namespace,
+  started only for an instance that has health checks. `HTTP` is a GET of
+  `http://localhost:<port><path>` with the check's `headers`, healthy on a 2xx or 3xx answer;
+  `TCP` is a connect to `localhost:<port>`; each gives up after `timeoutInSeconds`. A check runs
+  once the container has been up for `initialDelayInSeconds`, then every `intervalInSeconds`,
+  on the five-second check above (so an interval under five seconds acts as five). Its `status`
+  is `UNKNOWN` until the first run, `HEALTHY` after the first success, and `UNHEALTHY` after
+  `failureThreshold` consecutive failures, with the failure in `statusDetails` and in the
+  container's `lifecycleDetails`; once `UNHEALTHY` it needs `successThreshold` consecutive
+  successes to be `HEALTHY` again, as the SDK describes. Under `failureAction: KILL` (the
+  default, per the SDK) a check that reaches its failure threshold stops the container, with
+  `gracefulShutdownTimeoutInSeconds`, and the restart policy decides what happens next, as the
+  SDK says; `NONE` only reports. After a restart the streaks start again and the last status
+  stays until a run changes it. The SDK gives no defaults for the timings; floci-oci uses
+  Kubernetes' (inferred): no initial delay, every 10 seconds, a 1 second timeout, 1 success, 3
+  failures. Starting or restarting the instance resets every check to `UNKNOWN`.
 - **Logs.** `RetrieveLogs` returns the container's stdout and stderr as text (at most 20 MB).
   `isPrevious` is accepted and ignored.
 - **Restarts of floci-oci.** A create that was running is marked `FAILED`; an `ACTIVE` instance
@@ -87,7 +105,8 @@ back for `oci_container_instances_container_instance`.
 
 With `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK=true` nothing touches Docker: instances and
 containers are `ACTIVE` as soon as they are created, work requests are `SUCCEEDED`, the VNIC gets
-the next free address of its subnet, and `RetrieveLogs` is empty.
+the next free address of its subnet, `RetrieveLogs` is empty, health checks stay `UNKNOWN`, and
+the security context and DNS settings are stored and returned only.
 
 ## Wire notes
 
@@ -135,7 +154,6 @@ A1), are not on that page: they follow the Compute shapes of the same series and
 ## Not emulated
 
 - `OCI_FSS_FILE_SYSTEM` volumes (`400 InvalidParameter`).
-- Health checks are stored and returned with `status: UNKNOWN`; they are not run.
 - `fsGroupChangePolicy` is stored and returned; ownership of `EMPTYDIR` and `CONFIGFILE` volumes is not changed, as the SDK says fsGroup has no effect on ephemeral volumes.
 - `subPath` on a volume mount is stored and ignored.
 

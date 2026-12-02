@@ -19,6 +19,7 @@ import org.mockito.InOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -196,6 +197,65 @@ class ContainerInstanceManagerTest {
                 "isNonRootUserCheckEnabled", true, "runAsUser", 0L)));
         assertThrows(IllegalStateException.class,
                 () -> manager.startPod(instance(List.of()), List.of(root), image -> image));
+    }
+
+    @Test
+    void aPodWithHealthChecksGetsTheProbeHelperOnItsNetwork() {
+        lenient().when(config.services().containerinstances().helperImage()).thenReturn("busybox:1.36");
+        StoredContainerInstance instance = instance(List.of());
+        StoredContainer container = container(Map.of("healthChecks", List.of(Map.of("healthCheckType", "TCP",
+                "port", 8080))));
+
+        manager.startPod(instance, List.of(container), image -> image);
+
+        verify(builder).newContainer("busybox:1.36");
+        verify(spec).withName(manager.probeName(instance));
+        verify(spec).withEntrypoint(List.of("sleep"));
+        verify(spec, times(2)).withNetworkMode("container:" + manager.podName(instance));
+        verify(lifecycle, times(2)).createAndStart(any());
+    }
+
+    @Test
+    void aPodWithoutHealthChecksHasNoProbeHelper() {
+        manager.startPod(instance(List.of()), List.of(container(Map.of())), image -> image);
+
+        verify(builder, never()).newContainer("busybox:1.36");
+        verify(lifecycle, times(1)).createAndStart(any());
+    }
+
+    @Test
+    void anHttpCheckIsAWgetOfLocalhostWithItsHeaders() {
+        StoredContainerInstance instance = instance(List.of());
+        Map<String, Object> check = Map.of("healthCheckType", "HTTP", "path", "healthz", "port", 8080,
+                "headers", List.of(Map.of("name", "X-Probe", "value", "a b")));
+        ContainerHealthChecks.Settings settings = ContainerHealthChecks.Settings.of(Map.of("timeoutInSeconds", 2,
+                "healthCheckType", "HTTP"), 0);
+        when(lifecycle.exec(anyString(), anyList(), anyList(), any()))
+                .thenReturn(new ContainerLifecycleManager.ExecResult(0, "", ""));
+
+        assertTrue(manager.probe(instance, check, settings).healthy());
+
+        verify(lifecycle).exec(manager.probeName(instance), List.of(), List.of("wget", "-q", "-O", "/dev/null",
+                "-T", "2", "--header", "X-Probe: a b", "http://127.0.0.1:8080/healthz"), Duration.ofSeconds(7));
+    }
+
+    @Test
+    void aTcpCheckIsAConnectAndAFailureCarriesItsOutput() {
+        StoredContainerInstance instance = instance(List.of());
+        Map<String, Object> check = Map.of("healthCheckType", "TCP", "port", 5432);
+        ContainerHealthChecks.Settings settings = ContainerHealthChecks.Settings.of(check, 0);
+        when(lifecycle.exec(anyString(), anyList(), anyList(), any()))
+                .thenReturn(new ContainerLifecycleManager.ExecResult(1, "", ""),
+                        new ContainerLifecycleManager.ExecResult(-1, "", "timed out"));
+
+        ContainerHealthChecks.Result refused = manager.probe(instance, check, settings);
+        ContainerHealthChecks.Result timedOut = manager.probe(instance, check, settings);
+
+        verify(lifecycle, times(2)).exec(manager.probeName(instance), List.of(),
+                List.of("nc", "-z", "-w", "1", "127.0.0.1", "5432"), Duration.ofSeconds(6));
+        assertFalse(refused.healthy());
+        assertEquals("TCP health check 1 of port 5432: failed with exit code 1", refused.details());
+        assertEquals("TCP health check 1 of port 5432: timed out after 1s", timedOut.details());
     }
 
     @Test

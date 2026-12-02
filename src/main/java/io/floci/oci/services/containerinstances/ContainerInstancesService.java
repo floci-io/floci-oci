@@ -896,12 +896,13 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
     }
 
     /**
-     * Reads what Docker reports for the containers of one ACTIVE instance: a container that exited
-     * is restarted when the restart policy says so (ALWAYS, or ON_FAILURE with a non-zero exit
-     * code), otherwise it becomes INACTIVE with its exit code; an instance whose containers have all
-     * stopped becomes INACTIVE. It runs on the instance's queue, and a container is restarted only
-     * while its instance is still ACTIVE with no lifecycle step pending, so a stop the user asked
-     * for is never undone.
+     * Reads what Docker reports for the containers of one ACTIVE instance: a running container has
+     * its due health checks run, and one that reaches its failure threshold under KILL is stopped;
+     * a container that exited is restarted when the restart policy says so (ALWAYS, or ON_FAILURE
+     * with a non-zero exit code), otherwise it becomes INACTIVE with its exit code; an instance whose
+     * containers have all stopped becomes INACTIVE. It runs on the instance's queue, and a container
+     * is stopped or restarted only while its instance is still ACTIVE with no lifecycle step
+     * pending, so a stop the user asked for is never undone.
      */
     void refreshInstance(String id) {
         StoredContainerInstance instance = snapshot(id);
@@ -914,10 +915,23 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
                 continue;
             }
             Optional<ContainerInstanceManager.ContainerState> state = manager.state(container);
+            if (state.isPresent() && state.get().running()) {
+                if (!runHealthChecks(instance, container, state.get()) || !stillRunnable(id, container.getId())) {
+                    continue;
+                }
+                try {
+                    manager.killContainer(instance, container);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not stop unhealthy container {0}: {1}", container.getId(), e.getMessage());
+                    continue;
+                }
+                state = manager.state(container);
+            }
             if (state.isEmpty() || state.get().running()) {
                 continue;
             }
-            Integer exitCode = state.get().exitCode();
+            ContainerInstanceManager.ContainerState exited = state.get();
+            Integer exitCode = exited.exitCode();
             boolean restart = "ALWAYS".equals(policy) || ("ON_FAILURE".equals(policy) && !Integer.valueOf(0).equals(exitCode));
             if (!stillRunnable(id, container.getId())) {
                 continue;
@@ -932,10 +946,11 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
             synchronized (this) {
                 containers.get(container.getId()).ifPresent(stored -> {
                     stored.setExitCode(exitCode);
-                    stored.setTimeTerminated(state.get().finishedAt() != null
-                            ? state.get().finishedAt().toString() : clock.instant().toString());
+                    stored.setTimeTerminated(exited.finishedAt() != null
+                            ? exited.finishedAt().toString() : clock.instant().toString());
                     if (restart) {
                         stored.setContainerRestartAttemptCount(stored.getContainerRestartAttemptCount() + 1);
+                        stored.getHealthStates().forEach(ContainerHealthChecks::restarted);
                     } else {
                         stored.setLifecycleState("INACTIVE");
                     }
@@ -952,6 +967,63 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
                 touch(current);
             }
         }
+    }
+
+    /**
+     * Runs the health checks of a running container that are due and records their status, with
+     * the first UNHEALTHY check in the container's {@code lifecycleDetails}. A check the helper
+     * cannot run (it is gone, Docker fails) is left as it was.
+     *
+     * @return true when a check under KILL has just reached its failure threshold
+     */
+    private boolean runHealthChecks(StoredContainerInstance instance, StoredContainer container,
+                                    ContainerInstanceManager.ContainerState state) {
+        List<Map<String, Object>> checks = ContainerInstanceManager.mapList(container.getAttributes().get("healthChecks"));
+        if (checks.isEmpty()) {
+            return false;
+        }
+        List<StoredContainer.HealthState> states = new ArrayList<>(container.getHealthStates());
+        while (states.size() < checks.size()) {
+            states.add(new StoredContainer.HealthState());
+        }
+        boolean kill = false;
+        boolean ran = false;
+        for (int i = 0; i < checks.size(); i++) {
+            ContainerHealthChecks.Settings settings = ContainerHealthChecks.Settings.of(checks.get(i), i);
+            StoredContainer.HealthState health = states.get(i);
+            Instant now = clock.instant();
+            if (!ContainerHealthChecks.due(health, settings, state.startedAt(), now)) {
+                continue;
+            }
+            ContainerHealthChecks.Result result;
+            try {
+                result = manager.probe(instance, checks.get(i), settings);
+            } catch (RuntimeException e) {
+                LOG.debugv("Could not run {0} of container {1}: {2}", settings.name(), container.getId(), e.getMessage());
+                continue;
+            }
+            ran = true;
+            if (ContainerHealthChecks.record(health, settings, result, clock.instant()) && settings.kill()) {
+                kill = true;
+            }
+        }
+        if (!ran) {
+            return false;
+        }
+        String details = states.stream()
+                .filter(health -> "UNHEALTHY".equals(health.getStatus()))
+                .map(health -> "Health check failed: " + health.getStatusDetails())
+                .findFirst()
+                .orElse(null);
+        synchronized (this) {
+            containers.get(container.getId()).ifPresent(stored -> {
+                stored.setHealthStates(states);
+                stored.setLifecycleDetails(details);
+                containers.put(stored.getId(), stored);
+            });
+        }
+        container.setHealthStates(states);
+        return kill;
     }
 
     /** Whether the instance is still ACTIVE with no step pending and the container still ACTIVE. */
@@ -1039,6 +1111,8 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
             if ("ACTIVE".equals(state)) {
                 container.setExitCode(null);
                 container.setTimeTerminated(null);
+                container.setHealthStates(new ArrayList<>());
+                container.setLifecycleDetails(null);
             }
             containers.put(container.getId(), container);
         }

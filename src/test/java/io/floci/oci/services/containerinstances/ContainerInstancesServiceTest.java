@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
@@ -53,6 +54,7 @@ class ContainerInstancesServiceTest {
     private InMemoryStorage<String, StoredContainer> containers;
     private ContainerInstancesService mock;
     private ContainerInstancesService real;
+    private MutableClock clock;
 
     @BeforeEach
     void setUp() {
@@ -71,6 +73,7 @@ class ContainerInstancesServiceTest {
         lenient().when(manager.startPod(any(), anyList(), any())).thenReturn("172.18.0.9");
         instances = new InMemoryStorage<>();
         containers = new InMemoryStorage<>();
+        clock = new MutableClock();
         mock = service(null);
         real = service(manager);
     }
@@ -78,7 +81,7 @@ class ContainerInstancesServiceTest {
     private ContainerInstancesService service(ContainerInstanceManager withManager) {
         return new ContainerInstancesService(instances, containers, config, null, workRequests, withManager,
                 OciContext.fromConfig(config), network, UnaryOperator.identity(), ad -> ad.equalsIgnoreCase(AD), null,
-                (tenancy, region, task) -> task.run(), new MutableClock(), Runnable::run);
+                (tenancy, region, task) -> task.run(), clock, Runnable::run);
     }
 
     private static Map<String, Object> details() {
@@ -368,6 +371,158 @@ class ContainerInstancesServiceTest {
         assertEquals(1, container.getContainerRestartAttemptCount());
         assertEquals("ACTIVE", real.get(id).getLifecycleState());
         verify(manager).restartContainer(any(), any());
+    }
+
+    private static final Instant STARTED = Instant.parse("2026-01-01T00:00:00Z");
+
+    private static ContainerInstanceManager.ContainerState running() {
+        return new ContainerInstanceManager.ContainerState(true, null, null, STARTED);
+    }
+
+    private String createWithHealthCheck(Map<String, Object> check) {
+        Map<String, Object> d = details();
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(check))));
+        return real.create(d).instance().getId();
+    }
+
+    @Test
+    void aHealthCheckThatFailsUnderKillStopsTheContainerAndTheRestartPolicyRestartsIt() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "HTTP", "name", "ready", "path", "/healthz",
+                "port", 8080, "intervalInSeconds", 1, "failureThreshold", 2));
+        when(manager.state(any())).thenReturn(Optional.of(running()), Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 143, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "ready: 503"));
+
+        real.refreshActive();
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertEquals("UNKNOWN", container.getHealthStates().get(0).getStatus(), "one failure is below the threshold");
+        verify(manager, never()).killContainer(any(), any());
+
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        container = real.containersOf(real.get(id)).get(0);
+        verify(manager).killContainer(any(), any());
+        verify(manager).restartContainer(any(), any());
+        assertEquals(1, container.getContainerRestartAttemptCount());
+        assertEquals("ACTIVE", container.getLifecycleState());
+        StoredContainer.HealthState health = container.getHealthStates().get(0);
+        assertEquals("UNHEALTHY", health.getStatus());
+        assertEquals("ready: 503", health.getStatusDetails());
+        assertEquals(0, health.getFailures(), "the streak starts again after the restart");
+        assertEquals("Health check failed: ready: 503", container.getLifecycleDetails());
+        Map<String, Object> wire = ContainerInstancesController.containerWire(container);
+        assertEquals("UNHEALTHY", ContainerInstanceManager.mapList(wire.get("healthChecks")).get(0).get("status"));
+        assertEquals("ready: 503", ContainerInstanceManager.mapList(wire.get("healthChecks")).get(0).get("statusDetails"));
+    }
+
+    @Test
+    void aKilledContainerUnderNeverBecomesInactive() {
+        Map<String, Object> d = details();
+        d.put("containerRestartPolicy", "NEVER");
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(Map.of(
+                "healthCheckType", "TCP", "port", 5432, "failureThreshold", 1)))));
+        String id = real.create(d).instance().getId();
+        when(manager.state(any())).thenReturn(Optional.of(running()),
+                Optional.of(new ContainerInstanceManager.ContainerState(false, 137, null)));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+
+        real.refreshActive();
+
+        assertEquals("INACTIVE", real.containersOf(real.get(id)).get(0).getLifecycleState());
+        assertEquals(137, real.containersOf(real.get(id)).get(0).getExitCode());
+        verify(manager, never()).restartContainer(any(), any());
+    }
+
+    @Test
+    void underNoneAFailingCheckIsOnlyReportedAndRecoversAfterTheSuccessThreshold() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "failureAction", "NONE",
+                "failureThreshold", 1, "successThreshold", 2, "intervalInSeconds", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"),
+                new ContainerHealthChecks.Result(true, null));
+
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus());
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus(),
+                "one success is below the success threshold");
+        clock.advance(Duration.ofSeconds(2));
+        real.refreshActive();
+
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertEquals("HEALTHY", container.getHealthStates().get(0).getStatus());
+        assertNull(container.getHealthStates().get(0).getStatusDetails());
+        assertNull(container.getLifecycleDetails());
+        verify(manager, never()).killContainer(any(), any());
+        verify(manager, never()).restartContainer(any(), any());
+    }
+
+    @Test
+    void aCheckRunsAfterItsInitialDelayAndThenEveryInterval() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432,
+                "initialDelayInSeconds", 30, "intervalInSeconds", 20));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(true, null));
+
+        real.refreshActive();
+        verify(manager, never()).probe(any(), any(), any());
+
+        clock.advance(Duration.ofSeconds(30));
+        real.refreshActive();
+        verify(manager, times(1)).probe(any(), any(), any());
+        assertEquals("HEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus(),
+                "the first success makes an UNKNOWN check HEALTHY");
+
+        clock.advance(Duration.ofSeconds(10));
+        real.refreshActive();
+        verify(manager, times(1)).probe(any(), any(), any());
+
+        clock.advance(Duration.ofSeconds(10));
+        real.refreshActive();
+        verify(manager, times(2)).probe(any(), any(), any());
+    }
+
+    @Test
+    void healthCheckSettingsAreValidatedAndFailureActionDefaultsToKill() {
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "TCP", "port", 80, "intervalInSeconds", 0))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "TCP", "port", 80, "failureThreshold", 1.5))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "COMMAND", "port", 80))))));
+        assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
+                "healthChecks", List.of(Map.of("healthCheckType", "HTTP", "path", "/", "port", 80,
+                        "headers", List.of(Map.of("name", "Bad Header", "value", "x"))))))));
+
+        Map<String, Object> d = details();
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks", List.of(Map.of(
+                "healthCheckType", "HTTP", "path", "/", "port", 80,
+                "headers", List.of(Map.of("name", "X-Probe", "value", "1")))))));
+        StoredContainer container = mock.containersOf(mock.create(d).instance()).get(0);
+        assertEquals(List.of(Map.of("healthCheckType", "HTTP", "path", "/", "port", 80,
+                        "headers", List.of(Map.of("name", "X-Probe", "value", "1")), "failureAction", "KILL")),
+                container.getAttributes().get("healthChecks"));
+    }
+
+    @Test
+    void startingTheInstanceAgainClearsTheHealthStates() {
+        String id = createWithHealthCheck(Map.of("healthCheckType", "TCP", "port", 5432, "failureAction", "NONE",
+                "failureThreshold", 1));
+        when(manager.state(any())).thenReturn(Optional.of(running()));
+        when(manager.probe(any(), any(), any())).thenReturn(new ContainerHealthChecks.Result(false, "refused"));
+        real.refreshActive();
+        assertEquals("UNHEALTHY", real.containersOf(real.get(id)).get(0).getHealthStates().get(0).getStatus());
+
+        real.stop(id, null);
+        real.start(id, null);
+
+        StoredContainer container = real.containersOf(real.get(id)).get(0);
+        assertTrue(container.getHealthStates().isEmpty());
+        assertNull(container.getLifecycleDetails());
+        assertEquals("UNKNOWN", ContainerInstanceManager.mapList(
+                ContainerInstancesController.containerWire(container).get("healthChecks")).get(0).get("status"));
     }
 
     @Test

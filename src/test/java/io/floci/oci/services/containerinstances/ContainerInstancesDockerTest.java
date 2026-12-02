@@ -242,6 +242,46 @@ class ContainerInstancesDockerTest {
     }
 
     @Test
+    @Order(8)
+    void aFailingHttpHealthCheckRestartsTheContainerAndAPassingOneIsHealthy() throws Exception {
+        Map<String, Object> details = baseDetails("ci-docker-health");
+        details.put("containerRestartPolicy", "ALWAYS");
+        details.put("containers", List.of(Map.of(
+                "imageUrl", "busybox:1.36",
+                "command", List.of("sh", "-c"),
+                "arguments", List.of("mkdir -p /www && echo ok > /www/index.html && exec httpd -f -p 8080 -h /www"),
+                "healthChecks", List.of(
+                        Map.of("healthCheckType", "HTTP", "name", "missing", "path", "/missing", "port", 8080,
+                                "intervalInSeconds", 1, "failureThreshold", 1, "failureAction", "KILL"),
+                        Map.of("healthCheckType", "TCP", "name", "listening", "port", 8080,
+                                "intervalInSeconds", 1, "failureAction", "NONE")))));
+        Response created = createInstance(details);
+        awaitWorkRequest(created.header("opc-work-request-id"), 120);
+        String containerId = created.path("containers[0].containerId");
+
+        Response container = null;
+        for (int i = 0; i < 90; i++) {
+            container = given().when().get("/20210415/containers/" + containerId)
+                .then().statusCode(200).extract().response();
+            Integer restarts = container.path("containerRestartAttemptCount");
+            if (restarts != null && restarts >= 1 && "HEALTHY".equals(container.path("healthChecks[1].status"))) {
+                break;
+            }
+            Thread.sleep(1000);
+        }
+        assertNotNull(container);
+        assertTrue(container.<Integer>path("containerRestartAttemptCount") >= 1, container.asString());
+        assertEquals("UNHEALTHY", container.path("healthChecks[0].status"), container.asString());
+        assertTrue(container.<String>path("healthChecks[0].statusDetails").contains("404"), container.asString());
+        assertEquals("HEALTHY", container.path("healthChecks[1].status"), container.asString());
+        assertEquals("ACTIVE", container.path("lifecycleState"));
+
+        deleteInstance(created.path("id"));
+        assertTrue(docker("ps", "-aq", "--filter", "label=" + LABEL + "=" + created.path("id")).isBlank(),
+                "the probe helper is removed with the instance");
+    }
+
+    @Test
     @Order(99)
     void cleanup() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=containerinstances").lines().toList()) {

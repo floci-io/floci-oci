@@ -102,6 +102,8 @@ class ContainerInstancesRestIntegrationTest {
                 .body("volumeMounts[0].mountPath", equalTo("/data"))
                 .body("healthChecks[0].healthCheckType", equalTo("HTTP"))
                 .body("healthChecks[0].status", equalTo("UNKNOWN"))
+                .body("healthChecks[0].failureAction", equalTo("KILL"))
+                .body("healthChecks[0]", not(hasKey("statusDetails")))
                 .body("isResourcePrincipalDisabled", equalTo(false))
                 .body("lifecycleState", equalTo("ACTIVE"));
 
@@ -264,6 +266,15 @@ class ContainerInstancesRestIntegrationTest {
         given().contentType("application/json").body(badShape)
             .when().post("/20210415/containerInstances")
             .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+
+        Map<String, Object> badCheck = details("it-bad");
+        badCheck.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "healthChecks",
+                List.of(Map.of("healthCheckType", "TCP", "port", 80, "intervalInSeconds", 0)))));
+        given().contentType("application/json").body(badCheck)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("containers.healthChecks.intervalInSeconds must be a whole number of at least 1: 0"));
 
         given().when().get("/20210415/containerInstances/ocid1.computecontainerinstance.oc1.iad.missing")
             .then().statusCode(404)

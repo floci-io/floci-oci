@@ -69,6 +69,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_ENABLED` | `true` | Enable/disable Container Instances |
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK` | `false` | Start no containers; container instances become `ACTIVE` at once and their logs are empty |
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_PAUSE_IMAGE` | `registry.k8s.io/pause:3.10` | Image of the container that holds each container instance's network namespace |
+| `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_HELPER_IMAGE` | `busybox:1.36` | Image of the helper container that runs a container instance's HTTP and TCP health checks (needs `wget`, `nc` and `sleep`) |
 | `FLOCI_OCI_SERVICES_COMPUTE_ENABLED` | `true` | Enable/disable Compute |
 | `FLOCI_OCI_SERVICES_COMPUTE_MOCK` | `false` | Start no containers; instances are `RUNNING` at once and power actions take effect immediately |
 | `FLOCI_OCI_SERVICES_COMPUTE_ORACLE_LINUX_IMAGE` | `oraclelinux:{version}` | Docker image of an Oracle Linux instance; `{version}` is the image's major version |
