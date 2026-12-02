@@ -31,3 +31,7 @@ mvnw.cmd -text
 *.otf binary
 *.svg binary
 *.pdf binary
+
+# Storage-format fixtures (StorageFormatFixtureTest): written by floci-oci's storage backends and
+# checked by SHA-256, so they are stored byte for byte, line endings included.
+src/test/resources/storage/** binary

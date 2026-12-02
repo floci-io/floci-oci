@@ -1,0 +1,41 @@
+{
+  "ocid1.tenancy.oc1..aaaaaaaafixture:us-ashburn-1/bucket-1" : {
+    "namespace" : "fixture",
+    "name" : "bucket-1",
+    "compartmentId" : "ocid1.compartment.oc1..one",
+    "metadata" : {
+      "owner" : "team-a"
+    },
+    "createdBy" : "ocid1.user.oc1..one",
+    "timeCreated" : "2026-11-30T10:15:30.123Z",
+    "etag" : "etag-bucket-1",
+    "publicAccessType" : "NoPublicAccess",
+    "storageTier" : "Standard",
+    "objectEventsEnabled" : true,
+    "versioning" : "Enabled",
+    "id" : "ocid1.bucket.oc1..one",
+    "freeformTags" : {
+      "env" : "dev"
+    },
+    "definedTags" : {
+      "Operations" : {
+        "CostCenter" : "42",
+        "Count" : 7,
+        "Enabled" : true,
+        "Ratio" : 1.5
+      }
+    },
+    "replicationEnabled" : true,
+    "isReadOnly" : true
+  },
+  "ocid1.tenancy.oc1..aaaaaaaafixture:us-ashburn-1/bucket-2" : {
+    "namespace" : "fixture",
+    "name" : "bucket-2",
+    "compartmentId" : "ocid1.compartment.oc1..two",
+    "timeCreated" : "2026-11-30T11:00:00Z",
+    "etag" : "etag-bucket-2",
+    "id" : "ocid1.bucket.oc1..two",
+    "replicationEnabled" : false,
+    "isReadOnly" : false
+  }
+}
