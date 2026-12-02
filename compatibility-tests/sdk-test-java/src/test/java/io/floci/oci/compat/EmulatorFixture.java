@@ -6,6 +6,7 @@ import com.oracle.bmc.apigateway.GatewayClient;
 import com.oracle.bmc.auth.SimpleAuthenticationDetailsProvider;
 import com.oracle.bmc.containerengine.ContainerEngineClient;
 import com.oracle.bmc.containerinstances.ContainerInstanceClient;
+import com.oracle.bmc.core.ComputeClient;
 import com.oracle.bmc.core.VirtualNetworkClient;
 import com.oracle.bmc.database.DatabaseClient;
 import com.oracle.bmc.functions.FunctionsManagementClient;
@@ -336,6 +337,13 @@ public final class EmulatorFixture {
     // Qualified: com.oracle.bmc.mysql.WorkRequestsClient is imported for mysqlWorkRequests().
     public static com.oracle.bmc.apigateway.WorkRequestsClient apiGatewayWorkRequests() {
         com.oracle.bmc.apigateway.WorkRequestsClient client = com.oracle.bmc.apigateway.WorkRequestsClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static ComputeClient compute() {
+        ComputeClient client = ComputeClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;

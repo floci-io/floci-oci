@@ -69,6 +69,15 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_ENABLED` | `true` | Enable/disable Container Instances |
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK` | `false` | Start no containers; container instances become `ACTIVE` at once and their logs are empty |
 | `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_PAUSE_IMAGE` | `registry.k8s.io/pause:3.10` | Image of the container that holds each container instance's network namespace |
+| `FLOCI_OCI_SERVICES_COMPUTE_ENABLED` | `true` | Enable/disable Compute |
+| `FLOCI_OCI_SERVICES_COMPUTE_MOCK` | `false` | Start no containers; instances are `RUNNING` at once and power actions take effect immediately |
+| `FLOCI_OCI_SERVICES_COMPUTE_ORACLE_LINUX_IMAGE` | `oraclelinux:{version}` | Docker image of an Oracle Linux instance; `{version}` is the image's major version |
+| `FLOCI_OCI_SERVICES_COMPUTE_UBUNTU_IMAGE` | `ubuntu:{version}` | Docker image of an Ubuntu instance; `{version}` is the release, e.g. `24.04` |
+| `FLOCI_OCI_SERVICES_COMPUTE_SSH_BASE_PORT` | `12200` | First host port published for an instance's SSH port 22 |
+| `FLOCI_OCI_SERVICES_COMPUTE_SSH_MAX_PORT` | `12299` | Last host port for SSH |
+| `FLOCI_OCI_SERVICES_COMPUTE_METADATA_PROXY` | `true` | Answer `169.254.169.254` inside each instance (adds the `NET_ADMIN` capability, never privileged mode) |
+| `FLOCI_OCI_SERVICES_COMPUTE_USER_DATA_TIMEOUT_SECONDS` | `600` | How long an instance's `user_data` script may run |
+| `FLOCI_OCI_SERVICES_COMPUTE_TERMINATED_RETENTION_SECONDS` | `3600` | How long a `TERMINATED` instance stays readable |
 | `FLOCI_OCI_SERVICES_PSQL_ENABLED` | `true` | Enable/disable Database with PostgreSQL |
 | `FLOCI_OCI_SERVICES_PSQL_MOCK` | `false` | Skip the PostgreSQL sidecar; DB systems become `ACTIVE` at once with nothing listening on their endpoint |
 | `FLOCI_OCI_SERVICES_PSQL_IMAGE` | `postgres:{major}-alpine` | PostgreSQL image for DB system sidecars; `{major}` is replaced with the major of the DB system's `dbVersion` |

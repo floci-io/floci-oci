@@ -1,0 +1,412 @@
+package io.floci.oci.services.compute;
+
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.exception.NotModifiedException;
+import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.docker.ContainerBuilder;
+import io.floci.oci.core.common.docker.ContainerLifecycleManager;
+import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
+import io.floci.oci.core.common.docker.ContainerReachableEndpoint;
+import io.floci.oci.core.common.docker.ContainerSpec;
+import io.floci.oci.core.common.docker.ContainerStorageHelper;
+import io.floci.oci.core.common.docker.ImageCacheService;
+import io.floci.oci.core.common.docker.PortAllocator;
+import io.floci.oci.services.compute.model.StoredInstance;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Runs a Compute instance as one long-lived container on the shared Docker network: the image of
+ * its platform image family, {@code tail -f /dev/null} as PID 1, CPU and memory limits from its
+ * shape config, and port 22 published on a host port from {@code ssh-base-port}..{@code ssh-max-port}.
+ * Once it runs, {@link #provision} installs and starts sshd, creates the image's default user with
+ * passwordless sudo and the instance's {@code ssh_authorized_keys}, and, with {@code metadata-proxy},
+ * puts 169.254.169.254 on the loopback interface with a socat relay to floci-oci's metadata
+ * endpoint (the container gets {@code NET_ADMIN} for that, never privileged mode). Flag-free
+ * mechanics only: the service decides when any of this runs.
+ */
+@ApplicationScoped
+public class ComputeInstanceManager {
+
+    private static final Logger LOG = Logger.getLogger(ComputeInstanceManager.class);
+    private static final String SERVICE = "compute";
+    private static final int SSH_PORT = 22;
+    private static final int STOP_TIMEOUT_SECONDS = 10;
+    private static final long BYTES_PER_GB = 1024L * 1024L * 1024L;
+    static final String METADATA_ADDRESS = "169.254.169.254";
+    static final String USER_DATA_PATH = "/var/lib/floci/user-data";
+    static final String USER_DATA_LOG = "/var/log/cloud-init-output.log";
+    static final int USER_DATA_KILL_AFTER_SECONDS = 5;
+    /**
+     * What {@code ip addr add} on the loopback interface needs; socat binds port 80 with Docker's
+     * default {@code NET_BIND_SERVICE}.
+     */
+    static final String METADATA_RELAY_CAPABILITY = "NET_ADMIN";
+
+    /** What a started container reports: its address on the Docker network and its SSH host port. */
+    record Started(String privateIp, int sshHostPort) {
+    }
+
+    private final EmulatorConfig config;
+    private final ContainerBuilder containerBuilder;
+    private final ContainerLifecycleManager lifecycle;
+    private final ImageCacheService images;
+    private final PortAllocator portAllocator;
+    private final ContainerReachableEndpoint reachableEndpoint;
+    private final Map<Integer, String> portOwners = new ConcurrentHashMap<>();
+
+    @Inject
+    public ComputeInstanceManager(EmulatorConfig config, ContainerBuilder containerBuilder,
+                                  ContainerLifecycleManager lifecycle, ImageCacheService images,
+                                  PortAllocator portAllocator, ContainerReachableEndpoint reachableEndpoint) {
+        this.config = config;
+        this.containerBuilder = containerBuilder;
+        this.lifecycle = lifecycle;
+        this.images = images;
+        this.portAllocator = portAllocator;
+        this.reachableEndpoint = reachableEndpoint;
+    }
+
+    String containerName(StoredInstance instance) {
+        return ContainerStorageHelper.dockerName(config, "compute-" + instance.getId());
+    }
+
+    /** The Docker image an instance of {@code image} runs. */
+    String dockerImage(ComputeCatalog.Image image) {
+        String template = image.family() == ComputeCatalog.Family.UBUNTU
+                ? config.services().compute().ubuntuImage()
+                : config.services().compute().oracleLinuxImage();
+        return template.replace("{version}", image.version());
+    }
+
+    /**
+     * Pulls the image and starts the instance's container. The image is pulled before a port is
+     * claimed, so a slow first pull holds nothing. On failure the container is removed and the
+     * port released before the exception propagates.
+     */
+    Started start(StoredInstance instance, ComputeCatalog.Image image, Map<String, Object> shapeConfig) {
+        String dockerImage = containerBuilder.resolveImage(dockerImage(image));
+        images.ensureImageExists(dockerImage);
+        String name = containerName(instance);
+        lifecycle.removeIfExists(name);
+        int hostPort = claimPort(instance.getSshHostPort(), instance.getId());
+        try {
+            ContainerBuilder.Builder builder = containerBuilder.newContainer(dockerImage)
+                    .withName(name)
+                    .withDockerNetwork(Optional.empty())
+                    .withEmbeddedDns()
+                    .withHostDockerInternalOnLinux()
+                    .withLogRotation()
+                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, instance.getId(),
+                            instance.getCompartmentId(), instance.getRegion()))
+                    .withEnv("OCI_METADATA_BASE_URL", metadataBaseUrl())
+                    .withCmd(List.of("tail", "-f", "/dev/null"))
+                    .withPortBinding(SSH_PORT, hostPort);
+            if (config.services().compute().metadataProxy()) {
+                builder.withCapAdd(METADATA_RELAY_CAPABILITY);
+            }
+            if (shapeConfig.get("memoryInGBs") instanceof Number memory) {
+                builder.withMemoryBytes((long) (memory.doubleValue() * BYTES_PER_GB));
+            }
+            if (shapeConfig.get("vcpus") instanceof Number vcpus) {
+                int cpus = Math.min(vcpus.intValue(), daemonCpus());
+                if (cpus > 0) {
+                    builder.withNanoCpus(cpus * 1_000_000_000L);
+                }
+            }
+            ContainerSpec spec = builder.build();
+            lifecycle.createAndStart(spec);
+            String ip = containerIp(name, spec.networkMode());
+            LOG.infov("Compute instance {0} runs in container {1}: SSH as {2} on host port {3}",
+                    instance.getId(), name, image.defaultUser(), String.valueOf(hostPort));
+            return new Started(ip, hostPort);
+        } catch (RuntimeException e) {
+            try {
+                lifecycle.removeIfExists(name);
+            } catch (RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            releaseOwned(hostPort, instance.getId());
+            throw e;
+        }
+    }
+
+    /**
+     * The CPUs of the Docker daemon's host: Docker refuses a CPU limit above it, so a shape's vCPUs
+     * are capped there. Zero when the daemon does not say, which leaves the container unlimited.
+     */
+    private int daemonCpus() {
+        try {
+            Integer cpus = lifecycle.getDockerClient().infoCmd().exec().getNCPU();
+            return cpus != null ? cpus : 0;
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not read the Docker host's CPU count: {0}", e.getMessage());
+            return 0;
+        }
+    }
+
+    /** The metadata endpoint as the container reaches it, for {@code OCI_METADATA_BASE_URL}. */
+    String metadataBaseUrl() {
+        return reachableEndpoint.baseUrl() + "/opc/v2";
+    }
+
+    /**
+     * Installs what the guest lacks (sshd, sudo and, with the metadata proxy, iproute and socat),
+     * creates {@code user} with passwordless sudo and {@code authorizedKeys}, then starts sshd and
+     * the metadata relay. A failure is logged, never thrown: an instance without sshd still runs.
+     */
+    void provision(StoredInstance instance, String user, String authorizedKeys) {
+        boolean proxy = config.services().compute().metadataProxy();
+        ExecResult install = exec(instance, List.of("FLOCI_USER=" + user,
+                "FLOCI_SSH_KEYS=" + (authorizedKeys != null ? authorizedKeys : ""),
+                "FLOCI_IMDS=" + (proxy ? "1" : "0")), provisionScript(), Duration.ofMinutes(5));
+        if (!install.succeeded()) {
+            LOG.warnv("Could not prepare compute instance {0} for SSH (exit {1}): {2}", instance.getId(),
+                    String.valueOf(install.exitCode()), summary(install));
+        }
+        startServices(instance);
+    }
+
+    /** Starts sshd and the metadata relay again, after a start or a reset of the container. */
+    void startServices(StoredInstance instance) {
+        ExecResult sshd = exec(instance, List.of(), startSshdScript(), Duration.ofSeconds(30));
+        if (!sshd.succeeded()) {
+            LOG.warnv("Could not start sshd in compute instance {0}: {1}", instance.getId(), summary(sshd));
+        }
+        if (config.services().compute().metadataProxy()) {
+            URI target = URI.create(reachableEndpoint.baseUrl());
+            ExecResult relay = exec(instance, List.of("FLOCI_HOST=" + target.getHost(),
+                    "FLOCI_PORT=" + target.getPort()), metadataRelayScript(), Duration.ofSeconds(30));
+            if (!relay.succeeded()) {
+                LOG.warnv("Could not start the metadata relay in compute instance {0}: {1}", instance.getId(),
+                        summary(relay));
+            }
+        }
+    }
+
+    /**
+     * Writes {@code script} to {@link #USER_DATA_PATH} and runs it as root, its output appended to
+     * {@link #USER_DATA_LOG}. The guest's {@code timeout} enforces {@code user-data-timeout-seconds}:
+     * it signals the script's whole process group with TERM, then KILL after
+     * {@link #USER_DATA_KILL_AFTER_SECONDS}, so the script and its children stop (exit 124 or 137).
+     * Returns the exit code, or -1 when even that did not end it in time or the calling thread was
+     * interrupted because the instance stops.
+     */
+    int runUserData(StoredInstance instance, String script) {
+        int limit = config.services().compute().userDataTimeoutSeconds();
+        ExecResult result = exec(instance, List.of("FLOCI_USER_DATA=" + script), userDataScript(limit),
+                Duration.ofSeconds(limit + USER_DATA_KILL_AFTER_SECONDS + 10L));
+        if (Thread.currentThread().isInterrupted()) {
+            LOG.infov("Stopped waiting for the user_data of compute instance {0}: the instance stops", instance.getId());
+        } else if (!result.succeeded()) {
+            LOG.warnv("The user_data of compute instance {0} exited with {1}; its output is in {2}",
+                    instance.getId(), String.valueOf(result.exitCode()), USER_DATA_LOG);
+        } else {
+            LOG.infov("Ran the user_data of compute instance {0}", instance.getId());
+        }
+        return result.exitCode();
+    }
+
+    /** Whether the image has cloud-init, which then gets {@code #cloud-config} user data. */
+    boolean hasCloudInit(StoredInstance instance) {
+        return exec(instance, List.of(), List.of("sh", "-c", "command -v cloud-init >/dev/null 2>&1"),
+                Duration.ofSeconds(10)).succeeded();
+    }
+
+    /** Stops the container; one that is gone or already stopped is fine. */
+    void stop(StoredInstance instance) {
+        try {
+            lifecycle.stop(containerName(instance), STOP_TIMEOUT_SECONDS);
+        } catch (NotFoundException e) {
+            LOG.debugv("Container of compute instance {0} is already gone", instance.getId());
+        } catch (NotModifiedException e) {
+            LOG.debugv("Container of compute instance {0} is already stopped", instance.getId());
+        }
+    }
+
+    /**
+     * Starts the stopped container again, then sshd and the relay, and returns its address. Empty
+     * when the container is gone, so the caller can create it again.
+     */
+    Optional<String> resume(StoredInstance instance) {
+        String name = containerName(instance);
+        if (lifecycle.findByName(name).isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            lifecycle.start(name);
+        } catch (NotModifiedException e) {
+            LOG.debugv("Container of compute instance {0} is already running", instance.getId());
+        }
+        reservePort(instance.getSshHostPort(), instance.getId());
+        startServices(instance);
+        return Optional.ofNullable(containerIp(name, null));
+    }
+
+    /** Restarts the running container (RESET, SOFTRESET), then sshd and the relay. */
+    String restart(StoredInstance instance) {
+        lifecycle.restart(containerName(instance), STOP_TIMEOUT_SECONDS);
+        startServices(instance);
+        return containerIp(containerName(instance), null);
+    }
+
+    /** Removes the container and releases its SSH port. */
+    void remove(StoredInstance instance) {
+        lifecycle.forceRemove(containerName(instance));
+        releaseOwned(instance.getSshHostPort(), instance.getId());
+    }
+
+    private ExecResult exec(StoredInstance instance, List<String> env, List<String> command, Duration timeout) {
+        try {
+            return lifecycle.exec(containerName(instance), env, command, timeout);
+        } catch (RuntimeException e) {
+            return new ExecResult(-1, "", String.valueOf(e.getMessage()));
+        }
+    }
+
+    /**
+     * Holds {@code port} for {@code instanceId} without probing it: after a restart of floci-oci,
+     * for an instance whose container is stopped or gone, so no other launch takes its port.
+     */
+    void reservePort(int port, String instanceId) {
+        if (port > 0) {
+            portAllocator.markReserved(port);
+            portOwners.put(port, instanceId);
+        }
+    }
+
+    /**
+     * The instance's previous port when this process already holds it for the instance, or when
+     * nothing else holds it; otherwise a new one.
+     */
+    private int claimPort(int previous, String instanceId) {
+        if (previous > 0 && instanceId.equals(portOwners.get(previous))) {
+            return previous;
+        }
+        int port = previous > 0 && portAllocator.reclaim(previous) ? previous
+                : portAllocator.allocate(config.services().compute().sshBasePort(),
+                config.services().compute().sshMaxPort());
+        portOwners.put(port, instanceId);
+        return port;
+    }
+
+    private void releaseOwned(int port, String instanceId) {
+        if (port > 0 && portOwners.remove(port, instanceId)) {
+            portAllocator.release(port);
+        }
+    }
+
+    /** The container's address on {@code network}, or on any network it is attached to. */
+    private String containerIp(String name, String network) {
+        Optional<InspectContainerResponse> found = lifecycle.inspect(name);
+        if (found.isEmpty() || found.get().getNetworkSettings() == null
+                || found.get().getNetworkSettings().getNetworks() == null) {
+            return null;
+        }
+        Map<String, ContainerNetwork> networks = found.get().getNetworkSettings().getNetworks();
+        ContainerNetwork preferred = network != null ? networks.get(network) : null;
+        if (preferred != null && preferred.getIpAddress() != null && !preferred.getIpAddress().isBlank()) {
+            return preferred.getIpAddress();
+        }
+        return networks.values().stream()
+                .map(ContainerNetwork::getIpAddress)
+                .filter(ip -> ip != null && !ip.isBlank())
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static String summary(ExecResult result) {
+        String text = (result.stderr() + " " + result.stdout()).strip();
+        return text.length() > 500 ? text.substring(text.length() - 500) : text;
+    }
+
+    /**
+     * Installs the missing packages with the image's package manager, then creates the default
+     * user. The guest's environment is cleared of library and Python paths first, as floci-aws does
+     * for its EC2 guests, so dnf and apt start with their own.
+     */
+    static List<String> provisionScript() {
+        List<String> lines = new ArrayList<>(List.of(
+                "set -u",
+                "unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME",
+                "need=",
+                "[ -x /usr/sbin/sshd ] || need=1",
+                "command -v sudo >/dev/null 2>&1 || need=1",
+                "command -v useradd >/dev/null 2>&1 || need=1",
+                "if [ \"$FLOCI_IMDS\" = 1 ]; then",
+                "  { command -v socat >/dev/null 2>&1 && command -v ip >/dev/null 2>&1; } || need=1",
+                "fi",
+                "if [ -n \"$need\" ]; then",
+                "  if command -v dnf >/dev/null 2>&1; then",
+                "    dnf install -y openssh-server openssh-clients sudo shadow-utils iproute socat >/tmp/floci-provision.log 2>&1",
+                "  elif command -v yum >/dev/null 2>&1; then",
+                "    yum install -y openssh-server openssh-clients sudo shadow-utils iproute socat >/tmp/floci-provision.log 2>&1",
+                "  elif command -v apt-get >/dev/null 2>&1; then",
+                "    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
+                        + " openssh-server openssh-client sudo passwd iproute2 socat ca-certificates; } >/tmp/floci-provision.log 2>&1",
+                "  fi",
+                "fi",
+                "id \"$FLOCI_USER\" >/dev/null 2>&1 || useradd -m -s /bin/bash \"$FLOCI_USER\" || exit 3",
+                // A locked password ("!") makes sshd refuse even key logins when PAM is off.
+                "usermod -p '*' \"$FLOCI_USER\" 2>/dev/null || true",
+                "mkdir -p /etc/sudoers.d",
+                "printf '%s ALL=(ALL) NOPASSWD:ALL\\n' \"$FLOCI_USER\" > /etc/sudoers.d/90-floci-users",
+                "chmod 440 /etc/sudoers.d/90-floci-users",
+                "home=$(getent passwd \"$FLOCI_USER\" | cut -d: -f6)",
+                "mkdir -p \"$home/.ssh\"",
+                "printf '%s\\n' \"$FLOCI_SSH_KEYS\" > \"$home/.ssh/authorized_keys\"",
+                "chmod 700 \"$home/.ssh\" && chmod 600 \"$home/.ssh/authorized_keys\"",
+                "chown -R \"$FLOCI_USER\" \"$home/.ssh\"",
+                "[ -x /usr/sbin/sshd ] || exit 4"));
+        return List.of("sh", "-c", String.join("\n", lines));
+    }
+
+    static List<String> userDataScript(int timeoutSeconds) {
+        String run = "timeout -k " + USER_DATA_KILL_AFTER_SECONDS + " " + timeoutSeconds + " " + USER_DATA_PATH;
+        return List.of("sh", "-c", String.join("\n",
+                "set -e",
+                "mkdir -p /var/lib/floci",
+                "printf '%s' \"$FLOCI_USER_DATA\" > " + USER_DATA_PATH,
+                "chmod 700 " + USER_DATA_PATH,
+                "if command -v timeout >/dev/null 2>&1; then",
+                "  exec " + run + " >> " + USER_DATA_LOG + " 2>&1",
+                "fi",
+                "echo 'floci-oci: timeout(1) is missing; user_data runs without a time limit' >> " + USER_DATA_LOG,
+                "exec " + USER_DATA_PATH + " >> " + USER_DATA_LOG + " 2>&1"));
+    }
+
+    static List<String> startSshdScript() {
+        return List.of("sh", "-c", String.join("\n",
+                "set -e",
+                "[ -x /usr/sbin/sshd ] || exit 4",
+                "ssh-keygen -A >/dev/null",
+                "mkdir -p /run/sshd",
+                "if [ -f /run/sshd.pid ] && kill -0 \"$(cat /run/sshd.pid)\" 2>/dev/null; then exit 0; fi",
+                "/usr/sbin/sshd"));
+    }
+
+    /**
+     * Gives the loopback interface 169.254.169.254 and relays its port 80 to floci-oci, so OCI SDKs
+     * in the guest reach the metadata service at its real address.
+     */
+    static List<String> metadataRelayScript() {
+        return List.of("sh", "-c", String.join("\n",
+                "set -e",
+                "ip addr show dev lo | grep -q '" + METADATA_ADDRESS + "/32' || ip addr add " + METADATA_ADDRESS + "/32 dev lo",
+                "if [ -f /run/floci-imds.pid ] && kill -0 \"$(cat /run/floci-imds.pid)\" 2>/dev/null; then exit 0; fi",
+                "nohup socat TCP-LISTEN:80,bind=" + METADATA_ADDRESS + ",fork,reuseaddr TCP:\"$FLOCI_HOST\":\"$FLOCI_PORT\""
+                        + " >/tmp/floci-imds.log 2>&1 &",
+                "echo $! > /run/floci-imds.pid"));
+    }
+}

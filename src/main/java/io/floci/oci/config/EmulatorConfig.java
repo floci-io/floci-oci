@@ -256,6 +256,8 @@ public interface EmulatorConfig {
 
         LoadBalancerServiceConfig loadbalancer();
 
+        ComputeServiceConfig compute();
+
         interface IdentityServiceConfig {
             @WithDefault("true")
             boolean enabled();
@@ -388,6 +390,45 @@ public interface EmulatorConfig {
             /** How long an idle pooled backend connection stays open, in seconds; 0 keeps it open. */
             @WithDefault("60")
             int backendKeepAliveTimeoutSeconds();
+        }
+
+        interface ComputeServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+
+            /**
+             * When true, no Docker containers are started: instances are management-plane only and
+             * are RUNNING at once. Env: FLOCI_OCI_SERVICES_COMPUTE_MOCK.
+             */
+            @WithDefault("false")
+            boolean mock();
+
+            /** The Docker image of an Oracle Linux instance; {version} is the image's major version. */
+            @WithDefault("oraclelinux:{version}")
+            String oracleLinuxImage();
+
+            /** The Docker image of an Ubuntu instance; {version} is the release, e.g. 24.04. */
+            @WithDefault("ubuntu:{version}")
+            String ubuntuImage();
+
+            /** First host port published for an instance's SSH port 22. */
+            @WithDefault("12200")
+            int sshBasePort();
+
+            @WithDefault("12299")
+            int sshMaxPort();
+
+            /** Whether 169.254.169.254 answers inside each instance (adds NET_ADMIN, never privileged mode). */
+            @WithDefault("true")
+            boolean metadataProxy();
+
+            /** How long the user_data script of an instance may run. */
+            @WithDefault("600")
+            int userDataTimeoutSeconds();
+
+            /** How long a TERMINATED instance stays readable before it is forgotten. */
+            @WithDefault("3600")
+            long terminatedRetentionSeconds();
         }
 
         interface PsqlServiceConfig {
