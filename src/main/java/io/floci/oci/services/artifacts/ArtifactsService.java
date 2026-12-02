@@ -134,7 +134,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
     }
 
-    /** {@code POST /_floci-oci/state/reset} also removes the registry container and its volume. */
+    /** {@code POST /_floci/state/reset} also removes the registry container and its volume. */
     @Override
     public void clear() {
         repositories.clear();

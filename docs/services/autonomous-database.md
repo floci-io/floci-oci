@@ -103,7 +103,7 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
   publishes (which replaces the stored one if they differ), and starts the ones whose database was
   running. An operation the restart interrupted carries on under its own work request. A database
   whose container is gone is `UNAVAILABLE` with a `lifecycleDetails` saying so (inferred): delete
-  it and create a new one. `POST /_floci-oci/state/reset` removes every container.
+  it and create a new one. `POST /_floci/state/reset` removes every container.
 - **Update in real mode** changes the management-plane fields only. A new `dbName` or
   `adminPassword` answers `501 MethodNotImplemented`: the container was created with them.
 - **Delete** answers `204` with `opc-work-request-id` and keeps the database readable as

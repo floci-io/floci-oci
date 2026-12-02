@@ -27,8 +27,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The Floci control plane, served under {@code /_floci}, the prefix every Floci
- * emulator shares, and under the legacy {@code /_floci-oci}, which stays as a permanent alias.
+ * The Floci control plane, served under {@code /_floci}, the prefix every Floci emulator shares. The
+ * legacy {@code /_floci-oci} prefix still answers but is deprecated ({@link LegacyPrefixDeprecationFilter}).
  */
 @Path("{prefix:(_floci-oci|_floci)}")
 @Produces(MediaType.APPLICATION_JSON)
@@ -149,10 +149,22 @@ public class EmulatorInfoController {
     @Path("/tls-cert")
     @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
     public Response tlsCert() {
+        return certificateResponse(PEM_FILE);
+    }
+
+    /** The same trust anchor as {@code tls-cert}, as {@code text/plain}, at the path every Floci emulator shares. */
+    @GET
+    @Path("/ca.pem")
+    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
+    public Response caPem() {
+        return certificateResponse(MediaType.TEXT_PLAIN);
+    }
+
+    private Response certificateResponse(String pemType) {
         boolean tlsEnabled = config.tls().enabled();
         Optional<String> pem = tlsEnabled ? currentCertificatePem() : Optional.empty();
         if (pem.isPresent()) {
-            return Response.ok(pem.get()).type(PEM_FILE).build();
+            return Response.ok(pem.get()).type(pemType).build();
         }
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -191,29 +203,11 @@ public class EmulatorInfoController {
         return certificates.isEmpty() ? Optional.empty() : Optional.of(certificates.toString());
     }
 
-    @GET
-    @Path("/diagnose")
-    public Response diagnose() {
-        return Response.ok(Map.of()).build();
-    }
-
-    @GET
-    @Path("/config")
-    public Response config() {
-        return Response.ok(Map.of()).build();
-    }
-
     @POST
     @Path("/state/reset")
     public Response reset() {
         performReset();
         return Response.ok(Map.of("status", "OK")).build();
-    }
-
-    @POST
-    @Path("/state/nuke")
-    public Response nuke() {
-        return reset();
     }
 
     private void performReset() {

@@ -36,7 +36,7 @@ import java.util.stream.Stream;
  * tenancy; keys already carry the region. Requests outside a registered service use
  * {@link #DEFAULT_STORAGE_KEY}.
  *
- * <p>{@code POST /_floci-oci/state/reset} runs {@link #clear()} and then {@code StorageFactory.clearAll()}.
+ * <p>{@code POST /_floci/state/reset} runs {@link #clear()} and then {@code StorageFactory.clearAll()}.
  * {@link #clear()} opens every service's store first, because stores open lazily and {@code clearAll()}
  * only empties stores already open: after a restart with persistent storage, receipt files not yet
  * touched would otherwise survive the reset. It also starts a new generation, so a request that began

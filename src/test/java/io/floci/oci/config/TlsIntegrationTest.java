@@ -118,6 +118,32 @@ class TlsIntegrationTest {
         assertEquals(httpsPeerCertificate(), served);
     }
 
+    @Test
+    void caPemServesTheSamePemAsTlsCertAsText() {
+        String tlsCert = given()
+            .baseUri("http://localhost:" + testHttpPort)
+            .accept("application/x-pem-file")
+        .when()
+            .get("/_floci/tls-cert")
+        .then()
+            .statusCode(200)
+            .extract().asString();
+
+        for (String path : List.of("/_floci/ca.pem", "/_floci-oci/ca.pem")) {
+            String caPem = given()
+                .baseUri("http://localhost:" + testHttpPort)
+            .when()
+                .get(path)
+            .then()
+                .statusCode(200)
+                .contentType(startsWith("text/plain"))
+                .body(startsWith("-----BEGIN CERTIFICATE-----"))
+                .body(not(containsString("PRIVATE KEY")))
+                .extract().asString();
+            assertEquals(tlsCert, caPem, path);
+        }
+    }
+
     /** The leaf certificate the HTTPS listener presents in its handshake. */
     private Certificate httpsPeerCertificate() throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");

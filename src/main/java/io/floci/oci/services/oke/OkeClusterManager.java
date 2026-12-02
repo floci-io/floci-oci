@@ -74,7 +74,12 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
     static final String TOKEN_DIR = "/var/lib/rancher/k3s/floci";
     static final String TOKEN_FILE = TOKEN_DIR + "/tokens.csv";
     static final String WEBHOOK_FILE = TOKEN_DIR + "/token-webhook.yaml";
-    static final String WEBHOOK_PATH_PREFIX = "/_floci-oci/oke/token-webhook/";
+    static final String WEBHOOK_PATH_PREFIX = "/_floci/oke/token-webhook/";
+    /**
+     * Where clusters created by floci-oci 0.8 and earlier send their {@code TokenReview}s. The path is
+     * fixed in their sidecar's env, so it keeps answering until an emulator major release.
+     */
+    static final String LEGACY_WEBHOOK_PATH_PREFIX = "/_floci-oci/oke/token-webhook/";
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration EXEC_TIMEOUT = Duration.ofSeconds(15);
     private static final int RESTART_TIMEOUT_SECONDS = 10;
@@ -346,7 +351,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
 
     /**
      * A running sidecar is adopted only when it was created with this cluster's token, current
-     * webhook address, container-name SAN and region label. One left by an older floci-oci, or by
+     * webhook address (on the current or the legacy webhook path), container-name SAN and region label. One left by an older floci-oci, or by
      * one reachable at another address, would reject the exec credentials, serve a certificate
      * without the network-mode name, or stay labelled with the wrong region, so it is recreated on
      * the same volume, keeping its CA.
@@ -358,7 +363,8 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
                 : env.stream().noneMatch(e -> e.startsWith(REGISTRIES_ENV + "="));
         return registriesMatch
                 && env.contains(API_TOKEN_ENV + "=" + cluster.getApiToken())
-                && env.contains(WEBHOOK_KUBECONFIG_ENV + "=" + webhookKubeconfig(cluster))
+                && (env.contains(WEBHOOK_KUBECONFIG_ENV + "=" + webhookKubeconfig(cluster))
+                        || env.contains(WEBHOOK_KUBECONFIG_ENV + "=" + webhookKubeconfig(cluster, LEGACY_WEBHOOK_PATH_PREFIX)))
                 && env.contains(TLS_SAN_ENV + "=" + containerName)
                 && clusterRegion(cluster).equals(
                         lifecycleManager.containerLabels(containerName).get(ContainerStorageHelper.REGION_LABEL));
@@ -393,7 +399,12 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      * its port even with TLS enabled, and this channel never leaves the Docker host.
      */
     String webhookKubeconfig(StoredOkeCluster cluster) {
-        String url = "http://" + dockerHostResolver.resolve() + ":" + config.port() + webhookPath(cluster);
+        return webhookKubeconfig(cluster, WEBHOOK_PATH_PREFIX);
+    }
+
+    String webhookKubeconfig(StoredOkeCluster cluster, String pathPrefix) {
+        String url = "http://" + dockerHostResolver.resolve() + ":" + config.port()
+                + pathPrefix + cluster.getTenancyId() + "/" + cluster.getId();
         return """
                 apiVersion: v1
                 kind: Config
@@ -440,10 +451,6 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
                     .append("      \"^(.*)$\": \"").append(mirror.get().pathPrefix()).append("$1\"\n");
         }
         return yaml.toString();
-    }
-
-    static String webhookPath(StoredOkeCluster cluster) {
-        return WEBHOOK_PATH_PREFIX + cluster.getTenancyId() + "/" + cluster.getId();
     }
 
     /** Whether the cluster's sidecar container is running. */

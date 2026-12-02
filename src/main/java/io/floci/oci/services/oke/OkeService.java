@@ -156,7 +156,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage {
             serviceRegistry.register(ServiceDescriptor.builder("oke")
                     .enabled(config.services().oke().enabled())
                     .storageKey("oke")
-                    .resourceClasses(OkeController.class, OkeTokenWebhookController.class)
+                    .resourceClasses(OkeController.class, OkeTokenWebhookController.class, LegacyOkeTokenWebhookController.class)
                     .build());
         }
         reconstructClusterState();

@@ -112,7 +112,7 @@ docker login iad.ocir.localhost.floci.io:4599 -u "floci-local/jdoe" -p "$token"
 
 The sidecar starts on the first data-plane request, or on the first image read of a
 repository that has had a push. Its images live in a Docker volume that outlives the container,
-so they survive a restart of the sidecar or of floci-oci. `POST /_floci-oci/state/reset`
+so they survive a restart of the sidecar or of floci-oci. `POST /_floci/state/reset`
 removes the sidecar with its volume.
 
 ## Running pushed images

@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  * verified by {@link RequestAuthenticator} over the URI the client signed (this filter runs before
  * any URI rewrite), and a failure is 401 NotAuthenticated. A signature over {@code x-content-sha256}
  * has its body checked later, by {@link SignedBodyFilter}, on the worker thread.
- * Emulator-internal endpoints ({@code /health}, {@code /_floci/…}, {@code /_floci-oci/…}) and Object Storage
+ * Emulator-internal endpoints ({@code /health}, {@code /_floci/…}, the deprecated {@code /_floci-oci/…}) and Object Storage
  * pre-authenticated requests ({@code /p/…}) are always exempt.
  */
 @Provider
@@ -167,7 +167,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
 
     /**
      * Whether {@code path} needs no signature: the health probe, the emulator's own
-     * {@code /_floci} and {@code /_floci-oci} endpoints (which k3s and Docker health checks call unsigned), and Object
+     * {@code /_floci} and deprecated {@code /_floci-oci} endpoints (which k3s and Docker health checks call unsigned), and Object
      * Storage pre-authenticated requests, whose token is the credential, and API Gateway's data plane.
      * The request path
      * arrives with its leading slash.

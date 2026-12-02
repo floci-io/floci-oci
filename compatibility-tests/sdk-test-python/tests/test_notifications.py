@@ -28,7 +28,7 @@ def data_plane(sdk_config):
 def captured(subscription_id):
     """floci-oci's inspection endpoint: what the EMAIL subscription would have received."""
     query = urllib.parse.urlencode({"subscriptionId": subscription_id})
-    with urllib.request.urlopen(f"{ENDPOINT}/_floci-oci/notifications/messages?{query}") as response:
+    with urllib.request.urlopen(f"{ENDPOINT}/_floci/notifications/messages?{query}") as response:
         return json.load(response)["messages"]
 
 

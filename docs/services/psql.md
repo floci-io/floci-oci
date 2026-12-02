@@ -59,7 +59,7 @@ port 4599 with the other services.
   `ACTIVE` at once and every operation completes immediately, with nothing listening on the
   endpoint. Useful where Docker is not available.
 - **Teardown.** Containers are stopped on shutdown and removed, with their volumes, by
-  `POST /_floci-oci/state/reset`, whatever `prune-volumes-on-delete` says. After a restart of
+  `POST /_floci/state/reset`, whatever `prune-volumes-on-delete` says. After a restart of
   floci-oci with persistent storage, the DB systems that were `ACTIVE` are started again. An
   operation the restart interrupted is settled first: a delete finishes, a create ends
   `FAILED` (its master password was never stored), and a stop, restart or password reset fails
@@ -185,7 +185,7 @@ afterwards. The temporary directory is removed when the emulator stops.
   once, sharing the source's dump, and records it in the source's `copyStatus`. If any region would
   go over the limit, it is `400 LimitExceeded` and no copy is made.
 - **Delete.** The backup stays readable as `DELETED`. Its dump stays until a state reset
-  (`POST /_floci-oci/state/reset`) removes the dumps.
+  (`POST /_floci/state/reset`) removes the dumps.
 - **Schedules.** The `backupPolicy` of a management policy is stored and returned, but no
   scheduled backup is ever taken. `retentionPeriod` is stored, and nothing expires.
 - **Limit.** 10 backups that are not `DELETED` per tenancy per region, Oracle's service limit; the

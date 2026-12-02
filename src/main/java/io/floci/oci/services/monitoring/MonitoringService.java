@@ -292,7 +292,7 @@ public class MonitoringService implements CompartmentUsage, Resettable {
 
     /**
      * Clears Monitoring's stores under the same lock as expiry and alarm evaluation, so a cleanup that
-     * read a stream before {@code POST /_floci-oci/state/reset} cannot write it back afterwards.
+     * read a stream before {@code POST /_floci/state/reset} cannot write it back afterwards.
      */
     @Override
     public synchronized void clear() {

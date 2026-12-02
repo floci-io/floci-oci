@@ -158,7 +158,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         }
     }
 
-    /** {@code POST /_floci-oci/state/reset} must also tear the sidecar down. */
+    /** {@code POST /_floci/state/reset} must also tear the sidecar down. */
     @Override
     public void clear() {
         applications.clear();

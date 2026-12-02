@@ -13,19 +13,24 @@ refused for a region the tenancy has not subscribed to.
 | `GET` | `/_floci/info` | `200` with the [emulator manifest](#emulator-manifest) |
 | `GET` | `/_floci/init` | `200` with the [init hook state](#init-hooks) |
 | `POST` | `/_floci/state/reset` | `200` `{"status": "OK"}`, after clearing the state of every service |
-| `POST` | `/_floci/state/nuke` | Same as `/_floci/state/reset` |
 | `GET` | `/_floci/tls-cert` | `200` with the TLS certificate (`application/x-pem-file`), or `404` with a [JSON explanation](#tls-certificate) |
+| `GET` | `/_floci/ca.pem` | `200` with the same certificate as `/_floci/tls-cert`, as `text/plain`, or the same `404` |
 | any | `/_floci/<anything else>` | `404` `{"error": "NotFound", "path": "<path>"}` |
+
+The OKE token webhook, which k3s calls from the sidecar of each [Container Engine](../services/containerengine.md)
+cluster, is at `/_floci/oke/token-webhook/{tenancyId}/{clusterId}`.
 
 ## Legacy paths
 
-These stay served, with the same bodies, and are never removed:
-
-- `/_floci-oci/*`: every endpoint above, plus `/_floci-oci/diagnose` and `/_floci-oci/config` (both `{}`).
-- `/health`: the same body as `/_floci/health`.
-
-The OKE token webhook stays at `/_floci-oci/oke/token-webhook/{tenancyId}/{clusterId}`, because the
-kubeconfigs floci-oci generates point to it.
+- `/health` is a permanent alias with the same body as `/_floci/health`.
+- `/_floci-oci/*` is **deprecated**. Every endpoint above still answers under it with the same body, and the
+  first request to each path logs a warning naming its `/_floci` replacement. It will be removed in a later
+  release, once floci-cli, floci-ui and the Testcontainers modules have moved to `/_floci`. Use `/_floci` now.
+- `/_floci-oci/oke/token-webhook/{tenancyId}/{clusterId}` is the webhook path of clusters created by floci-oci
+  0.8 and earlier, whose sidecars have it in their kubeconfig. It keeps answering, without the warning, until a
+  floci-oci major release. New clusters use the `/_floci` path.
+- `/_floci-oci/diagnose` and `/_floci-oci/config` were removed. Like any unknown control-plane path, they now
+  answer the JSON `404`.
 
 ## Health
 
@@ -79,7 +84,7 @@ must ignore keys it does not know.
 
 `defaults` holds the tenancy used for unsigned requests, its root compartment (the tenancy itself), the
 default region and the Object Storage namespace. `version`, `edition` and `original_edition` are the keys
-`/_floci-oci/info` returned before the manifest; they stay.
+the info endpoint returned before the manifest; they stay.
 
 ## Init hooks
 
@@ -102,6 +107,9 @@ file is never returned. Trust it once and every client validates:
 ```bash
 curl -s http://localhost:4599/_floci/tls-cert -o floci-oci.pem
 ```
+
+`GET /_floci/ca.pem` returns the same PEM as `text/plain`. It is the path every Floci emulator serves its trust
+anchor at, so a client that builds its trust store the same way for every cloud can use it.
 
 When no certificate is available it answers `404`:
 

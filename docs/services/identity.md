@@ -119,7 +119,7 @@ incorrect") followed by the reason, such as "the signature does not match the si
 
 `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE` keeps its own meaning: it refuses requests with no Signature
 header. Verification applies to signed requests, so set both to refuse everything that is not signed
-with a known key. The exempt paths (`/health`, `/_floci/*`, `/_floci-oci/*`, pre-authenticated
+with a known key. The exempt paths (`/health`, `/_floci/*`, the deprecated `/_floci-oci/*`, pre-authenticated
 requests, the OCIR registry protocol and the Notifications subscription links) are never verified.
 
 **What is checked**, following oci-go-sdk `common/http_signer.go`, cross-checked against oci-python-sdk

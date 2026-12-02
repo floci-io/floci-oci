@@ -17,15 +17,16 @@ import java.util.Optional;
 
 /**
  * Kubernetes token-authentication webhook for k3s-backed OKE clusters, meant for the k3s sidecar
- * and unauthenticated like every {@code /_floci-oci} endpoint: {@code kubectl} sends the {@code oci ce cluster generate-token} bearer token to the
+ * and unauthenticated like every {@code /_floci} endpoint: {@code kubectl} sends the {@code oci ce cluster generate-token} bearer token to the
  * k3s API server, which does not recognise it and POSTs a {@code TokenReview} here (configured in
  * {@link OkeClusterManager#webhookKubeconfig}). The tenancy and cluster are in the path because
  * client-go replaces a webhook URL's query.
  *
- * <p>This is floci-oci plumbing under {@code /_floci-oci}, not an OCI API, mirroring floci-aws's
- * {@code _floci/eks/clusters/{name}/token-webhook}.
+ * <p>This is floci-oci plumbing under {@code /_floci/oke}, not an OCI API, mirroring floci-aws's
+ * {@code _floci/eks/clusters/{name}/token-webhook}. Clusters created by floci-oci 0.8 and earlier call
+ * {@link LegacyOkeTokenWebhookController} instead.
  */
-@Path("/_floci-oci/oke/token-webhook/{tenancyId}/{clusterId}")
+@Path("/_floci/oke/token-webhook/{tenancyId}/{clusterId}")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
 public class OkeTokenWebhookController {

@@ -87,7 +87,7 @@ class NotificationsCompatibilityTest {
     /** floci-oci's inspection endpoint holds the confirmation an EMAIL subscription would have received. */
     private static String capturedConfirmationUrl(String subscriptionId) throws IOException, InterruptedException {
         HttpResponse<String> response = HttpClient.newHttpClient().send(HttpRequest.newBuilder(
-                URI.create(ENDPOINT + "/_floci-oci/notifications/messages?subscriptionId=" + subscriptionId))
+                URI.create(ENDPOINT + "/_floci/notifications/messages?subscriptionId=" + subscriptionId))
                 .build(), HttpResponse.BodyHandlers.ofString());
         Matcher matcher = CONFIRMATION_URL.matcher(response.body());
         assertThat(matcher.find()).as(response.body()).isTrue();

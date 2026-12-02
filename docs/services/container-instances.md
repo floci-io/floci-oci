@@ -67,7 +67,7 @@ back for `oci_container_instances_container_instance`.
   `isPrevious` is accepted and ignored.
 - **Restarts of floci-oci.** A create that was running is marked `FAILED`; an `ACTIVE` instance
   is started again; a delete that was running finishes.
-- **State reset.** `POST /_floci-oci/state/reset` removes the pods and volumes of every tenancy
+- **State reset.** `POST /_floci/state/reset` removes the pods and volumes of every tenancy
   and region. A create or start still running when the reset arrives removes what it started
   once it finishes.
 
