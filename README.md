@@ -199,7 +199,7 @@ flowchart LR
 | Security | Vault + KMS (vaults, keys, key versions, **real** AES-GCM / RSA / ECDSA crypto), Secrets and secret bundles |
 | Serverless | Functions on API versions `20260325` and `20181201` (applications, functions, work requests, runtime catalog, real invocation through an Fn Project sidecar) |
 | API management | API Gateway: gateways, deployments with the specification read back as sent, resource locks, work requests; a data plane on each gateway's hostname routing to stock responses, HTTP backends and Functions, with CORS enforced |
-| Compute | Compute instances on Docker: launch, update, power actions, terminate, SSH as `opc` or `ubuntu`, `user_data` scripts, the metadata service on `169.254.169.254`, VNIC and boot volume attachments, boot volumes, platform images and shapes |
+| Compute | Compute instances on Docker: launch, update, power actions, terminate, SSH as `opc` or `ubuntu`, `user_data` scripts, the metadata service on `169.254.169.254`, VNIC, boot volume and block volume attachments, boot volumes, block volumes as Docker volumes, platform images and shapes |
 | Containers | Container Instances: container instances running on Docker, containers, logs, start/stop/restart, restart policies, volumes, image pull secrets, shapes, work requests, one VNIC per instance |
 | Kubernetes | Container Engine for Kubernetes (OKE): clusters with their settings read back as sent, endpoint config updates, node pools, options, kubeconfig generation, work requests, real-mode k3s sidecar |
 | NoSQL | NoSQL Database: tables created from DDL, indexes, row put/get/delete with conditional writes, identity and UUID columns and TTL, SQL SELECT queries, work requests |

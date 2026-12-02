@@ -1,7 +1,7 @@
 # Compute
 
-OCI Compute instances, API version `20160918` (SDK package `core`, clients `ComputeClient` and,
-for boot volume reads, `BlockstorageClient`; CLI `oci compute`). Each instance runs for real as a
+OCI Compute instances and block volumes, API version `20160918` (SDK package `core`, clients
+`ComputeClient` and `BlockstorageClient`; CLI `oci compute` and `oci bv`). Each instance runs for real as a
 Docker container you can SSH into, with its `user_data` run at first boot and the instance
 metadata service on `169.254.169.254`. Real OCI serves the API on `iaas.{region}.{domain}`;
 floci-oci serves it on port 4599 with the other services.
@@ -13,7 +13,9 @@ floci-oci serves it on port 4599 with the other services.
 | Instances | `LaunchInstance`, `GetInstance`, `ListInstances`, `UpdateInstance`, `TerminateInstance` |
 | Power | `InstanceAction` with `START`, `STOP`, `SOFTSTOP`, `RESET`, `SOFTRESET` |
 | Attachments | `GetVnicAttachment`, `ListVnicAttachments`, `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
-| Block Storage | `GetBootVolume` |
+| Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
+| Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume`, `GetVolumeBackupPolicyAssetAssignment` (always empty) |
+| Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
 | Catalog | `GetImage`, `ListImages`, `ListShapes` |
 | Work requests | `GetWorkRequest`, `ListWorkRequestErrors`, `ListWorkRequestLogs` on `/20160918/workRequests/{id}`, `/errors` and `/logs` (logs are always empty) |
 | Metadata service | `GET /opc/v1/...` and `/opc/v2/...`: `instance/`, `instance/<field>`, `instance/metadata/<key>`, `instance/regionInfo/<key>`, `vnics/` |
@@ -80,16 +82,35 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   `TerminateInstance` again retries. A container that is already gone terminates cleanly. A `TERMINATED` instance stays
   readable for `terminated-retention-seconds` (3600), as the Terraform provider's destroy waits for
   that state, and is then forgotten.
+- **Block volumes.** A volume is a Docker named volume, created the first time the volume is
+  attached and removed when it is deleted. An attachment mounts it at `/mnt/<device name>` in the
+  instance container: `/mnt/oraclevdb` for `device` `/dev/oracleoci/oraclevdb`. A directory, not a
+  block device: there is nothing to partition or format, and `isReadOnly` mounts it read-only.
+  Docker cannot add a mount to a running container, so attaching to or detaching from a `RUNNING`
+  instance commits the container's filesystem to an image, then creates the container again from
+  it with the new set of volumes. The attachment is `ATTACHING` (or `DETACHING`) until then. The
+  instance stays `RUNNING`, but its processes restart, as after a reboot, and the container may get
+  a new address, which its VNIC then takes. Attaching to or detaching from a `STOPPED` instance is
+  `ATTACHED` (or `DETACHED`) at once, and its next `START` creates the container with the new
+  volumes. When the container cannot be created again, the change is undone and its work request
+  is `FAILED`.
+- **Boot volumes.** The container's filesystem is the boot volume. Whenever the container is
+  created again for a volume change, and when an instance is terminated with
+  `preserveBootVolume=true`, its filesystem is committed to a local image named after the boot
+  volume, and a launch with `sourceDetails.sourceType: bootVolume` starts from that image, files and
+  installed packages included. `DeleteBootVolume`, and terminating without `preserveBootVolume`,
+  remove the image.
 - **Restarts of floci-oci.** The SSH host port of every instance that is not `TERMINATED`,
   `STOPPED` ones included, is reserved before anything else, so a new launch cannot take it. A
   launch that was running terminates the instance; a `RUNNING` instance has its container started
   (or created) again, on its old SSH port; a terminate that was running finishes.
 - **State reset.** `POST /_floci-oci/state/reset` removes every instance container, including one
-  a power action still in flight starts after the reset.
+  a power action still in flight starts after the reset, every boot volume image and every block
+  volume's Docker volume.
 
 With `FLOCI_OCI_SERVICES_COMPUTE_MOCK=true` nothing touches Docker: instances are `RUNNING` as
-soon as they are launched, power actions and terminate take effect at once, and the VNIC gets the
-next free address of its subnet.
+soon as they are launched, power actions and terminate take effect at once, the VNIC gets the
+next free address of its subnet, and volume attachments are `ATTACHED` or `DETACHED` at once.
 
 ## Wire notes
 
@@ -98,7 +119,22 @@ next free address of its subnet.
   `TerminateInstance` answers `204` with `opc-work-request-id`. The SDKs record no status codes;
   these are inferred.
 - Every list is a bare JSON array with `opc-next-page` (unlike Container Instances' `{"items"}`).
-  `ListBootVolumeAttachments` requires both `availabilityDomain` and `compartmentId`.
+  `ListBootVolumeAttachments` requires both `availabilityDomain` and `compartmentId`;
+  `ListVolumeAttachments` requires `compartmentId`; `ListVolumes` and `ListBootVolumes` take every
+  filter as optional, as the SDKs declare.
+- `CreateVolume` and `AttachVolume` answer `200` with the resource and its `etag` (`AttachVolume`
+  also with `opc-work-request-id`); `DeleteVolume`, `DeleteBootVolume` and `DetachVolume` answer
+  `204` (`DetachVolume` with `opc-work-request-id`). The status codes are inferred.
+- A volume attachment is `paravirtualized`, `iscsi` or `emulated`, as `type` asks;
+  `service_determined` is answered as `paravirtualized` (inferred) and `nvme` is
+  `501 MethodNotImplemented`. An `iscsi` attachment carries the mandatory `ipv4`, `iqn` and `port`,
+  with inferred values that no iSCSI target answers. Without a `device`, the attachment gets the
+  first free one of `/dev/oracleoci/oraclevdb` to `oraclevdz` (inferred). The attachment's
+  `compartmentId` is its instance's. The work request resource has `entityType: volumeattachment`
+  (inferred).
+- A volume created without a size is 1024 GB (inferred from Oracle's documentation); `sizeInMBs` is rounded
+  up to whole GB. `vpusPerGB` defaults to `10`. Boot volumes and volumes carry `etag`; the etags of
+  boot volumes and volume attachments are derived from their state.
 - `region` on an `Instance` is `iad` or `phx` for us-ashburn-1 and us-phoenix-1 and the full name
   otherwise, as the field's documentation says.
 - `metadata` and `extendedMetadata` are echoed as sent, and so are `launchOptions`, `agentConfig`,
@@ -119,7 +155,19 @@ next free address of its subnet.
 - `shape` must be in the catalog below and `shapeConfig` within its range; a fixed shape takes no
   other size.
 - The image must be one of the platform images (`400 RelatedResourceNotAuthorizedOrNotFound`).
-  `sourceType: bootVolume` is `501 MethodNotImplemented`.
+  A `sourceType: bootVolume` launch needs a boot volume that exists and is not `TERMINATED`
+  (`400 RelatedResourceNotAuthorizedOrNotFound`), in the launch's availability domain
+  (`400 InvalidParameter`), and attached to no instance (`409 Conflict`).
+- A volume is 50 GB to 32768 GB and `vpusPerGB` a multiple of 10 from 0 to 120
+  (`400 InvalidParameter`; the bounds are inferred from Oracle's documentation). `UpdateVolume` and
+  `UpdateBootVolume` only grow a volume. `CreateVolume` from a backup, a replica or another volume
+  is `501 MethodNotImplemented`.
+- `AttachVolume` needs a `RUNNING` or `STOPPED` instance (`409 IncorrectState`), a volume in the
+  instance's availability domain (`400 InvalidParameter`), a `device` of the form
+  `/dev/oracleoci/oraclevd<letters>` (`400 InvalidParameter`) the instance does not use yet, and a
+  volume that is not attached already, unless both attachments are `isShareable`
+  (`409 Conflict`). An attached volume cannot be deleted, nor a boot volume attached to an instance
+  (`409 IncorrectState`). Terminating an instance detaches its volumes.
 - The subnet and NSGs must exist in Networking (`400 RelatedResourceNotAuthorizedOrNotFound`), the
   NSGs in the subnet's VCN.
 - `if-match` is checked on update, instance actions and terminate (`412 NoEtagMatch`).
@@ -128,7 +176,7 @@ next free address of its subnet.
   `409 IncorrectState`. `START` of a running instance and `STOP` of a stopped one change nothing
   (inferred).
 - A subnet, VCN or NSG an instance still uses cannot be deleted (`409 Conflict`), nor a
-  compartment that holds an instance or a preserved boot volume.
+  compartment that holds an instance, a preserved boot volume or a volume.
 
 ## Images and shapes
 
@@ -157,8 +205,8 @@ bounds are inferred):
 | `VM.Standard2.1` | no | 1 | 15 GB |
 
 A flexible shape launched without `shapeConfig` gets 1 OCPU (inferred). A boot volume is 47 GB
-unless `sourceDetails.bootVolumeSizeInGBs` says otherwise (inferred); nothing backs it, since the
-container's filesystem plays its part.
+unless `sourceDetails.bootVolumeSizeInGBs` says otherwise (inferred). Sizes are recorded, not
+enforced: the container's filesystem and the Docker volumes take what the Docker host has.
 
 ## Quickstart
 
@@ -180,7 +228,10 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
 - The Terraform provider waits on an update's work request through its shared work request
   client, which has no host override: an update that changes `shape`, `shape_config` or
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.
-- Not emulated: block volumes and their attachments, boot volume CRUD and launches from a boot
-  volume, instance configurations and pools, console connections and history, instance
+- Attaching or detaching a volume on a `RUNNING` instance restarts its processes (see Block
+  volumes above); on real OCI it does not.
+- Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
+  volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
+  and pools, console connections and history, instance
   principals (`/opc/v2/identity/*` is `404`), secondary VNICs, custom images, `ChangeInstanceCompartment`,
   `#cloud-config` user data, IPv6.

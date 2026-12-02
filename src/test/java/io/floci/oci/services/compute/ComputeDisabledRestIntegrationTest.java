@@ -36,6 +36,10 @@ class ComputeDisabledRestIntegrationTest {
             .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
         given().when().get("/20160918/bootVolumes/ocid1.bootvolume.oc1.iad.x")
             .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+        given().when().get("/20160918/volumes/ocid1.volume.oc1.iad.x")
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+        given().queryParam("compartmentId", "ocid1.tenancy.oc1..x").when().get("/20160918/volumeAttachments")
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
         given().header("Authorization", "Bearer Oracle").when().get("/opc/v2/instance/")
             .then().statusCode(503);
     }

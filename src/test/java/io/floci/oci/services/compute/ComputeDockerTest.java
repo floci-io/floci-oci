@@ -53,6 +53,8 @@ class ComputeDockerTest {
     private Path key;
     private String instanceId;
     private String vnicId;
+    private String volumeId;
+    private String attachmentId;
 
     @BeforeAll
     void requireDocker() throws Exception {
@@ -157,7 +159,66 @@ class ComputeDockerTest {
     }
 
     @Test
-    @Order(5)
+    @Order(10)
+    void anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount() throws Exception {
+        volumeId = given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", AD, "displayName", "docker-data",
+                        "sizeInGBs", 50))
+            .when().post("/20160918/volumes").then().statusCode(200).extract().path("id");
+        attachmentId = attachVolume();
+        awaitAttachment("ATTACHED", 600);
+
+        String written = docker("exec", container(), "sh", "-c",
+                "echo persisted > /mnt/oraclevdb/data && cat /mnt/oraclevdb/data /tmp/floci-marker");
+        assertTrue(written.contains("persisted"), "the volume is writable at /mnt/oraclevdb: " + written);
+        assertTrue(written.contains("from-user-data"), "the boot filesystem survives the remount: " + written);
+        assertTrue(docker("volume", "ls", "-q").contains("compute-volume-" + volumeId), "a named volume backs it");
+        awaitMetadata();
+    }
+
+    @Test
+    @Order(11)
+    void detachUnmountsTheVolume() throws Exception {
+        given().when().delete("/20160918/volumeAttachments/" + attachmentId).then().statusCode(204);
+        awaitAttachment("DETACHED", 600);
+        String listed = docker("exec", container(), "sh", "-c", "cat /mnt/oraclevdb/data 2>&1 || echo gone");
+        assertTrue(listed.contains("gone"), "the volume is no longer mounted: " + listed);
+    }
+
+    @Test
+    @Order(12)
+    void aPreservedBootVolumeRelaunchesWithItsFilesAndTheVolumeReattaches() throws Exception {
+        String bootVolumeId = given().queryParam("availabilityDomain", AD).queryParam("compartmentId", compartment)
+                .queryParam("instanceId", instanceId)
+            .when().get("/20160918/bootVolumeAttachments").then().statusCode(200).extract().path("[0].bootVolumeId");
+        given().queryParam("preserveBootVolume", true)
+            .when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker-relaunch");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "bootVolume", "bootVolumeId", bootVolumeId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        instanceId = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+        vnicId = given().queryParam("compartmentId", compartment).queryParam("instanceId", instanceId)
+            .when().get("/20160918/vnicAttachments").then().statusCode(200).extract().path("[0].vnicId");
+        assertTrue(docker("exec", container(), "cat", "/tmp/floci-marker").contains("from-user-data"),
+                "the relaunched instance has the preserved boot volume's files");
+
+        attachmentId = attachVolume();
+        awaitAttachment("ATTACHED", 600);
+        assertTrue(docker("exec", container(), "cat", "/mnt/oraclevdb/data").contains("persisted"),
+                "the volume keeps its data across instances");
+    }
+
+    @Test
+    @Order(50)
     void terminateRemovesTheContainerAndTheVnic() throws Exception {
         given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
         awaitState("TERMINATED", 120);
@@ -166,11 +227,48 @@ class ComputeDockerTest {
     }
 
     @Test
-    @Order(6)
+    @Order(100)
     void cleanUp() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {
             docker("rm", "-f", id);
         }
+        for (String volume : docker("volume", "ls", "-q").lines().filter(v -> v.contains("compute-volume-")).toList()) {
+            docker("volume", "rm", "-f", volume);
+        }
+        for (String image : docker("images", "--format", "{{.Repository}}:{{.Tag}}").lines()
+                .filter(i -> i.contains("compute-boot-")).toList()) {
+            docker("rmi", "-f", image);
+        }
+    }
+
+    private String attachVolume() {
+        return given().contentType("application/json")
+                .body(Map.of("type", "paravirtualized", "instanceId", instanceId, "volumeId", volumeId))
+            .when().post("/20160918/volumeAttachments").then().statusCode(200).extract().path("id");
+    }
+
+    private void awaitAttachment(String state, int seconds) throws InterruptedException {
+        String current = "";
+        for (int i = 0; i < seconds; i++) {
+            current = given().when().get("/20160918/volumeAttachments/" + attachmentId)
+                .then().statusCode(200).extract().path("lifecycleState");
+            if (state.equals(current)) {
+                return;
+            }
+            Thread.sleep(1000);
+        }
+        fail("volume attachment " + attachmentId + " is " + current + ", not " + state);
+    }
+
+    /** The recreated container has a new address; the metadata service answers it once it is recorded. */
+    private void awaitMetadata() throws Exception {
+        String answer = "";
+        for (int i = 0; i < 30 && !instanceId.equals(answer.trim()); i++) {
+            answer = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
+                    "http://host.docker.internal:" + RestAssured.port + "/opc/v2/instance/id");
+            Thread.sleep(1000);
+        }
+        assertEquals(instanceId, answer.trim(), "the metadata service answers the recreated container");
     }
 
     private String container() throws Exception {

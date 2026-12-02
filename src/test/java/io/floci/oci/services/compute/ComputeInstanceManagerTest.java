@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute;
 
+import com.github.dockerjava.api.model.Container;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -69,7 +70,42 @@ class ComputeInstanceManagerTest {
         instance.setId("ocid1.instance.oc1.iad.unit");
         instance.setCompartmentId("ocid1.compartment.oc1..unit");
         instance.setRegion("us-ashburn-1");
+        instance.setBootVolumeId("ocid1.bootvolume.oc1.iad.unit");
         return instance;
+    }
+
+    @Test
+    void startMountsEachAttachedVolumeAndPrefersTheCommittedBootVolume() {
+        when(lifecycle.imageExists("floci-oci-compute-boot-ocid1.bootvolume.oc1.iad.unit:latest")).thenReturn(true);
+
+        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of(),
+                List.of(new ComputeInstanceManager.VolumeMount("ocid1.volume.oc1.iad.data", "/mnt/oraclevdb", false),
+                        new ComputeInstanceManager.VolumeMount("ocid1.volume.oc1.iad.logs", "/mnt/oraclevdc", true)));
+
+        verify(images, never()).ensureImageExists(anyString());
+        verify(builder).newContainer("floci-oci-compute-boot-ocid1.bootvolume.oc1.iad.unit:latest");
+        verify(lifecycle).ensureVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.data");
+        verify(spec).withNamedVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.data", "/mnt/oraclevdb", false);
+        verify(spec).withNamedVolume("floci-oci-compute-volume-ocid1.volume.oc1.iad.logs", "/mnt/oraclevdc", true);
+    }
+
+    @Test
+    void commitBootVolumeCommitsTheContainerToTheBootVolumeImage() {
+        when(lifecycle.findByName(anyString())).thenReturn(Optional.of(new Container()));
+
+        manager.commitBootVolume(instance());
+
+        verify(lifecycle).commit(manager.containerName(instance()), "floci-oci-compute-boot-ocid1.bootvolume.oc1.iad.unit",
+                "latest");
+    }
+
+    @Test
+    void commitBootVolumeLeavesTheImageWhenTheContainerIsGone() {
+        when(lifecycle.findByName(anyString())).thenReturn(Optional.empty());
+
+        manager.commitBootVolume(instance());
+
+        verify(lifecycle, never()).commit(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -81,7 +117,7 @@ class ComputeInstanceManagerTest {
     @Test
     void startPullsFirstThenPublishesSshAndLimitsTheContainer() {
         ComputeInstanceManager.Started started = manager.start(instance(), ComputeCatalog.IMAGES.get(0),
-                Map.of("memoryInGBs", 2.0, "vcpus", 16));
+                Map.of("memoryInGBs", 2.0, "vcpus", 16), List.of());
 
         assertEquals(12201, started.sshHostPort());
         InOrder order = inOrder(images, ports, lifecycle);
@@ -97,7 +133,7 @@ class ComputeInstanceManagerTest {
 
     @Test
     void theMetadataRelayGetsNetAdminAndTheGuestIsNeverPrivileged() {
-        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of());
+        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of(), List.of());
 
         verify(spec).withCapAdd("NET_ADMIN");
         verify(spec, never()).withPrivileged(anyBoolean());
@@ -106,7 +142,7 @@ class ComputeInstanceManagerTest {
     @Test
     void withoutTheMetadataProxyTheGuestGetsNoExtraCapability() {
         when(config.services().compute().metadataProxy()).thenReturn(false);
-        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of());
+        manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of(), List.of());
 
         verify(spec, never()).withCapAdd(any(String[].class));
         verify(spec, never()).withPrivileged(anyBoolean());
@@ -117,7 +153,7 @@ class ComputeInstanceManagerTest {
         when(lifecycle.createAndStart(any())).thenThrow(new IllegalStateException("boom"));
 
         assertThrows(IllegalStateException.class,
-                () -> manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of()));
+                () -> manager.start(instance(), ComputeCatalog.IMAGES.get(0), Map.of(), List.of()));
         verify(ports).release(12201);
         verify(lifecycle, times(2)).removeIfExists(manager.containerName(instance()));
     }
@@ -125,7 +161,7 @@ class ComputeInstanceManagerTest {
     @Test
     void removeReleasesTheSshPortItClaimed() {
         StoredInstance instance = instance();
-        instance.setSshHostPort(manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        instance.setSshHostPort(manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of(), List.of()).sshHostPort());
 
         manager.remove(instance);
         verify(lifecycle).forceRemove(manager.containerName(instance));
@@ -179,9 +215,9 @@ class ComputeInstanceManagerTest {
     @Test
     void aRecreatedContainerKeepsThePortTheInstanceAlreadyHolds() {
         StoredInstance instance = instance();
-        instance.setSshHostPort(manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        instance.setSshHostPort(manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of(), List.of()).sshHostPort());
 
-        assertEquals(12201, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        assertEquals(12201, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of(), List.of()).sshHostPort());
         verify(ports, times(1)).allocate(12200, 12299);
         verify(ports, never()).reclaim(anyInt());
         verify(ports, never()).release(anyInt());
@@ -193,7 +229,7 @@ class ComputeInstanceManagerTest {
         instance.setSshHostPort(12250);
         manager.reservePort(12250, instance.getId());
 
-        assertEquals(12250, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of()).sshHostPort());
+        assertEquals(12250, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of(), List.of()).sshHostPort());
         verify(ports).markReserved(12250);
         verify(ports, never()).allocate(anyInt(), anyInt());
         manager.remove(instance);

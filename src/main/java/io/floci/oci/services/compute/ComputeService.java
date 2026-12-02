@@ -24,6 +24,8 @@ import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
+import io.floci.oci.services.compute.model.StoredVolume;
+import io.floci.oci.services.compute.model.StoredVolumeAttachment;
 import io.floci.oci.services.identity.IdentityService;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -42,6 +44,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +60,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * OCI Compute instances ({@code /20160918}, oci-go-sdk/core ComputeClient), with the VNIC and boot
@@ -91,6 +95,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private static final Set<String> NO_CONTAINER_ADDRESS = Set.of("STOPPED", "TERMINATING", "TERMINATED");
     static final List<String> ECHOED_BLOCKS = List.of("launchOptions", "agentConfig", "availabilityConfig",
             "instanceOptions", "platformConfig", "preemptibleInstanceConfig");
+    static final long DEFAULT_VOLUME_GBS = 1024;
+    static final long MIN_VOLUME_GBS = 50;
+    static final long MAX_VOLUME_GBS = 32768;
+    static final long MAX_VPUS_PER_GB = 120;
+    static final String DEVICE_PREFIX = "/dev/oracleoci/oraclevd";
+    static final String MOUNT_ROOT = "/mnt/";
+    private static final Pattern DEVICE = Pattern.compile("/dev/oracleoci/oraclevd[a-z]{1,2}");
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").withZone(ZoneOffset.UTC);
 
@@ -108,6 +119,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final StorageBackend<String, StoredVnicAttachment> vnicAttachments;
     private final StorageBackend<String, StoredBootVolume> bootVolumes;
     private final StorageBackend<String, StoredBootVolumeAttachment> bootVolumeAttachments;
+    private final StorageBackend<String, StoredVolume> volumes;
+    private final StorageBackend<String, StoredVolumeAttachment> volumeAttachments;
     private final EmulatorConfig config;
     private final ServiceRegistry serviceRegistry;
     private final WorkRequestService workRequests;
@@ -136,6 +149,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                         new TypeReference<Map<String, StoredBootVolume>>() {}),
                 storageFactory.create("compute", "compute-boot-volume-attachments.json",
                         new TypeReference<Map<String, StoredBootVolumeAttachment>>() {}),
+                storageFactory.create("compute", "compute-volumes.json",
+                        new TypeReference<Map<String, StoredVolume>>() {}),
+                storageFactory.create("compute", "compute-volume-attachments.json",
+                        new TypeReference<Map<String, StoredVolumeAttachment>>() {}),
                 config, serviceRegistry, workRequests, manager, ociContext, NetworkReferences.of(networkReferences),
                 vnics::privateIp,
                 ad -> !config.services().identity().enabled() || identity.isAvailabilityDomain(ad),
@@ -154,6 +171,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                    StorageBackend<String, StoredVnicAttachment> vnicAttachments,
                    StorageBackend<String, StoredBootVolume> bootVolumes,
                    StorageBackend<String, StoredBootVolumeAttachment> bootVolumeAttachments,
+                   StorageBackend<String, StoredVolume> volumes,
+                   StorageBackend<String, StoredVolumeAttachment> volumeAttachments,
                    EmulatorConfig config, ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                    ComputeInstanceManager manager, OciContext ociContext, NetworkReferences networkReferences,
                    Function<String, String> vnicPrivateIp, Predicate<String> knownAvailabilityDomain,
@@ -162,6 +181,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.vnicAttachments = vnicAttachments;
         this.bootVolumes = bootVolumes;
         this.bootVolumeAttachments = bootVolumeAttachments;
+        this.volumes = volumes;
+        this.volumeAttachments = volumeAttachments;
         this.config = config;
         this.serviceRegistry = serviceRegistry;
         this.workRequests = workRequests;
@@ -208,7 +229,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
     }
 
-    /** Removes every instance container, then forgets every instance, attachment and boot volume. */
+    /**
+     * Removes every instance container, boot volume image and block volume's Docker volume, then
+     * forgets every instance, attachment and volume.
+     */
     @Override
     public synchronized void clear() {
         cancelAllUserData();
@@ -220,11 +244,27 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     LOG.warnv("Could not remove compute instance {0}: {1}", instance.getId(), e.getMessage());
                 }
             }
+            for (StoredBootVolume bootVolume : TenancyAwareStorageBackend.scanAll(bootVolumes)) {
+                try {
+                    manager.removeBootVolume(bootVolume.id());
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not remove the image of boot volume {0}: {1}", bootVolume.id(), e.getMessage());
+                }
+            }
+            for (StoredVolume volume : TenancyAwareStorageBackend.scanAll(volumes)) {
+                try {
+                    manager.removeVolume(volume.getId());
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not remove the Docker volume of volume {0}: {1}", volume.getId(), e.getMessage());
+                }
+            }
         }
         instances.clear();
         vnicAttachments.clear();
         bootVolumes.clear();
         bootVolumeAttachments.clear();
+        volumes.clear();
+        volumeAttachments.clear();
     }
 
     @Override
@@ -238,6 +278,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         for (StoredBootVolume volume : TenancyAwareStorageBackend.scanTenancy(bootVolumes, tenancyId)) {
             if (compartmentId.equals(volume.compartmentId()) && !"TERMINATED".equals(volume.lifecycleState())) {
                 live.add("boot volume " + volume.id());
+            }
+        }
+        for (StoredVolume volume : TenancyAwareStorageBackend.scanTenancy(volumes, tenancyId)) {
+            if (compartmentId.equals(volume.getCompartmentId()) && !"TERMINATED".equals(volume.getLifecycleState())) {
+                live.add("volume " + volume.getId());
             }
         }
         return live;
@@ -276,19 +321,21 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         Map<String, Object> sourceDetails = new LinkedHashMap<>();
         Long bootVolumeSize = null;
         Long bootVolumeVpus = null;
+        StoredBootVolume sourceBootVolume = null;
         if (sourceRequest != null) {
             String sourceType = ComputeRequests.requireString(sourceRequest, "sourceType", "sourceDetails.sourceType");
             if ("bootVolume".equals(sourceType)) {
-                throw OciException.notImplemented("sourceDetails.sourceType bootVolume is not emulated by floci-oci;"
-                        + " launch from a platform image");
-            }
-            if (!"image".equals(sourceType)) {
+                sourceBootVolume = launchableBootVolume(sourceRequest, availabilityDomain);
+                imageId = sourceBootVolume.imageId();
+                sourceDetails.putAll(sourceRequest);
+            } else if (!"image".equals(sourceType)) {
                 throw OciException.invalidParameter("Invalid sourceDetails.sourceType: " + sourceType);
+            } else {
+                imageId = ComputeRequests.requireString(sourceRequest, "imageId", "sourceDetails.imageId");
+                bootVolumeSize = ComputeRequests.longValue(sourceRequest, "bootVolumeSizeInGBs");
+                bootVolumeVpus = ComputeRequests.longValue(sourceRequest, "bootVolumeVpusPerGB");
+                sourceDetails.putAll(sourceRequest);
             }
-            imageId = ComputeRequests.requireString(sourceRequest, "imageId", "sourceDetails.imageId");
-            bootVolumeSize = ComputeRequests.longValue(sourceRequest, "bootVolumeSizeInGBs");
-            bootVolumeVpus = ComputeRequests.longValue(sourceRequest, "bootVolumeVpusPerGB");
-            sourceDetails.putAll(sourceRequest);
         } else if (imageId == null) {
             throw OciException.missingParameter("Missing required parameter: sourceDetails");
         } else {
@@ -375,7 +422,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 availabilityDomain, subnetId, vnicId, null, 0, "ATTACHED", now.toString());
         instance.setVnicAttachmentId(vnicAttachment.id());
 
-        StoredBootVolume bootVolume = new StoredBootVolume(Ocids.generate("bootvolume", realm, regionCode),
+        StoredBootVolume bootVolume = sourceBootVolume != null ? sourceBootVolume
+                : new StoredBootVolume(Ocids.generate("bootvolume", realm, regionCode),
                 compartmentId, availabilityDomain, instance.getDisplayName() + " (Boot Volume)", imageId,
                 bootVolumeSize != null ? bootVolumeSize : ComputeCatalog.DEFAULT_BOOT_VOLUME_GBS,
                 bootVolumeVpus != null ? bootVolumeVpus : 10L, "AVAILABLE", now.toString(),
@@ -622,14 +670,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     return transition(instance, "RUNNING");
                 }
                 transition(instance, "STARTING");
-                submit(instance, () -> runPower(id, "STARTING", "RUNNING", current -> {
-                    Optional<String> ip = manager.resume(current);
-                    if (ip.isEmpty()) {
-                        startContainer(current);
-                        return;
-                    }
-                    recordIp(id, ip.get());
-                }));
+                submit(instance, () -> runPower(id, "STARTING", "RUNNING", this::startOrResume));
             }
             case "STOP", "SOFTSTOP" -> {
                 if (Set.of("STOPPED", "STOPPING").contains(state)) {
@@ -695,6 +736,518 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         cancelUserData(id);
         submit(instance, () -> runTerminate(id, workRequestId));
         return workRequestId;
+    }
+
+    // ── Boot volumes ───────────────────────────────────────────────────────────
+
+    /** ListBootVolumes; every filter is optional (list_boot_volumes_request_response.go). */
+    public synchronized List<StoredBootVolume> listBootVolumes(String availabilityDomain, String compartmentId) {
+        purgeExpired();
+        return bootVolumes.scan(k -> true).stream()
+                .filter(bv -> compartmentId == null || compartmentId.equals(bv.compartmentId()))
+                .filter(bv -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(bv.availabilityDomain()))
+                .sorted(Timestamps.byTime(StoredBootVolume::timeCreated).thenComparing(StoredBootVolume::id))
+                .toList();
+    }
+
+    /**
+     * UpdateBootVolumeDetails: the name, the tags, the size and the performance. A boot volume only
+     * grows (inferred from Oracle's resizing documentation); nothing backs the size.
+     */
+    public synchronized StoredBootVolume updateBootVolume(String id, Map<String, Object> details, String ifMatch) {
+        StoredBootVolume volume = getBootVolume(id);
+        Etags.checkIfMatch(ifMatch, etagOf(volume));
+        if (!"AVAILABLE".equals(volume.lifecycleState())) {
+            throw OciException.incorrectState("Boot volume " + id + " is " + volume.lifecycleState());
+        }
+        Map<String, Object> d = details != null ? details : Map.of();
+        String displayName = ComputeRequests.string(d, "displayName");
+        Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
+        Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Long size = ComputeRequests.longValue(d, "sizeInGBs");
+        if (size != null) {
+            requireVolumeSize(size, "sizeInGBs");
+            if (size < volume.sizeInGBs()) {
+                throw OciException.invalidParameter("A boot volume cannot shrink: sizeInGBs " + size + " is below "
+                        + volume.sizeInGBs());
+            }
+        }
+        Long vpus = ComputeRequests.longValue(d, "vpusPerGB");
+        if (vpus != null) {
+            requireVpus(vpus);
+        }
+        StoredBootVolume updated = volume.withChanges(displayName != null ? displayName : volume.displayName(),
+                size != null ? size : volume.sizeInGBs(), vpus != null ? vpus : volume.vpusPerGB(),
+                freeformTags != null ? freeformTags : volume.freeformTags(),
+                definedTags != null ? definedTags : volume.definedTags());
+        bootVolumes.put(id, updated);
+        return updated;
+    }
+
+    /**
+     * DeleteBootVolume: TERMINATED at once, and in real mode its committed image is removed. A boot
+     * volume attached to an instance is 409 IncorrectState; deleting a TERMINATED one changes nothing.
+     */
+    public synchronized void deleteBootVolume(String id, String ifMatch) {
+        StoredBootVolume volume = getBootVolume(id);
+        Etags.checkIfMatch(ifMatch, etagOf(volume));
+        if ("TERMINATED".equals(volume.lifecycleState())) {
+            return;
+        }
+        Optional<StoredBootVolumeAttachment> attached = liveBootAttachment(id);
+        if (attached.isPresent()) {
+            throw OciException.incorrectState("Boot volume " + id + " is attached to instance "
+                    + attached.get().instanceId());
+        }
+        bootVolumes.put(id, volume.withLifecycleState("TERMINATED"));
+        if (realMode()) {
+            removeBootImage(id);
+        }
+    }
+
+    /** The AVAILABLE boot volume a launch with {@code sourceType: bootVolume} names, checked. */
+    private StoredBootVolume launchableBootVolume(Map<String, Object> sourceRequest, String availabilityDomain) {
+        String bootVolumeId = ComputeRequests.requireString(sourceRequest, "bootVolumeId", "sourceDetails.bootVolumeId");
+        StoredBootVolume volume = bootVolumes.get(bootVolumeId)
+                .filter(bv -> !"TERMINATED".equals(bv.lifecycleState()))
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: boot volume " + bootVolumeId));
+        if (!availabilityDomain.equalsIgnoreCase(volume.availabilityDomain())) {
+            throw OciException.invalidParameter("Boot volume " + bootVolumeId + " is in "
+                    + volume.availabilityDomain() + ", not " + availabilityDomain);
+        }
+        Optional<StoredBootVolumeAttachment> attached = liveBootAttachment(bootVolumeId);
+        if (attached.isPresent()) {
+            throw OciException.conflict("Boot volume " + bootVolumeId + " is attached to instance "
+                    + attached.get().instanceId());
+        }
+        return volume;
+    }
+
+    private Optional<StoredBootVolumeAttachment> liveBootAttachment(String bootVolumeId) {
+        return bootVolumeAttachments.scan(k -> true).stream()
+                .filter(ba -> bootVolumeId.equals(ba.bootVolumeId()) && "ATTACHED".equals(ba.lifecycleState()))
+                .findFirst();
+    }
+
+    private void removeBootImage(String bootVolumeId) {
+        lifecycle.execute(bootVolumeId, () -> {
+            try {
+                manager.removeBootVolume(bootVolumeId);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove the image of boot volume {0}: {1}", bootVolumeId, e.getMessage());
+            }
+        });
+    }
+
+    // ── Block volumes ──────────────────────────────────────────────────────────
+
+    /**
+     * CreateVolume: AVAILABLE at once. A volume made from a backup, a replica or another volume is
+     * not emulated. Without a size it gets {@link #DEFAULT_VOLUME_GBS} (inferred from Oracle's
+     * documentation, as are the size and performance bounds).
+     */
+    public synchronized StoredVolume createVolume(Map<String, Object> details) {
+        Map<String, Object> d = details != null ? details : Map.of();
+        String compartmentId = ComputeRequests.requireString(d, "compartmentId");
+        if (d.get("sourceDetails") != null || d.get("volumeBackupId") != null) {
+            throw OciException.notImplemented("Creating a volume from a backup, a replica or another volume is not"
+                    + " emulated by floci-oci");
+        }
+        String availabilityDomain = ComputeRequests.requireString(d, "availabilityDomain");
+        if (!knownAvailabilityDomain.test(availabilityDomain)) {
+            throw OciException.invalidParameter("Unknown availability domain: " + availabilityDomain);
+        }
+        Long sizeInGBs = ComputeRequests.longValue(d, "sizeInGBs");
+        Long sizeInMBs = ComputeRequests.longValue(d, "sizeInMBs");
+        long size = sizeInGBs != null ? sizeInGBs
+                : sizeInMBs != null ? Math.ceilDiv(sizeInMBs, 1024L) : DEFAULT_VOLUME_GBS;
+        requireVolumeSize(size, sizeInGBs != null || sizeInMBs == null ? "sizeInGBs" : "sizeInMBs");
+        Long vpus = ComputeRequests.longValue(d, "vpusPerGB");
+        if (vpus != null) {
+            requireVpus(vpus);
+        }
+        Object autoTune = d.get("isAutoTuneEnabled");
+        Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
+        Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Instant now = clock.instant();
+        StoredVolume volume = new StoredVolume();
+        volume.setId(Ocids.generate("volume", ociContext.realm(), ociContext.regionCode()));
+        volume.setCompartmentId(compartmentId);
+        volume.setAvailabilityDomain(availabilityDomain);
+        String displayName = ComputeRequests.string(d, "displayName");
+        volume.setDisplayName(displayName != null ? displayName : "volume" + NAME_STAMP.format(now));
+        volume.setSizeInGBs(size);
+        volume.setVpusPerGB(vpus != null ? vpus : 10L);
+        volume.setKmsKeyId(ComputeRequests.string(d, "kmsKeyId"));
+        volume.setAutoTuneEnabled(autoTune instanceof Boolean enabled ? enabled : false);
+        volume.setFreeformTags(freeformTags != null ? freeformTags : new LinkedHashMap<>());
+        volume.setDefinedTags(definedTags != null ? definedTags : new LinkedHashMap<>());
+        volume.setLifecycleState("AVAILABLE");
+        volume.setTimeCreated(now.toString());
+        volume.setEtag(Etags.newEtag());
+        volumes.put(volume.getId(), volume);
+        LOG.infov("createVolume {0} ({1}), {2} GB", volume.getDisplayName(), volume.getId(), String.valueOf(size));
+        return volume;
+    }
+
+    public synchronized StoredVolume getVolume(String id) {
+        return volumes.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                "Authorization failed or requested resource not found: volume " + id));
+    }
+
+    /** ListVolumes; every filter is optional (list_volumes_request_response.go). */
+    public synchronized List<StoredVolume> listVolumes(String compartmentId, String availabilityDomain,
+                                                       String displayName, String lifecycleState, String sortBy,
+                                                       String sortOrder) {
+        Comparator<StoredVolume> order = order(sortBy, sortOrder, StoredVolume::getDisplayName,
+                StoredVolume::getTimeCreated);
+        return volumes.scan(k -> true).stream()
+                .filter(v -> compartmentId == null || compartmentId.equals(v.getCompartmentId()))
+                .filter(v -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(v.getAvailabilityDomain()))
+                .filter(v -> displayName == null || displayName.equals(v.getDisplayName()))
+                .filter(v -> lifecycleState == null || lifecycleState.equals(v.getLifecycleState()))
+                .sorted(order)
+                .toList();
+    }
+
+    /** UpdateVolumeDetails: the name, the tags, the size (it only grows) and the performance. */
+    public synchronized StoredVolume updateVolume(String id, Map<String, Object> details, String ifMatch) {
+        StoredVolume volume = getVolume(id);
+        Etags.checkIfMatch(ifMatch, volume.getEtag());
+        if (!"AVAILABLE".equals(volume.getLifecycleState())) {
+            throw OciException.incorrectState("Volume " + id + " is " + volume.getLifecycleState());
+        }
+        Map<String, Object> d = details != null ? details : Map.of();
+        String displayName = ComputeRequests.string(d, "displayName");
+        Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
+        Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
+        Long size = ComputeRequests.longValue(d, "sizeInGBs");
+        if (size != null) {
+            requireVolumeSize(size, "sizeInGBs");
+            if (size < volume.getSizeInGBs()) {
+                throw OciException.invalidParameter("A volume cannot shrink: sizeInGBs " + size + " is below "
+                        + volume.getSizeInGBs());
+            }
+        }
+        Long vpus = ComputeRequests.longValue(d, "vpusPerGB");
+        if (vpus != null) {
+            requireVpus(vpus);
+        }
+        Object autoTune = d.get("isAutoTuneEnabled");
+        if (displayName != null) {
+            volume.setDisplayName(displayName);
+        }
+        if (freeformTags != null) {
+            volume.setFreeformTags(freeformTags);
+        }
+        if (definedTags != null) {
+            volume.setDefinedTags(definedTags);
+        }
+        if (size != null) {
+            volume.setSizeInGBs(size);
+        }
+        if (vpus != null) {
+            volume.setVpusPerGB(vpus);
+        }
+        if (autoTune instanceof Boolean enabled) {
+            volume.setAutoTuneEnabled(enabled);
+        }
+        volume.setEtag(Etags.newEtag());
+        volumes.put(id, volume);
+        return volume;
+    }
+
+    /**
+     * DeleteVolume: TERMINATED at once; in real mode its Docker volume is removed. A volume that is
+     * still attached is 409 IncorrectState; deleting a TERMINATED one changes nothing.
+     */
+    public synchronized void deleteVolume(String id, String ifMatch) {
+        StoredVolume volume = getVolume(id);
+        Etags.checkIfMatch(ifMatch, volume.getEtag());
+        if ("TERMINATED".equals(volume.getLifecycleState())) {
+            return;
+        }
+        Optional<StoredVolumeAttachment> attached = volumeAttachments.scan(k -> true).stream()
+                .filter(va -> id.equals(va.volumeId()) && va.isLive())
+                .findFirst();
+        if (attached.isPresent()) {
+            throw OciException.incorrectState("Volume " + id + " is attached to instance " + attached.get().instanceId());
+        }
+        volume.setLifecycleState("TERMINATED");
+        volume.setEtag(Etags.newEtag());
+        volumes.put(id, volume);
+        if (realMode()) {
+            lifecycle.execute(id, () -> {
+                try {
+                    manager.removeVolume(id);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not remove the Docker volume of volume {0}: {1}", id, e.getMessage());
+                }
+            });
+        }
+    }
+
+    private static void requireVolumeSize(long size, String field) {
+        if (size < MIN_VOLUME_GBS || size > MAX_VOLUME_GBS) {
+            throw OciException.invalidParameter(field + " must give a size between " + MIN_VOLUME_GBS + " and "
+                    + MAX_VOLUME_GBS + " GB: " + size);
+        }
+    }
+
+    private static void requireVpus(long vpus) {
+        if (vpus < 0 || vpus > MAX_VPUS_PER_GB || vpus % 10 != 0) {
+            throw OciException.invalidParameter("vpusPerGB must be a multiple of 10 from 0 to " + MAX_VPUS_PER_GB
+                    + ": " + vpus);
+        }
+    }
+
+    // ── Volume attachments ─────────────────────────────────────────────────────
+
+    /** What AttachVolume and DetachVolume return: the attachment and its work request. */
+    public record AttachmentChange(StoredVolumeAttachment attachment, String workRequestId) {
+    }
+
+    /**
+     * AttachVolume. The attachment is ATTACHED at once in mock mode and for a STOPPED instance, whose
+     * next START mounts the volume. For a RUNNING instance in real mode it is ATTACHING while the
+     * container is created again from its committed filesystem with the volume mounted, which
+     * restarts its processes: Docker cannot add a mount to a running container.
+     */
+    public synchronized AttachmentChange attachVolume(Map<String, Object> details) {
+        Map<String, Object> d = details != null ? details : Map.of();
+        String type = ComputeRequests.requireString(d, "type");
+        String attachmentType = switch (type) {
+            case "paravirtualized", "iscsi", "emulated" -> type;
+            case "service_determined" -> "paravirtualized";
+            case "nvme" -> throw OciException.notImplemented("nvme volume attachments are not emulated by floci-oci");
+            default -> throw OciException.invalidParameter("Invalid type: " + type);
+        };
+        String instanceId = ComputeRequests.requireString(d, "instanceId");
+        String volumeId = ComputeRequests.requireString(d, "volumeId");
+        purgeExpired();
+        StoredInstance instance = instances.get(instanceId)
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: instance " + instanceId));
+        if (!Set.of("RUNNING", "STOPPED").contains(instance.getLifecycleState())) {
+            throw incorrectState(instance);
+        }
+        StoredVolume volume = volumes.get(volumeId)
+                .filter(v -> !"TERMINATED".equals(v.getLifecycleState()))
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: volume " + volumeId));
+        if (!volume.getAvailabilityDomain().equalsIgnoreCase(instance.getAvailabilityDomain())) {
+            throw OciException.invalidParameter("Volume " + volumeId + " is in " + volume.getAvailabilityDomain()
+                    + " and instance " + instanceId + " in " + instance.getAvailabilityDomain());
+        }
+        boolean shareable = Boolean.TRUE.equals(d.get("isShareable"));
+        boolean readOnly = Boolean.TRUE.equals(d.get("isReadOnly"));
+        for (StoredVolumeAttachment existing : volumeAttachments.scan(k -> true)) {
+            if (existing.isLive() && volumeId.equals(existing.volumeId())
+                    && (instanceId.equals(existing.instanceId()) || !shareable || !existing.shareable())) {
+                throw OciException.conflict("Volume " + volumeId + " is already attached to instance "
+                        + existing.instanceId());
+            }
+        }
+        List<StoredVolumeAttachment> onInstance = attachmentsOf(instanceId).stream()
+                .filter(StoredVolumeAttachment::isLive).toList();
+        String device = ComputeRequests.string(d, "device");
+        if (device != null) {
+            if (!DEVICE.matcher(device).matches()) {
+                throw OciException.invalidParameter("Invalid device: " + device);
+            }
+            for (StoredVolumeAttachment existing : onInstance) {
+                if (device.equals(existing.device())) {
+                    throw OciException.conflict("Device " + device + " is in use on instance " + instanceId);
+                }
+            }
+        } else {
+            device = nextDevice(onInstance);
+        }
+        boolean pending = realMode() && "RUNNING".equals(instance.getLifecycleState());
+        String id = Ocids.generate("volumeattachment", ociContext.realm(), ociContext.regionCode());
+        List<StoredWorkRequest.Resource> resources = List.of(attachmentResource("CREATED", id));
+        String workRequestId = pending
+                ? workRequests.inProgress(WR_SERVICE, "AttachVolume", instance.getCompartmentId(), resources)
+                : workRequests.succeeded(WR_SERVICE, "AttachVolume", instance.getCompartmentId(), resources);
+        StoredVolumeAttachment attachment = new StoredVolumeAttachment(id, instanceId, volumeId,
+                instance.getCompartmentId(), instance.getAvailabilityDomain(), attachmentType, device,
+                ComputeRequests.string(d, "displayName"), readOnly, shareable,
+                Boolean.TRUE.equals(d.get("isPvEncryptionInTransitEnabled")),
+                MOUNT_ROOT + device.substring(device.lastIndexOf('/') + 1), pending ? "ATTACHING" : "ATTACHED",
+                clock.instant().toString(), pending ? workRequestId : null);
+        volumeAttachments.put(id, attachment);
+        LOG.infov("attachVolume {0} to {1} at {2}", volumeId, instanceId, attachment.mountPath());
+        if (pending) {
+            // The container is created again, which ends a user_data script still running in it.
+            cancelUserData(instanceId);
+            submit(instance, () -> runRemount(instanceId));
+        }
+        return new AttachmentChange(attachment, workRequestId);
+    }
+
+    public synchronized StoredVolumeAttachment getVolumeAttachment(String id) {
+        return volumeAttachments.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                "Authorization failed or requested resource not found: volume attachment " + id));
+    }
+
+    /** ListVolumeAttachments: {@code compartmentId} is mandatory, the other filters optional. */
+    public synchronized List<StoredVolumeAttachment> listVolumeAttachments(String compartmentId,
+                                                                           String availabilityDomain,
+                                                                           String instanceId, String volumeId) {
+        requireCompartment(compartmentId);
+        purgeExpired();
+        return volumeAttachments.scan(k -> true).stream()
+                .filter(va -> compartmentId.equals(va.compartmentId()))
+                .filter(va -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(va.availabilityDomain()))
+                .filter(va -> instanceId == null || instanceId.equals(va.instanceId()))
+                .filter(va -> volumeId == null || volumeId.equals(va.volumeId()))
+                .sorted(Timestamps.byTime(StoredVolumeAttachment::timeCreated).thenComparing(StoredVolumeAttachment::id))
+                .toList();
+    }
+
+    /**
+     * DetachVolume: DETACHED at once in mock mode and for a STOPPED instance; for a RUNNING instance
+     * in real mode DETACHING while its container is created again without the volume. Detaching a
+     * DETACHED attachment changes nothing; one still ATTACHING or DETACHING is 409 IncorrectState.
+     */
+    public synchronized String detachVolume(String id, String ifMatch) {
+        StoredVolumeAttachment attachment = getVolumeAttachment(id);
+        Etags.checkIfMatch(ifMatch, etagOf(attachment));
+        List<StoredWorkRequest.Resource> resources = List.of(attachmentResource("DELETED", id));
+        if ("DETACHED".equals(attachment.lifecycleState())) {
+            return workRequests.succeeded(WR_SERVICE, "DetachVolume", attachment.compartmentId(), resources);
+        }
+        if (!"ATTACHED".equals(attachment.lifecycleState())) {
+            throw OciException.incorrectState("Volume attachment " + id + " is " + attachment.lifecycleState());
+        }
+        StoredInstance instance = instances.get(attachment.instanceId()).orElse(null);
+        boolean pending = realMode() && instance != null && "RUNNING".equals(instance.getLifecycleState());
+        String workRequestId = pending
+                ? workRequests.inProgress(WR_SERVICE, "DetachVolume", attachment.compartmentId(), resources)
+                : workRequests.succeeded(WR_SERVICE, "DetachVolume", attachment.compartmentId(), resources);
+        volumeAttachments.put(id, attachment.withState(pending ? "DETACHING" : "DETACHED",
+                pending ? workRequestId : null));
+        LOG.infov("detachVolume {0} from {1}", attachment.volumeId(), attachment.instanceId());
+        if (pending) {
+            cancelUserData(instance.getId());
+            submit(instance, () -> runRemount(instance.getId()));
+        }
+        return workRequestId;
+    }
+
+    /**
+     * Creates the RUNNING instance's container again with the volumes its attachments now name, from
+     * a commit of its filesystem, then settles its ATTACHING and DETACHING attachments. When that
+     * fails they go back to where they were, and a container that is gone is created again as it
+     * was. An instance that stopped meanwhile mounts the volumes on its next START.
+     */
+    private void runRemount(String id) {
+        StoredInstance current = snapshot(id);
+        if (current == null || !"RUNNING".equals(current.getLifecycleState())) {
+            settleAttachments(id, true);
+            return;
+        }
+        try {
+            manager.commitBootVolume(current);
+            startContainer(current);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not change the volumes of compute instance {0}", id);
+            settleAttachments(id, false);
+            if (manager.resume(current).isEmpty()) {
+                try {
+                    startContainer(current);
+                } catch (RuntimeException again) {
+                    LOG.warnv("Could not start compute instance {0} again: {1}", id, again.getMessage());
+                }
+            }
+            return;
+        }
+        settleAttachments(id, true);
+    }
+
+    /**
+     * Ends the instance's pending attachment changes: ATTACHING becomes ATTACHED and DETACHING
+     * DETACHED when {@code succeeded}, and the other way round when not.
+     */
+    private synchronized void settleAttachments(String instanceId, boolean succeeded) {
+        for (StoredVolumeAttachment attachment : attachmentsOf(instanceId)) {
+            String settled = switch (attachment.lifecycleState()) {
+                case "ATTACHING" -> succeeded ? "ATTACHED" : "DETACHED";
+                case "DETACHING" -> succeeded ? "DETACHED" : "ATTACHED";
+                default -> null;
+            };
+            if (settled != null) {
+                closeAttachmentWorkRequest(attachment, succeeded,
+                        "The volumes of the instance container could not be changed");
+                volumeAttachments.put(attachment.id(), attachment.withState(settled, null));
+            }
+        }
+    }
+
+    private void closeAttachmentWorkRequest(StoredVolumeAttachment attachment, boolean succeeded, String reason) {
+        if (attachment.workRequestId() == null) {
+            return;
+        }
+        StoredInstance instance = instances.get(attachment.instanceId()).orElse(null);
+        String tenancyId = instance != null ? instance.getTenancyId() : ociContext.tenancyId();
+        String region = instance != null ? instance.getRegion() : ociContext.region();
+        if (succeeded) {
+            workRequests.finish(tenancyId, region, attachment.workRequestId(), "SUCCEEDED");
+        } else {
+            workRequests.finish(tenancyId, region, attachment.workRequestId(), "FAILED",
+                    List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", reason)));
+        }
+    }
+
+    private List<StoredVolumeAttachment> attachmentsOf(String instanceId) {
+        return volumeAttachments.scan(k -> true).stream()
+                .filter(va -> instanceId.equals(va.instanceId()))
+                .toList();
+    }
+
+    /** The attachments whose volumes the instance's next container mounts: ATTACHING and ATTACHED. */
+    private List<StoredVolumeAttachment> mountedAttachments(String instanceId) {
+        return attachmentsOf(instanceId).stream()
+                .filter(va -> "ATTACHING".equals(va.lifecycleState()) || "ATTACHED".equals(va.lifecycleState()))
+                .sorted(Comparator.comparing(StoredVolumeAttachment::mountPath))
+                .toList();
+    }
+
+    private synchronized boolean mountsChanged(StoredInstance instance) {
+        Set<String> wanted = new HashSet<>();
+        for (StoredVolumeAttachment attachment : mountedAttachments(instance.getId())) {
+            wanted.add(attachment.id());
+        }
+        List<String> mounted = instance.getMountedAttachmentIds();
+        return !wanted.equals(new HashSet<>(mounted != null ? mounted : List.of()));
+    }
+
+    /** The first of {@code /dev/oracleoci/oraclevdb} to {@code oraclevdz} no live attachment uses (inferred). */
+    private static String nextDevice(List<StoredVolumeAttachment> onInstance) {
+        Set<String> used = new HashSet<>();
+        for (StoredVolumeAttachment attachment : onInstance) {
+            used.add(attachment.device());
+        }
+        for (char letter = 'b'; letter <= 'z'; letter++) {
+            String device = DEVICE_PREFIX + letter;
+            if (!used.contains(device)) {
+                return device;
+            }
+        }
+        throw OciException.limitExceeded("No free device path is left on the instance");
+    }
+
+    /**
+     * The etag of a boot volume or a volume attachment, derived from its whole state, so it changes
+     * with every change of the record without storing one.
+     */
+    static String etagOf(Record record) {
+        return Integer.toHexString(record.hashCode());
+    }
+
+    private static StoredWorkRequest.Resource attachmentResource(String actionType, String id) {
+        return WorkRequestService.resource("volumeattachment", actionType, id, API_PREFIX + "/volumeAttachments/" + id);
     }
 
     // ── Metadata service ───────────────────────────────────────────────────────
@@ -814,21 +1367,34 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
     }
 
-    /** Creates and provisions the container of {@code instance} and records its address and port. */
+    /**
+     * Creates and provisions the container of {@code instance}, with the volumes of its ATTACHING and
+     * ATTACHED volume attachments mounted, and records its address, port and mounts.
+     */
     private void startContainer(StoredInstance instance) {
         ComputeCatalog.Image image = ComputeCatalog.IMAGES.stream()
                 .filter(i -> i.id(ociContext.realm(), ociContext.regionCode()).equals(instance.getImageId()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("Unknown image " + instance.getImageId()));
+        List<StoredVolumeAttachment> mounted;
+        synchronized (this) {
+            mounted = mountedAttachments(instance.getId());
+        }
+        List<ComputeInstanceManager.VolumeMount> mounts = mounted.stream()
+                .map(va -> new ComputeInstanceManager.VolumeMount(va.volumeId(), va.mountPath(), va.readOnly()))
+                .toList();
         ComputeInstanceManager.Started started = manager.start(instance,
-                image, ComputeRequests.map(instance.getAttributes(), "shapeConfig"));
+                image, ComputeRequests.map(instance.getAttributes(), "shapeConfig"), mounts);
+        List<String> mountedIds = mounted.stream().map(StoredVolumeAttachment::id).toList();
         synchronized (this) {
             instances.get(instance.getId()).ifPresent(stored -> {
                 stored.setDockerName(manager.containerName(stored));
                 stored.setSshHostPort(started.sshHostPort());
+                stored.setMountedAttachmentIds(new ArrayList<>(mountedIds));
                 instances.put(stored.getId(), stored);
             });
             instance.setSshHostPort(started.sshHostPort());
+            instance.setMountedAttachmentIds(new ArrayList<>(mountedIds));
         }
         if (started.privateIp() != null) {
             recordIp(instance.getId(), started.privateIp());
@@ -910,6 +1476,26 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         cleanUp(current);
     }
 
+    /**
+     * START and the restart of a RUNNING instance: the stopped container is started again, unless
+     * its mounts no longer match the instance's volume attachments, or it is gone; then it is
+     * created again from its committed boot volume.
+     */
+    private void startOrResume(StoredInstance current) {
+        if (mountsChanged(current)) {
+            manager.commitBootVolume(current);
+            startContainer(current);
+            settleAttachments(current.getId(), true);
+            return;
+        }
+        Optional<String> ip = manager.resume(current);
+        if (ip.isEmpty()) {
+            startContainer(current);
+            return;
+        }
+        recordIp(current.getId(), ip.get());
+    }
+
     @FunctionalInterface
     private interface PowerStep {
         void run(StoredInstance instance);
@@ -920,12 +1506,24 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (current == null) {
             return;
         }
+        boolean preserve = Boolean.TRUE.equals(current.getAttributes().get("preserveBootVolume"));
+        if (preserve) {
+            try {
+                manager.commitBootVolume(current);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not keep the filesystem of compute instance {0} on its preserved boot volume: {1}",
+                        id, e.getMessage());
+            }
+        }
         RuntimeException failure = null;
         try {
             manager.remove(current);
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove the container of compute instance {0}: {1}", id, e.getMessage());
             failure = e;
+        }
+        if (failure == null && !preserve) {
+            removeBootImage(current.getBootVolumeId());
         }
         synchronized (this) {
             StoredInstance instance = instances.get(id).orElse(null);
@@ -957,6 +1555,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .ifPresent(va -> vnicAttachments.put(va.id(), va.withLifecycleState("DETACHED")));
         bootVolumeAttachments.get(instance.getBootVolumeAttachmentId())
                 .ifPresent(ba -> bootVolumeAttachments.put(ba.id(), ba.withLifecycleState("DETACHED", now)));
+        for (StoredVolumeAttachment attachment : attachmentsOf(instance.getId())) {
+            if (attachment.isLive()) {
+                closeAttachmentWorkRequest(attachment, false, "The instance was terminated");
+                volumeAttachments.put(attachment.id(), attachment.withState("DETACHED", null));
+            }
+        }
+        instance.setMountedAttachmentIds(new ArrayList<>());
         if (!preserveBootVolume) {
             bootVolumes.get(instance.getBootVolumeId())
                     .ifPresent(bv -> bootVolumes.put(bv.id(), bv.withLifecycleState("TERMINATED")));
@@ -1039,14 +1644,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
             case "RUNNING", "STARTING" -> {
                 transition(instance, "STARTING");
-                submit(instance, () -> runPower(id, "STARTING", "RUNNING", current -> {
-                    Optional<String> ip = manager.resume(current);
-                    if (ip.isEmpty()) {
-                        startContainer(current);
-                        return;
-                    }
-                    recordIp(id, ip.get());
-                }));
+                submit(instance, () -> runPower(id, "STARTING", "RUNNING", this::startOrResume));
             }
             case "STOPPING" -> submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
             default -> {
@@ -1080,6 +1678,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             if ("TERMINATED".equals(instance.getLifecycleState()) && instance.getTimeTerminated() != null
                     && Instant.parse(instance.getTimeTerminated()).isBefore(cutoff)) {
                 instances.delete(instance.getId());
+                for (StoredVolumeAttachment attachment : attachmentsOf(instance.getId())) {
+                    volumeAttachments.delete(attachment.id());
+                }
                 vnicAttachments.delete(instance.getVnicAttachmentId());
                 bootVolumeAttachments.delete(instance.getBootVolumeAttachmentId());
                 bootVolumes.get(instance.getBootVolumeId())

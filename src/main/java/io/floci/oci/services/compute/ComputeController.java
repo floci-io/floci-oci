@@ -1,11 +1,14 @@
 package io.floci.oci.services.compute;
 
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.services.compute.model.StoredVnicAttachment;
+import io.floci.oci.services.compute.model.StoredVolume;
+import io.floci.oci.services.compute.model.StoredVolumeAttachment;
 import io.floci.oci.services.identity.CompartmentValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -162,7 +165,136 @@ public class ComputeController {
     @GET
     @Path("/bootVolumes/{bootVolumeId}")
     public Response getBootVolume(@PathParam("bootVolumeId") String id) {
-        return Response.ok(bootVolumeWire(service.getBootVolume(id))).build();
+        StoredBootVolume volume = service.getBootVolume(id);
+        return Response.ok(bootVolumeWire(volume)).header("etag", ComputeService.etagOf(volume)).build();
+    }
+
+    @GET
+    @Path("/bootVolumes")
+    public Response listBootVolumes(@QueryParam("availabilityDomain") String availabilityDomain,
+                                    @QueryParam("compartmentId") String compartmentId,
+                                    @QueryParam("limit") Integer limit,
+                                    @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listBootVolumes(availabilityDomain, compartmentId).stream()
+                .map(ComputeController::bootVolumeWire).toList(), limit, page);
+    }
+
+    @PUT
+    @Path("/bootVolumes/{bootVolumeId}")
+    public Response updateBootVolume(@PathParam("bootVolumeId") String id, @HeaderParam("if-match") String ifMatch,
+                                     Map<String, Object> body) {
+        StoredBootVolume volume = service.updateBootVolume(id, body, ifMatch);
+        return Response.ok(bootVolumeWire(volume)).header("etag", ComputeService.etagOf(volume)).build();
+    }
+
+    @DELETE
+    @Path("/bootVolumes/{bootVolumeId}")
+    public Response deleteBootVolume(@PathParam("bootVolumeId") String id, @HeaderParam("if-match") String ifMatch) {
+        service.deleteBootVolume(id, ifMatch);
+        return Response.noContent().build();
+    }
+
+    // ── Block volumes ──────────────────────────────────────────────────────────
+
+    @POST
+    @Path("/volumes")
+    public Response createVolume(Map<String, Object> body) {
+        String compartmentId = ComputeRequests.string(body, "compartmentId");
+        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            StoredVolume volume = service.createVolume(body);
+            return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+        }
+    }
+
+    @GET
+    @Path("/volumes/{volumeId}")
+    public Response getVolume(@PathParam("volumeId") String id) {
+        StoredVolume volume = service.getVolume(id);
+        return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+    }
+
+    @GET
+    @Path("/volumes")
+    public Response listVolumes(@QueryParam("compartmentId") String compartmentId,
+                                @QueryParam("availabilityDomain") String availabilityDomain,
+                                @QueryParam("displayName") String displayName,
+                                @QueryParam("lifecycleState") String lifecycleState,
+                                @QueryParam("sortBy") String sortBy,
+                                @QueryParam("sortOrder") String sortOrder,
+                                @QueryParam("limit") Integer limit,
+                                @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listVolumes(compartmentId, availabilityDomain, displayName, lifecycleState, sortBy,
+                sortOrder).stream().map(ComputeController::volumeWire).toList(), limit, page);
+    }
+
+    @PUT
+    @Path("/volumes/{volumeId}")
+    public Response updateVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch,
+                                 Map<String, Object> body) {
+        StoredVolume volume = service.updateVolume(id, body, ifMatch);
+        return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+    }
+
+    @DELETE
+    @Path("/volumes/{volumeId}")
+    public Response deleteVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch) {
+        service.deleteVolume(id, ifMatch);
+        return Response.noContent().build();
+    }
+
+    /**
+     * GetVolumeBackupPolicyAssetAssignment: volume backup policies are not emulated, so no volume has
+     * one. The Terraform provider reads it back after every volume read.
+     */
+    @GET
+    @Path("/volumeBackupPolicyAssignments")
+    public Response getVolumeBackupPolicyAssetAssignment(@QueryParam("assetId") String assetId,
+                                                         @QueryParam("limit") Integer limit,
+                                                         @QueryParam("page") String page) {
+        if (assetId == null || assetId.isBlank()) {
+            throw OciException.missingParameter("Missing required parameter: assetId");
+        }
+        return paged(List.of(), limit, page);
+    }
+
+    // ── Volume attachments ─────────────────────────────────────────────────────
+
+    @POST
+    @Path("/volumeAttachments")
+    public Response attachVolume(Map<String, Object> body) {
+        ComputeService.AttachmentChange attached = service.attachVolume(body);
+        return Response.ok(volumeAttachmentWire(attached.attachment()))
+                .header("etag", ComputeService.etagOf(attached.attachment()))
+                .header(WORK_REQUEST_ID, attached.workRequestId())
+                .build();
+    }
+
+    @GET
+    @Path("/volumeAttachments/{volumeAttachmentId}")
+    public Response getVolumeAttachment(@PathParam("volumeAttachmentId") String id) {
+        StoredVolumeAttachment attachment = service.getVolumeAttachment(id);
+        return Response.ok(volumeAttachmentWire(attachment)).header("etag", ComputeService.etagOf(attachment)).build();
+    }
+
+    @GET
+    @Path("/volumeAttachments")
+    public Response listVolumeAttachments(@QueryParam("compartmentId") String compartmentId,
+                                          @QueryParam("availabilityDomain") String availabilityDomain,
+                                          @QueryParam("instanceId") String instanceId,
+                                          @QueryParam("volumeId") String volumeId,
+                                          @QueryParam("limit") Integer limit,
+                                          @QueryParam("page") String page) {
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listVolumeAttachments(compartmentId, availabilityDomain, instanceId, volumeId).stream()
+                .map(ComputeController::volumeAttachmentWire).toList(), limit, page);
+    }
+
+    @DELETE
+    @Path("/volumeAttachments/{volumeAttachmentId}")
+    public Response detachVolume(@PathParam("volumeAttachmentId") String id, @HeaderParam("if-match") String ifMatch) {
+        return Response.noContent().header(WORK_REQUEST_ID, service.detachVolume(id, ifMatch)).build();
     }
 
     // ── Images and shapes ──────────────────────────────────────────────────────
@@ -295,10 +427,69 @@ public class ComputeController {
         json.put("sizeInGBs", volume.sizeInGBs());
         json.put("sizeInMBs", volume.sizeInGBs() * 1024);
         json.put("vpusPerGB", volume.vpusPerGB());
+        json.put("isAutoTuneEnabled", false);
         json.put("freeformTags", volume.freeformTags());
         json.put("definedTags", volume.definedTags());
         json.put("systemTags", Map.of());
         json.put("timeCreated", volume.timeCreated());
+        return json;
+    }
+
+    /** Volume (volume.go). */
+    static Map<String, Object> volumeWire(StoredVolume volume) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", volume.getId());
+        json.put("availabilityDomain", volume.getAvailabilityDomain());
+        json.put("compartmentId", volume.getCompartmentId());
+        json.put("displayName", volume.getDisplayName());
+        json.put("isHydrated", true);
+        if (volume.getKmsKeyId() != null) {
+            json.put("kmsKeyId", volume.getKmsKeyId());
+        }
+        json.put("lifecycleState", volume.getLifecycleState());
+        json.put("sizeInGBs", volume.getSizeInGBs());
+        json.put("sizeInMBs", volume.getSizeInGBs() * 1024);
+        json.put("vpusPerGB", volume.getVpusPerGB());
+        json.put("isAutoTuneEnabled", Boolean.TRUE.equals(volume.getAutoTuneEnabled()));
+        json.put("blockVolumeReplicas", List.of());
+        json.put("autotunePolicies", List.of());
+        json.put("freeformTags", volume.getFreeformTags());
+        json.put("definedTags", volume.getDefinedTags());
+        json.put("systemTags", Map.of());
+        json.put("timeCreated", volume.getTimeCreated());
+        return json;
+    }
+
+    /**
+     * VolumeAttachment (volume_attachment.go), by {@code attachmentType}. An iSCSI attachment's
+     * mandatory {@code ipv4}, {@code iqn} and {@code port} describe no real target; their values are
+     * inferred.
+     */
+    static Map<String, Object> volumeAttachmentWire(StoredVolumeAttachment attachment) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("attachmentType", attachment.attachmentType());
+        json.put("id", attachment.id());
+        json.put("availabilityDomain", attachment.availabilityDomain());
+        json.put("compartmentId", attachment.compartmentId());
+        json.put("instanceId", attachment.instanceId());
+        json.put("volumeId", attachment.volumeId());
+        json.put("device", attachment.device());
+        if (attachment.displayName() != null) {
+            json.put("displayName", attachment.displayName());
+        }
+        json.put("isReadOnly", attachment.readOnly());
+        json.put("isShareable", attachment.shareable());
+        json.put("isPvEncryptionInTransitEnabled", attachment.pvEncryptionInTransitEnabled());
+        json.put("isMultipath", false);
+        json.put("isVolumeCreatedDuringLaunch", false);
+        json.put("lifecycleState", attachment.lifecycleState());
+        json.put("timeCreated", attachment.timeCreated());
+        if ("iscsi".equals(attachment.attachmentType())) {
+            json.put("ipv4", "169.254.2.2");
+            json.put("iqn", "iqn.2015-12.com.oracleiaas:" + attachment.id().substring(attachment.id().lastIndexOf('.') + 1));
+            json.put("port", 3260);
+            json.put("isAgentAutoIscsiLoginEnabled", false);
+        }
         return json;
     }
 
