@@ -76,6 +76,8 @@ class ComputeInstancePrincipalsTest {
         clock.advance(ComputeInstancePrincipals.LEAF_VALIDITY.minus(Duration.ofMinutes(30)));
         ComputeInstancePrincipals.Leaf renewed = principals.leaf(instance);
         assertNotEquals(first.certificatePem(), renewed.certificatePem());
+        assertEquals(first.privateKeyPem(), renewed.privateKeyPem(),
+                "a renewal keeps the key, so cert.pem and key.pem read across it still match");
 
         instance.setCompartmentId("ocid1.compartment.oc1..moved");
         assertEquals("ocid1.compartment.oc1..moved", principals.leaf(instance).compartmentId());

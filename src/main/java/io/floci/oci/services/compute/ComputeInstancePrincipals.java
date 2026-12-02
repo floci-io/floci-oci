@@ -96,6 +96,9 @@ public class ComputeInstancePrincipals implements Resettable {
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Leaf> leaves = new ConcurrentHashMap<>();
+    // One key per instance for the life of the process: a renewal changes only the certificate, so a
+    // guest that reads cert.pem and key.pem on either side of a renewal still gets a matching pair.
+    private final Map<String, KeyPair> keys = new ConcurrentHashMap<>();
     private volatile Authority authority;
 
     public ComputeInstancePrincipals() {
@@ -113,7 +116,7 @@ public class ComputeInstancePrincipals implements Resettable {
 
     /**
      * The instance's current leaf, issued again when it is within {@link #LEAF_RENEWAL} of expiring or
-     * the instance moved compartments.
+     * the instance moved compartments. A renewed leaf certifies the same key.
      */
     public Leaf leaf(StoredInstance instance) {
         return leaves.compute(instance.getId(), (id, current) -> {
@@ -130,6 +133,7 @@ public class ComputeInstancePrincipals implements Resettable {
     @Override
     public void clear() {
         leaves.clear();
+        keys.clear();
     }
 
     /**
@@ -226,7 +230,7 @@ public class ComputeInstancePrincipals implements Resettable {
 
     private Leaf issue(StoredInstance instance, Instant now) {
         try {
-            KeyPair keys = rsaKeys();
+            KeyPair instanceKeys = keys.computeIfAbsent(instance.getId(), id -> rsaKeysUnchecked());
             X500NameBuilder subject = new X500NameBuilder(BCStyle.INSTANCE)
                     .addRDN(BCStyle.CN, commonName(instance.getId()))
                     .addRDN(BCStyle.OU, "opc-certtype:instance")
@@ -236,12 +240,12 @@ public class ComputeInstancePrincipals implements Resettable {
             Instant notAfter = now.plus(LEAF_VALIDITY);
             Authority ca = authority();
             X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(ca.certificate(), serial(),
-                    Date.from(now.minus(Duration.ofMinutes(5))), Date.from(notAfter), subject.build(), keys.getPublic())
+                    Date.from(now.minus(Duration.ofMinutes(5))), Date.from(notAfter), subject.build(), instanceKeys.getPublic())
                     .addExtension(Extension.basicConstraints, true, new BasicConstraints(false))
                     .addExtension(Extension.keyUsage, true,
                             new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
             X509Certificate certificate = sign(builder, ca.keys());
-            return new Leaf(pem(certificate), pem(keys.getPrivate()), notAfter, instance.getCompartmentId());
+            return new Leaf(pem(certificate), pem(instanceKeys.getPrivate()), notAfter, instance.getCompartmentId());
         } catch (GeneralSecurityException | IOException | OperatorCreationException e) {
             throw new IllegalStateException("Could not issue the instance certificate of " + instance.getId(), e);
         }
@@ -293,6 +297,14 @@ public class ComputeInstancePrincipals implements Resettable {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048, random);
         return generator.generateKeyPair();
+    }
+
+    private KeyPair rsaKeysUnchecked() {
+        try {
+            return rsaKeys();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Could not make an RSA key", e);
+        }
     }
 
     private BigInteger serial() {
