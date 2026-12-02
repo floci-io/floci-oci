@@ -48,6 +48,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     /** The token endpoint the OCIR data plane advertises in its Bearer challenge. */
     public static final String OCIR_TOKEN_PATH = "20180419/docker/token";
 
+    /** The auth service's X.509 federation endpoint, which instance principals exchange certificates at. */
+    public static final String INSTANCE_PRINCIPAL_FEDERATION_PATH = "v1/x509";
+
     /** The internal root a gateway hostname's requests are rewritten onto, without its leading slash. */
     public static final String API_GATEWAY_ROOT = "_apigw/";
 
@@ -185,6 +188,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 || relative.equals(OCIR_TOKEN_PATH)
                 // The instance metadata service is called from inside an instance, with "Bearer Oracle".
                 || relative.startsWith("opc/")
+                // Instance principal federation is signed with the instance certificate's key under a
+                // keyId that names no API key; the endpoint verifies it against the certificate itself.
+                || relative.equals(INSTANCE_PRINCIPAL_FEDERATION_PATH)
                 || ONS_SUBSCRIPTION_LINK.matcher(relative).matches();
     }
 }

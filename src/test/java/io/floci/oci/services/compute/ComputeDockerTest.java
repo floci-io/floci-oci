@@ -159,6 +159,29 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(5)
+    void anSdkInsideTheInstanceAuthenticatesAsAnInstancePrincipal() throws Exception {
+        String base = "http://host.docker.internal:" + RestAssured.port;
+        String cert = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
+                base + "/opc/v2/identity/cert.pem");
+        assertTrue(cert.startsWith("-----BEGIN CERTIFICATE-----"), "the metadata service serves the leaf: " + cert);
+        String install = docker("exec", container(), "sh", "-c",
+                "unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME; (command -v pip3 >/dev/null || dnf install -y -q python3-pip)"
+                        + " >/tmp/pip.log 2>&1 && pip3 install -q oci >>/tmp/pip.log 2>&1 && echo installed"
+                        + " || tail -5 /tmp/pip.log");
+        assumeTrue(install.contains("installed"), "could not install the OCI Python SDK in the guest: " + install);
+        String script = String.join("\n",
+                "import oci, sys",
+                "signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner(federation_endpoint=sys.argv[1] + '/v1/x509')",
+                "client = oci.core.ComputeClient(config={}, signer=signer, service_endpoint=sys.argv[1])",
+                "print(client.get_instance(sys.argv[2]).data.id)",
+                "print(signer.get_claim('tenant'))");
+        String output = docker("exec", "-e", "FLOCI_SCRIPT=" + script, container(), "sh", "-c",
+                "printf '%b' \"$FLOCI_SCRIPT\" > /tmp/ip.py && python3 /tmp/ip.py " + base + " " + instanceId + " 2>&1");
+        assertTrue(output.contains(instanceId), "an instance principal reads its own instance: " + output);
+    }
+
+    @Test
     @Order(10)
     void anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount() throws Exception {
         volumeId = given().contentType("application/json")

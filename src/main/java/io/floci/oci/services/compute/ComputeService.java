@@ -203,7 +203,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         serviceRegistry.register(ServiceDescriptor.builder("compute")
                 .enabled(config.services().compute().enabled())
                 .storageKey("compute")
-                .resourceClasses(ComputeController.class, ComputeMetadataController.class)
+                .resourceClasses(ComputeController.class, ComputeMetadataController.class,
+                        ComputeFederationController.class)
                 .build());
         if (realMode() && config.services().compute().enabled()) {
             restartPersisted();
@@ -1271,6 +1272,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             return Optional.empty();
         }
         return matches.stream().findFirst();
+    }
+
+    /**
+     * The instance {@code instanceId} of {@code tenancyId} when it is not TERMINATING or TERMINATED,
+     * in any region: the caller an instance principal certificate names.
+     */
+    public synchronized Optional<StoredInstance> liveInstance(String tenancyId, String instanceId) {
+        return TenancyAwareStorageBackend.scanAll(instances).stream()
+                .filter(i -> instanceId.equals(i.getId()) && tenancyId.equals(i.getTenancyId()))
+                .filter(i -> !GONE.contains(i.getLifecycleState()))
+                .findFirst();
     }
 
     // ── Background work ────────────────────────────────────────────────────────

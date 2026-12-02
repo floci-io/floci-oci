@@ -143,6 +143,7 @@ public class ComputeInstanceManager {
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, instance.getId(),
                             instance.getCompartmentId(), instance.getRegion()))
                     .withEnv("OCI_METADATA_BASE_URL", metadataBaseUrl())
+                    .withEnv("OCI_SDK_AUTH_CLIENT_REGION_URL", reachableEndpoint.baseUrl())
                     .withCmd(List.of("tail", "-f", "/dev/null"))
                     .withPortBinding(SSH_PORT, hostPort);
             if (config.services().compute().metadataProxy()) {

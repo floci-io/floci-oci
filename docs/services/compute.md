@@ -18,7 +18,8 @@ floci-oci serves it on port 4599 with the other services.
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
 | Catalog | `GetImage`, `ListImages`, `ListShapes` |
 | Work requests | `GetWorkRequest`, `ListWorkRequestErrors`, `ListWorkRequestLogs` on `/20160918/workRequests/{id}`, `/errors` and `/logs` (logs are always empty) |
-| Metadata service | `GET /opc/v1/...` and `/opc/v2/...`: `instance/`, `instance/<field>`, `instance/metadata/<key>`, `instance/regionInfo/<key>`, `vnics/` |
+| Metadata service | `GET /opc/v1/...` and `/opc/v2/...`: `instance/`, `instance/<field>`, `instance/metadata/<key>`, `instance/regionInfo/<key>`, `vnics/`, `identity/cert.pem`, `identity/key.pem`, `identity/intermediate.pem` |
+| Instance principals | The auth service's X.509 federation, `POST /v1/x509` |
 
 Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or the top-level
 `subnetId`). Networking serves it on `GetVnic` and `UpdateVnic` (see
@@ -67,6 +68,7 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
   floci-oci runs on the host of Docker Desktop, a container's requests reach it from the VM's
   address, not the container's, and the metadata service answers `404`; run floci-oci in a
   container on the same network.
+- **Instance principals.** See [Instance principals](#instance-principals) below.
 - **Power actions.** `STOP` and `SOFTSTOP` stop the container (`STOPPING`, then `STOPPED`),
   `START` starts it again and restarts `sshd` and the relay (`STARTING`, then `RUNNING`), and
   `RESET` and `SOFTRESET` restart it. A container that is gone is created again on `START`; its
@@ -111,6 +113,42 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 With `FLOCI_OCI_SERVICES_COMPUTE_MOCK=true` nothing touches Docker: instances are `RUNNING` as
 soon as they are launched, power actions and terminate take effect at once, the VNIC gets the
 next free address of its subnet, and volume attachments are `ATTACHED` or `DETACHED` at once.
+
+## Instance principals
+
+An SDK inside an instance can authenticate as the instance, as on OCI
+(`InstancePrincipalsAuthenticationDetailsProvider` in Java, `InstancePrincipalsSecurityTokenSigner`
+in Python, `auth.InstancePrincipalConfigurationProvider()` in Go):
+
+1. The SDK reads `identity/cert.pem`, `identity/key.pem` and `identity/intermediate.pem` from the
+   metadata service. floci-oci is the certificate authority: an RSA key made at its start signs a
+   leaf certificate per instance, valid for 24 hours and issued again an hour before it expires or
+   when the instance changes compartment. The leaf's subject carries `OU=opc-tenant:<tenancy>`,
+   where all three SDKs read the tenancy, and `OU=opc-instance:` and `OU=opc-compartment:`. The key
+   is an unencrypted PKCS#1 PEM.
+2. The SDK posts the certificate and a fresh session public key to the auth service,
+   `https://auth.<region>.oraclecloud.com/v1/x509`. floci-oci serves `/v1/x509` on its own port.
+   Inside an instance, `OCI_SDK_AUTH_CLIENT_REGION_URL` is set to floci-oci's address, which the Go
+   SDK reads; with Python pass `federation_endpoint="http://<floci-oci>/v1/x509"`, and with Java
+   `.federationEndpoint("http://<floci-oci>")`. The answer is `{"token": "<JWT>"}` for a certificate
+   floci-oci issued to an instance that is not `TERMINATING` or `TERMINATED`, and
+   `401 NotAuthenticated` otherwise.
+3. The SDK signs every request with `keyId="ST$<token>"`. The token's `tenant` is the instance's
+   tenancy and its `sub` the instance OCID, so requests reach the instance's tenancy and name the
+   instance as their caller. Point the SDK's clients at floci-oci as usual.
+
+With `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION` on (`known-keys` or `strict`), the `/v1/x509` request
+must be signed with the leaf certificate's key under the keyId the SDKs build,
+`<tenancy>/fed-x509/<SHA-1 fingerprint>` (Python) or `<tenancy>/fed-x509-sha256/<SHA-256
+fingerprint>` (Go, Java), and its body must match its `x-content-sha256`; requests made with the token
+must verify against its `jwk` claim, the session key, as every security token does (see
+[Identity](identity.md)). The token's own signature, made with floci-oci's key, is not checked,
+the same as Oracle-issued tokens. Not covered: IAM policies (dynamic groups and `request.principal`
+conditions are not evaluated), the intermediate certificates the SDK sends (ignored), and
+`purpose` (ignored, so delegation and service-principal purposes get an ordinary instance token).
+The token's claims besides `tenant`, `sub` and `jwk`, its one-hour lifetime and the `401` answers
+are inferred. A restart of floci-oci makes a new authority key, so SDKs fetch new certificates when
+their token next renews.
 
 ## Wire notes
 
@@ -232,6 +270,5 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   volumes above); on real OCI it does not.
 - Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
-  and pools, console connections and history, instance
-  principals (`/opc/v2/identity/*` is `404`), secondary VNICs, custom images, `ChangeInstanceCompartment`,
+  and pools, console connections and history, secondary VNICs, custom images, `ChangeInstanceCompartment`,
   `#cloud-config` user data, IPv6.

@@ -151,6 +151,9 @@ requests, the OCIR registry protocol and the Notifications subscription links) a
   reads as the session key. The JWT's own signature is **not** verified, because Oracle's token
   issuer key is not available, so anyone can mint a token naming any tenancy. Resource principal
   tokens, which carry `res_tenant` instead of `tenant`, name no caller and are not verified.
+  Instance principal tokens, which floci-oci issues itself, are verified the same way: against
+  their `jwk`, the session key the SDK sent to `/v1/x509`. That exchange is itself checked against
+  the instance certificate (see [Compute](compute.md#instance-principals)).
 
 **Not covered:** SigV4 on the Amazon S3 Compatibility API is never verified, because a Customer
 Secret Key's secret is returned once and not stored. OCIR `docker login` checks the password against
