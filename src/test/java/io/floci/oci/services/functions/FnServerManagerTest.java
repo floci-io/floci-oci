@@ -55,7 +55,7 @@ class FnServerManagerTest {
         lenient().when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
         lenient().when(config.docker().logMaxSize()).thenReturn("10m");
         lenient().when(config.docker().logMaxFile()).thenReturn("3");
-        lenient().when(config.services().functions().serverImage()).thenReturn("fnproject/fnserver:latest");
+        lenient().when(config.services().functions().serverImage()).thenReturn("fnproject/fnserver:0.3.770");
         lenient().when(config.services().functions().serverBasePort()).thenReturn(8080);
         lenient().when(config.services().functions().serverMaxPort()).thenReturn(8099);
         lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());

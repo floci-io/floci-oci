@@ -46,7 +46,7 @@ class AutonomousDatabaseContainerManagerTest {
 
     private static final String ID = "ocid1.autonomousdatabase.oc1.iad.aaaaaaaaaaaaaaaaaaaaaaabcdefghijklmnop";
     private static final String NAME = "floci-oci-adb-abcdefghijklmnop";
-    private static final String IMAGE = "container-registry.oracle.com/database/adb-free:latest-26ai";
+    private static final String IMAGE = "container-registry.oracle.com/database/adb-free:26.11.3.1-26ai";
     private static final String PASSWORD = "Welcome12345#";
 
     private EmulatorConfig config;

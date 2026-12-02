@@ -250,7 +250,7 @@ floci-oci runs a real container where in-process emulation would not be faithful
 
 | Service | Default image | What is real |
 |---|---|---|
-| Functions | `fnproject/fnserver:latest` | The open-source engine OCI Functions is built on. Your function image runs for real: fnserver spawns it as a sibling container and speaks the FDK http-stream contract |
+| Functions | `fnproject/fnserver:0.3.770` | The open-source engine OCI Functions is built on. Your function image runs for real: fnserver spawns it as a sibling container and speaks the FDK http-stream contract |
 | OKE | `rancher/k3s:v1.30.1-k3s1` | Real local Kubernetes cluster execution via a k3s sidecar container with dynamic host port mapping (`6443..6543`) and named data volume `/var/lib/rancher/k3s` |
 | Streaming | `redpandadata/redpanda:v24.2.7` | A Kafka broker per stream pool, holding its streams as topics, with the Kafka port on a host port from `19092..19191` and a named data volume. Kafka clients and the OCI API see the same messages at the same offsets |
 | Container Instances | `registry.k8s.io/pause:3.10` plus your images | Every container of an instance runs as a real container, joined to one pause container's network namespace so they share `localhost` and the VNIC's address |

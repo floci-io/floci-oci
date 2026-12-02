@@ -49,7 +49,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_MONITORING_ALARM_EVALUATION_INTERVAL_SECONDS` | `60` | Seconds between alarm evaluations (OCI evaluates once a minute) |
 | `FLOCI_OCI_SERVICES_NOTIFICATIONS_ENABLED` | `true` | Enable/disable Notifications (topics, subscriptions, message delivery) |
 | `FLOCI_OCI_SERVICES_FUNCTIONS_MOCK` | `false` | Skip the Fn sidecar; invocations return a synthetic body |
-| `FLOCI_OCI_SERVICES_FUNCTIONS_SERVER_IMAGE` | `fnproject/fnserver:latest` | Fn Project server image |
+| `FLOCI_OCI_SERVICES_FUNCTIONS_SERVER_IMAGE` | `fnproject/fnserver:0.3.770` | Fn Project server image |
 | `FLOCI_OCI_SERVICES_ARTIFACTS_ENABLED` | `true` | Enable/disable Container Registry (OCIR) |
 | `FLOCI_OCI_SERVICES_ARTIFACTS_MOCK` | `false` | Skip the registry sidecar; image lists are empty and `/v2/` answers 503 |
 | `FLOCI_OCI_SERVICES_ARTIFACTS_REGISTRY_IMAGE` | `registry:2` | Docker Distribution image for the OCIR data plane |
@@ -78,7 +78,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_MYSQL_READY_TIMEOUT_SECONDS` | `180` | How long a MySQL DB system may take to accept connections before it goes `FAILED` |
 | `FLOCI_OCI_SERVICES_DATABASE_ENABLED` | `true` | Enable/disable Autonomous Database |
 | `FLOCI_OCI_SERVICES_DATABASE_MOCK` | `false` | Emulate Autonomous Databases without containers: they become `AVAILABLE` at once. When `false`, each database runs in its own Autonomous Database Free container, which needs about 4 GB of memory |
-| `FLOCI_OCI_SERVICES_DATABASE_IMAGE` | `container-registry.oracle.com/database/adb-free:latest-26ai` | Autonomous Database Free image each database runs (about 12 GB, amd64; raise `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` for the first pull, or pull it beforehand) |
+| `FLOCI_OCI_SERVICES_DATABASE_IMAGE` | `container-registry.oracle.com/database/adb-free:26.11.3.1-26ai` | Autonomous Database Free image each database runs (about 12 GB, amd64; raise `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` for the first pull, or pull it beforehand) |
 | `FLOCI_OCI_SERVICES_DATABASE_BASE_PORT` | `11522` | First host port for Autonomous Database mTLS listeners (container port 1522) |
 | `FLOCI_OCI_SERVICES_DATABASE_MAX_PORT` | `11621` | Last host port for Autonomous Database mTLS listeners |
 | `FLOCI_OCI_SERVICES_DATABASE_READY_TIMEOUT_SECONDS` | `600` | How long an Autonomous Database container may take to report healthy before the database goes `UNAVAILABLE` |
