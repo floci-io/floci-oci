@@ -306,5 +306,64 @@
                 <maven.compiler.release>24</maven.compiler.release>
             </properties>
         </profile>
+        <!--
+            Quarkus keeps one augmented application per @TestProfile alive for the whole test JVM
+            (about 100 MB of heap and metaspace each), so running every profile in one fork grows
+            past 5 GB. The profile-heavy suites run in their own forks to bound that. Inactive
+            when -Dtest is given, because -Dtest overrides includes and every execution would
+            run the selected tests.
+        -->
+        <profile>
+            <id>split-test-jvms</id>
+            <activation>
+                <property>
+                    <name>!test</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>default-test</id>
+                                <configuration>
+                                    <excludes>
+                                        <exclude>**/*$*</exclude>
+                                        <exclude>**/*DisabledRestIntegrationTest.java</exclude>
+                                        <exclude>**/*DockerTest.java</exclude>
+                                    </excludes>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>disabled-service-tests</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <includes>
+                                        <include>**/*DisabledRestIntegrationTest.java</include>
+                                    </includes>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>docker-tests</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <includes>
+                                        <include>**/*DockerTest.java</include>
+                                    </includes>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 </project>
