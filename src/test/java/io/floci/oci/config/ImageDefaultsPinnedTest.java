@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,18 +28,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class ImageDefaultsPinnedTest {
 
     private static final Path APPLICATION_YML = Path.of("src/main/resources/application.yml");
-    /** A yml key ending in {@code image} ({@code image}, {@code server-image}, ...) and its value. */
-    private static final Pattern YML_IMAGE = Pattern.compile(
-            "^\\s*([A-Za-z0-9-]*image):\\s*\"?([^\"#\\s]+)\"?");
+    /** A yml key ending in {@code image} ({@code image}, {@code server-image}, ...) and the raw rest of the line. */
+    private static final Pattern YML_IMAGE = Pattern.compile("^\\s*([A-Za-z0-9-]*image):\\s*(.*)$");
 
     @Test
     void applicationYmlImageDefaultsArePinned() throws IOException {
         List<String> images = new ArrayList<>();
         for (String line : Files.readAllLines(APPLICATION_YML)) {
-            Matcher m = YML_IMAGE.matcher(line);
-            if (m.find()) {
-                images.add(m.group(1) + "=" + m.group(2));
-                assertPinned(m.group(2), "application.yml " + m.group(1));
+            Optional<Map.Entry<String, String>> image = ymlImage(line);
+            if (image.isPresent()) {
+                String key = image.get().getKey();
+                String value = image.get().getValue();
+                images.add(key + "=" + value);
+                assertPinned(value, "application.yml " + key);
             }
         }
         assertTrue(images.stream().anyMatch(i -> i.startsWith("server-image=")),
@@ -76,6 +79,72 @@ class ImageDefaultsPinnedTest {
             "busybox@sha256:0123456789abcdef"})
     void exactTagsAreAccepted(String image) {
         assertPinned(image, "sample");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "registry:latest",
+            "fnproject/fnserver",
+            "container-registry.oracle.com/database/adb-free:latest-26ai",
+            "mcr.microsoft.com/mssql/server:2025-latest"})
+    void movingTagsAreRejectedInEveryYmlQuotingStyle(String image) {
+        for (String line : quotingStyles("registry-image", image)) {
+            Map.Entry<String, String> parsed = ymlImage(line).orElseThrow(() -> new AssertionError("not parsed: " + line));
+            assertEquals("registry-image", parsed.getKey(), line);
+            assertEquals(image, parsed.getValue(), line);
+            assertThrows(AssertionError.class, () -> assertPinned(parsed.getValue(), line), line);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"registry:2", "fnproject/fnserver:0.3.770", "postgres:{major}-alpine"})
+    void exactTagsAreAcceptedInEveryYmlQuotingStyle(String image) {
+        for (String line : quotingStyles("image", image)) {
+            Map.Entry<String, String> parsed = ymlImage(line).orElseThrow(() -> new AssertionError("not parsed: " + line));
+            assertEquals(image, parsed.getValue(), line);
+            assertPinned(parsed.getValue(), line);
+        }
+    }
+
+    @Test
+    void linesWithoutAnImageValueAreSkipped() {
+        assertEquals(Optional.empty(), ymlImage("    image:"));
+        assertEquals(Optional.empty(), ymlImage("    image:   # set per service"));
+        assertEquals(Optional.empty(), ymlImage("    image-pull-timeout-seconds: 300"));
+        assertEquals(Optional.empty(), ymlImage("      # RNG into the image heap"));
+    }
+
+    private static List<String> quotingStyles(String key, String image) {
+        List<String> lines = new ArrayList<>();
+        for (String quoted : List.of(image, "\"" + image + "\"", "'" + image + "'")) {
+            lines.add("      " + key + ": " + quoted);
+            lines.add("      " + key + ": " + quoted + "  # a trailing comment");
+            lines.add("      " + key + ":    " + quoted + "   ");
+        }
+        return lines;
+    }
+
+    /**
+     * The key and scalar value of a yml line whose key ends in {@code image}, or empty when the line has no such
+     * key or no value. Matching single or double quotes are stripped and a trailing {@code # comment} is dropped.
+     */
+    static Optional<Map.Entry<String, String>> ymlImage(String line) {
+        Matcher m = YML_IMAGE.matcher(line);
+        if (!m.matches()) {
+            return Optional.empty();
+        }
+        String rest = m.group(2).trim();
+        String value;
+        if (rest.startsWith("\"") || rest.startsWith("'")) {
+            char quote = rest.charAt(0);
+            int close = rest.indexOf(quote, 1);
+            value = close < 0 ? rest.substring(1) : rest.substring(1, close);
+        } else {
+            int comment = rest.startsWith("#") ? 0 : rest.indexOf(" #");
+            value = comment < 0 ? rest : rest.substring(0, comment);
+        }
+        value = value.trim();
+        return value.isEmpty() ? Optional.empty() : Optional.of(Map.entry(m.group(1), value));
     }
 
     private static void collect(Class<?> iface, List<String> checked) {
