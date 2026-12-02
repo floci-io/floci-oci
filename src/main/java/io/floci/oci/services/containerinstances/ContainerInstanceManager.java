@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.function.UnaryOperator;
 
 /**
@@ -41,8 +42,9 @@ import java.util.function.UnaryOperator;
  * joins it with {@code --network container:<pause>}, the way containers of one OCI container
  * instance share localhost. Every volume of the instance is one named volume shared by the
  * containers that mount it: EMPTYDIR on disk, or on tmpfs for MEMORY, and CONFIGFILE seeded with
- * its files before any container starts, so {@code isReadOnly} is a read-only mount for each of
- * them. Flag-free mechanics only: the service decides when any of this runs.
+ * its files before any container starts, and an OCI_FSS_FILE_SYSTEM volume is the volume of its
+ * export, shared across instances, so {@code isReadOnly} is a read-only mount for each of them.
+ * Flag-free mechanics only: the service decides when any of this runs.
  */
 @ApplicationScoped
 public class ContainerInstanceManager {
@@ -53,6 +55,9 @@ public class ContainerInstanceManager {
     private static final int LOG_LIMIT_BYTES = 20 * 1024 * 1024;
     private static final Map<String, String> TMPFS = Map.of("type", "tmpfs", "device", "tmpfs");
     private static final String SEED_MOUNT = "/floci-config";
+    private static final String FSS = "OCI_FSS_FILE_SYSTEM";
+    /** fsGroup on a File Storage volume: rw-rw---- OR'd into the root's 0755, with setgid. */
+    private static final String FS_GROUP_PERMISSIONS = "2775";
 
     /** What Docker reports for one container. */
     record ContainerState(boolean running, Integer exitCode, Instant finishedAt, Instant startedAt) {
@@ -99,10 +104,42 @@ public class ContainerInstanceManager {
         return ContainerStorageHelper.dockerName(config, "ci-" + instance.getId() + "-" + safe + "-" + shortHash(volume));
     }
 
+    /**
+     * The Docker volume of a File Storage export: one per tenancy and export OCID, so every
+     * instance of the tenancy that mounts the export shares it, and it outlives them all, as a
+     * file system outlives the instances that mount it. floci-oci has no File Storage service, so
+     * the export's contents live only here.
+     */
+    String fssVolumeName(StoredContainerInstance instance, Map<String, Object> volume) {
+        Object export = volume.get("export") instanceof Map<?, ?> reference ? reference.get("id") : null;
+        return ContainerStorageHelper.dockerName(config, "ci-fss-"
+                + hash(instance.getTenancyId() + "/" + export, 8));
+    }
+
+    /** The Docker volumes of the instance's File Storage volumes. */
+    List<String> fssVolumeNames(StoredContainerInstance instance) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
+            if (FSS.equals(volume.get("volumeType"))) {
+                names.add(fssVolumeName(instance, volume));
+            }
+        }
+        return names;
+    }
+
+    /** Removes a File Storage export's volume (a state reset); one that is gone is fine. */
+    void removeFssVolume(String name) {
+        lifecycle.deleteVolume(name);
+    }
+
     private static String shortHash(String text) {
+        return hash(text, 4);
+    }
+
+    private static String hash(String text, int bytes) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest, 0, 4);
+            return HexFormat.of().formatHex(digest, 0, bytes);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is always available", e);
         }
@@ -436,11 +473,13 @@ public class ContainerInstanceManager {
             String mountPath = String.valueOf(mount.get("mountPath"));
             Map<String, Object> volume = volume(instance, String.valueOf(mount.get("volumeName")));
             boolean readOnly = Boolean.TRUE.equals(mount.get("isReadOnly"));
-            String volumeName = volumeName(instance, String.valueOf(volume.get("name")));
+            String volumeName = FSS.equals(volume.get("volumeType")) ? fssVolumeName(instance, volume)
+                    : volumeName(instance, String.valueOf(volume.get("name")));
             switch (String.valueOf(volume.get("volumeType"))) {
                 case "EMPTYDIR" -> lifecycle.ensureVolume(volumeName,
                         "MEMORY".equals(volume.get("backingStore")) ? TMPFS : Map.of());
                 case "CONFIGFILE" -> lifecycle.ensureVolume(volumeName);
+                case FSS -> ensureFssVolume(instance, volumeName);
                 default -> throw new IllegalStateException("unhandled volume type " + volume.get("volumeType"));
             }
             builder.withNamedVolume(volumeName, mountPath, readOnly);
@@ -450,6 +489,23 @@ public class ContainerInstanceManager {
         lifecycle.startCreated(id, spec);
         container.setDockerName(name);
         LOG.infov("Started container {0} of container instance {1}", container.getId(), instance.getId());
+    }
+
+    /**
+     * Creates the export's volume when it is new. With the instance's {@code fsGroup}, the volume
+     * root becomes owned by that group with setgid and its permission bits OR'd with
+     * {@code rw-rw----}, as the SDK describes fsGroup for volumes that support it; only the root is
+     * changed, once per volume while floci-oci runs (inferred: fsGroupChangePolicy is not told
+     * apart).
+     */
+    private void ensureFssVolume(StoredContainerInstance instance, String volumeName) {
+        if (instance.getAttributes().get("securityContext") instanceof Map<?, ?> podSecurity
+                && podSecurity.get("fsGroup") instanceof Number fsGroup) {
+            lifecycle.ensureSharedVolume(volumeName, OptionalInt.of(0), OptionalInt.of(fsGroup.intValue()),
+                    Optional.of(FS_GROUP_PERMISSIONS), config.services().containerinstances().helperImage());
+        } else {
+            lifecycle.ensureVolume(volumeName);
+        }
     }
 
     private void copyFiles(String containerId, Map<String, byte[]> files) {
@@ -640,13 +696,17 @@ public class ContainerInstanceManager {
     }
 
     /**
-     * Removes the containers, the pause container and the instance's volumes. What is already
-     * gone is fine; any other failure is thrown once everything has been tried.
+     * Removes the containers, the pause container and the instance's volumes, keeping the volumes
+     * of File Storage exports, which other instances may mount. What is already gone is fine; any
+     * other failure is thrown once everything has been tried.
      */
     void removePod(StoredContainerInstance instance, List<StoredContainer> containers) {
         Failures failures = new Failures();
         removeContainers(failures, instance, containers);
         for (Map<String, Object> volume : mapList(instance.getAttributes().get("volumes"))) {
+            if (FSS.equals(volume.get("volumeType"))) {
+                continue;
+            }
             String name = String.valueOf(volume.get("name"));
             failures.attempt(() -> lifecycle.deleteVolume(volumeName(instance, name)));
         }

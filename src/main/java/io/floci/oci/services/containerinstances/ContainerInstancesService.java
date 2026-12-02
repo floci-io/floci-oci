@@ -201,10 +201,14 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
         }
     }
 
-    /** Removes every pod and volume, then forgets every container instance and its VNICs. */
+    /**
+     * Removes every pod and volume, the File Storage export volumes too, then forgets every
+     * container instance and its VNICs.
+     */
     @Override
     public synchronized void clear() {
         Map<String, StoredContainer> everyContainer = realMode() ? containersById() : Map.of();
+        Set<String> fileSystems = new LinkedHashSet<>();
         for (StoredContainerInstance instance : TenancyAwareStorageBackend.scanAll(instances)) {
             if (realMode()) {
                 try {
@@ -212,6 +216,14 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not remove container instance {0}: {1}", instance.getId(), e.getMessage());
                 }
+                fileSystems.addAll(manager.fssVolumeNames(instance));
+            }
+        }
+        for (String volume : fileSystems) {
+            try {
+                manager.removeFssVolume(volume);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove File Storage volume {0}: {1}", volume, e.getMessage());
             }
         }
         instances.clear();
@@ -261,6 +273,9 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
                 ContainerInstancesRequests.objects(d, "volumes"));
         Set<String> volumeNames = new LinkedHashSet<>();
         volumes.forEach(volume -> volumeNames.add(String.valueOf(volume.get("name"))));
+        volumes.stream()
+                .filter(volume -> volume.get("subnetId") instanceof String)
+                .forEach(volume -> networkReferences.requireSubnet(String.valueOf(volume.get("subnetId"))));
         List<Map<String, Object>> containerDetails = ContainerInstancesRequests.objects(d, "containers");
         if (containerDetails.isEmpty()) {
             throw OciException.missingParameter("Missing required parameter: containers");

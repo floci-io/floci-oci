@@ -282,10 +282,53 @@ class ContainerInstancesDockerTest {
     }
 
     @Test
+    @Order(9)
+    void twoInstancesMountingOneFileStorageExportShareItsFiles() throws Exception {
+        String export = "ocid1.export.oc1.iad.dockertest" + System.nanoTime();
+        Map<String, Object> volume = Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.dockertest"),
+                "export", Map.of("ociFssExportType", "OCID", "id", export));
+
+        Map<String, Object> writer = baseDetails("ci-docker-fss-writer");
+        writer.put("volumes", List.of(volume));
+        writer.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "command", List.of("sh", "-c"),
+                "arguments", List.of("echo from-the-writer > /mnt/fss/hello; exec sleep 3600"),
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss")))));
+        Response first = createInstance(writer);
+        awaitWorkRequest(first.header("opc-work-request-id"), 120);
+
+        Map<String, Object> reader = baseDetails("ci-docker-fss-reader");
+        reader.put("volumes", List.of(volume));
+        reader.put("containers", List.of(Map.of("imageUrl", "busybox:1.36", "command", List.of("sleep", "3600"),
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/data", "isReadOnly", true)))));
+        Response second = createInstance(reader);
+        awaitWorkRequest(second.header("opc-work-request-id"), 120);
+
+        String app = runningContainer(second.path("containers[0].containerId"));
+        String read = "";
+        for (int i = 0; i < 20 && !read.contains("from-the-writer"); i++) {
+            read = docker("exec", app, "cat", "/data/hello");
+            Thread.sleep(500);
+        }
+        assertTrue(read.contains("from-the-writer"), "the second instance sees the first one's file: " + read);
+        assertTrue(docker("exec", app, "sh", "-c", "echo x > /data/new 2>&1 || true").contains("Read-only"),
+                "an isReadOnly File Storage mount is read-only");
+
+        String mounted = docker("inspect", "-f", "{{range .Mounts}}{{.Name}} {{end}}", app).trim();
+        deleteInstance(first.path("id"));
+        deleteInstance(second.path("id"));
+        assertTrue(docker("volume", "ls", "-q").contains(mounted),
+                "the export's volume outlives the instances that mounted it: " + mounted);
+    }
+
+    @Test
     @Order(99)
     void cleanup() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=containerinstances").lines().toList()) {
             docker("rm", "-f", id);
+        }
+        for (String volume : docker("volume", "ls", "-q").lines().filter(name -> name.contains("ci-fss-")).toList()) {
+            docker("volume", "rm", "-f", volume);
         }
     }
 

@@ -178,7 +178,7 @@ class ContainerInstancesServiceTest {
         assertRejected("InvalidParameter", d -> d.put("containerRestartPolicy", "SOMETIMES"));
         assertRejected("InvalidParameter", d -> d.put("vnics", List.of(Map.of("subnetId", SUBNET),
                 Map.of("subnetId", SUBNET))));
-        assertRejected("InvalidParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+        assertRejected("MissingParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
                 "volumeType", "OCI_FSS_FILE_SYSTEM"))));
         assertRejected("InvalidParameter", d -> d.put("containers", List.of(Map.of("imageUrl", "busybox",
                 "volumeMounts", List.of(Map.of("volumeName", "missing", "mountPath", "/data"))))));
@@ -546,6 +546,72 @@ class ContainerInstancesServiceTest {
         assertEquals(other, mock.get(id).getCompartmentId());
         assertEquals(other, mock.containersOf(mock.get(id)).get(0).getCompartmentId());
         assertEquals(1, mock.listContainers(other, id, null, null, null, null, null).size());
+    }
+
+    private static final String EXPORT = "ocid1.export.oc1.iad.unittestexport";
+    private static final String MOUNT_TARGET = "ocid1.mounttarget.oc1.iad.unittestmounttarget";
+
+    private static Map<String, Object> fssVolume() {
+        return Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID", "id", EXPORT));
+    }
+
+    @Test
+    void fileStorageVolumesAreValidatedAndReadBack() {
+        assertRejected("InvalidParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+                "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "IP", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID", "id", EXPORT)))));
+        assertRejected("MissingParameter", d -> d.put("volumes", List.of(Map.of("name", "fss",
+                "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET),
+                "export", Map.of("ociFssExportType", "OCID")))));
+        assertRejected("InvalidParameter", d -> {
+            Map<String, Object> volume = new HashMap<>(fssVolume());
+            volume.put("security", Map.of("auth", "KERBEROS"));
+            d.put("volumes", List.of(volume));
+        });
+
+        Map<String, Object> volume = new HashMap<>(fssVolume());
+        volume.put("security", Map.of("auth", "SYS", "isEncryptedInTransit", true));
+        volume.put("mountCommand", Map.of("mountOptions", List.of(Map.of("option", "nfsvers", "value", "3"))));
+        volume.put("subnetId", SUBNET);
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(volume));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss")))));
+        StoredContainerInstance instance = mock.create(d).instance();
+
+        Map<String, Object> read = ContainerInstanceManager.mapList(instance.getAttributes().get("volumes")).get(0);
+        assertEquals(Map.of("ociFssMountTargetType", "OCID", "id", MOUNT_TARGET), read.get("mountTarget"));
+        assertEquals(Map.of("ociFssExportType", "OCID", "id", EXPORT), read.get("export"));
+        assertEquals(Map.of("auth", "SYS", "isEncryptedInTransit", true), read.get("security"));
+        assertEquals(Map.of("mountOptions", List.of(Map.of("option", "nfsvers", "value", "3"))),
+                read.get("mountCommand"));
+        assertEquals(SUBNET, read.get("subnetId"));
+        verify(network, atLeast(2)).requireSubnet(SUBNET);
+    }
+
+    @Test
+    void aFileStorageVolumeOnAnUnknownSubnetIsRejected() {
+        String other = "ocid1.subnet.oc1.iad.unknown";
+        doThrow(OciException.relatedResourceNotAuthorizedOrNotFound("subnet")).when(network).requireSubnet(other);
+        Map<String, Object> volume = new HashMap<>(fssVolume());
+        volume.put("subnetId", other);
+        assertRejected("RelatedResourceNotAuthorizedOrNotFound", d -> d.put("volumes", List.of(volume)));
+    }
+
+    @Test
+    void clearRemovesTheFileStorageVolumesToo() {
+        Map<String, Object> d = details();
+        d.put("volumes", List.of(fssVolume()));
+        real.create(d);
+        when(manager.fssVolumeNames(any())).thenReturn(List.of("floci-oci-ci-fss-0011"));
+
+        real.clear();
+
+        verify(manager).removeFssVolume("floci-oci-ci-fss-0011");
     }
 
     @Test

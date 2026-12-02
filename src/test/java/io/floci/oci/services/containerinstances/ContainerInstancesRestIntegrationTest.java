@@ -321,6 +321,43 @@ class ContainerInstancesRestIntegrationTest {
     }
 
     @Test
+    void aFileStorageVolumeReadsBackAsAContainerOciFssVolume() {
+        Map<String, Object> d = details("it-fss");
+        d.put("volumes", List.of(Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.it"),
+                "export", Map.of("ociFssExportType", "OCID", "id", "ocid1.export.oc1.iad.it"),
+                "security", Map.of("auth", "SYS", "isEncryptedInTransit", false),
+                "subnetId", network.subnetId())));
+        d.put("containers", List.of(Map.of("imageUrl", "busybox:1.36",
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss")))));
+        Response created = given().contentType("application/json").body(d)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(200)
+                .body("volumes[0].volumeType", equalTo("OCI_FSS_FILE_SYSTEM"))
+                .body("volumes[0].mountTarget.ociFssMountTargetType", equalTo("OCID"))
+                .body("volumes[0].mountTarget.id", equalTo("ocid1.mounttarget.oc1.iad.it"))
+                .body("volumes[0].export.ociFssExportType", equalTo("OCID"))
+                .body("volumes[0].export.id", equalTo("ocid1.export.oc1.iad.it"))
+                .body("volumes[0].security.auth", equalTo("SYS"))
+                .body("volumes[0].subnetId", equalTo(network.subnetId()))
+                .extract().response();
+
+        given().when().get("/20210415/containerInstances/" + created.path("id"))
+            .then().statusCode(200).body("volumes[0].export.id", equalTo("ocid1.export.oc1.iad.it"));
+
+        Map<String, Object> noExport = details("it-fss-bad");
+        noExport.put("volumes", List.of(Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.it"))));
+        noExport.put("containers", List.of(Map.of("imageUrl", "busybox:1.36")));
+        given().contentType("application/json").body(noExport)
+            .when().post("/20210415/containerInstances")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"))
+                .body("message", equalTo("Missing required parameter: volumes.export"));
+    }
+
+    @Test
     void aReservedPrivateIpOrAnotherVcnsGroupIsRejected() {
         Map<String, Object> router = details("it-reserved");
         router.put("vnics", List.of(Map.of("subnetId", network.subnetId(), "privateIp", "10.0.0.1")));

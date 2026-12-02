@@ -146,7 +146,7 @@ final class ContainerInstancesRequests {
         }
     }
 
-    /** CreateContainerVolumeDetails, read as ContainerVolume: EMPTYDIR and CONFIGFILE. */
+    /** CreateContainerVolumeDetails, read as ContainerVolume: EMPTYDIR, CONFIGFILE and OCI_FSS_FILE_SYSTEM. */
     static List<Map<String, Object>> volumes(List<Map<String, Object>> requested) {
         List<Map<String, Object>> volumes = new ArrayList<>();
         Set<String> names = new LinkedHashSet<>();
@@ -190,13 +190,69 @@ final class ContainerInstancesRequests {
                     }
                     read.put("configs", configs);
                 }
-                case "OCI_FSS_FILE_SYSTEM" -> throw OciException.invalidParameter(
-                        "File Storage volumes (OCI_FSS_FILE_SYSTEM) are not supported by floci-oci: " + name);
+                case "OCI_FSS_FILE_SYSTEM" -> fssVolume(volume, read);
                 default -> throw OciException.invalidParameter("Invalid volumes.volumeType: " + type);
             }
             volumes.add(read);
         }
         return volumes;
+    }
+
+    /**
+     * CreateContainerOciFssVolumeDetails (oci-go-sdk/containerinstances/create_container_oci_fss_volume_details.go),
+     * read as ContainerOciFssVolume: the mount target and the export by OCID (the one
+     * {@code ociFssMountTargetType} and {@code ociFssExportType}), the optional {@code SYS}
+     * security, mount options and subnet.
+     */
+    private static void fssVolume(Map<String, Object> volume, Map<String, Object> read) {
+        read.put("mountTarget", byOcid(volume, "mountTarget", "ociFssMountTargetType"));
+        read.put("export", byOcid(volume, "export", "ociFssExportType"));
+        Map<String, Object> security = map(volume, "security");
+        if (security != null) {
+            String auth = requireString(security, "auth", "volumes.security.auth");
+            requireEnum(auth, Set.of("SYS"), "volumes.security.auth");
+            Map<String, Object> readSecurity = new LinkedHashMap<>();
+            readSecurity.put("auth", auth);
+            Object encrypted = security.get("isEncryptedInTransit");
+            if (encrypted != null) {
+                if (!(encrypted instanceof Boolean)) {
+                    throw OciException.invalidParameter("volumes.security.isEncryptedInTransit must be a boolean");
+                }
+                readSecurity.put("isEncryptedInTransit", encrypted);
+            }
+            read.put("security", readSecurity);
+        }
+        Map<String, Object> mountCommand = map(volume, "mountCommand");
+        if (mountCommand != null) {
+            List<Map<String, Object>> options = new ArrayList<>();
+            for (Map<String, Object> option : objects(mountCommand, "mountOptions")) {
+                Map<String, Object> readOption = new LinkedHashMap<>();
+                readOption.put("option", requireString(option, "option", "volumes.mountCommand.mountOptions.option"));
+                String value = string(option, "value");
+                if (value != null) {
+                    readOption.put("value", value);
+                }
+                options.add(readOption);
+            }
+            read.put("mountCommand", new LinkedHashMap<>(Map.of("mountOptions", options)));
+        }
+        String subnetId = string(volume, "subnetId");
+        if (subnetId != null) {
+            read.put("subnetId", subnetId);
+        }
+    }
+
+    private static Map<String, Object> byOcid(Map<String, Object> volume, String key, String discriminator) {
+        Map<String, Object> reference = map(volume, key);
+        if (reference == null) {
+            throw OciException.missingParameter("Missing required parameter: volumes." + key);
+        }
+        String type = requireString(reference, discriminator, "volumes." + key + "." + discriminator);
+        requireEnum(type, Set.of("OCID"), "volumes." + key + "." + discriminator);
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put(discriminator, type);
+        read.put("id", requireString(reference, "id", "volumes." + key + ".id"));
+        return read;
     }
 
     /**

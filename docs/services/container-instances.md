@@ -60,6 +60,18 @@ back for `oci_container_instances_container_instance`.
   appear at `<mountPath>/<path>/<fileName>`. A mount with `isReadOnly: true` is a read-only
   mount for every volume type. Volume names are case-sensitive: `Cache` and `cache` are two
   volumes. `subPath` is stored and returned but not applied.
+- **File Storage volumes.** floci-oci has no File Storage service, so an `OCI_FSS_FILE_SYSTEM`
+  volume is emulated as one named Docker volume per tenancy and export OCID (`export.id`):
+  every instance of the tenancy that mounts the same export shares its files, and the volume
+  outlives the instances, as a file system does; only a state reset removes it. The mount
+  target and export are taken by OCID as sent and not looked up (there is nothing to look them
+  up in), so two exports of one file system are two separate volumes. `security` and
+  `mountCommand` (NFS options, in-transit encryption) are stored and returned and have no
+  effect on a Docker volume; `subnetId`, when given, must exist in Networking. With the
+  instance's `securityContext.fsGroup`, the volume root is given to that group with the setgid
+  bit and `rw-rw----` added to its permissions, as the SDK describes; only the root is changed,
+  once per volume while floci-oci runs, so `fsGroupChangePolicy` makes no difference
+  (inferred).
 - **Work requests.** Create, delete, start, stop and restart return a work request that finishes
   when Docker has done the work; the instance is `CREATING` (or `UPDATING`, `DELETING`) until
   then. A pull or start failure leaves the instance `FAILED` with the error in
@@ -100,8 +112,8 @@ back for `oci_container_instances_container_instance`.
 - **Restarts of floci-oci.** A create that was running is marked `FAILED`; an `ACTIVE` instance
   is started again; a delete that was running finishes.
 - **State reset.** `POST /_floci/state/reset` removes the pods and volumes of every tenancy
-  and region. A create or start still running when the reset arrives removes what it started
-  once it finishes.
+  and region, File Storage export volumes included. A create or start still running when the
+  reset arrives removes what it started once it finishes.
 
 With `FLOCI_OCI_SERVICES_CONTAINERINSTANCES_MOCK=true` nothing touches Docker: instances and
 containers are `ACTIVE` as soon as they are created, work requests are `SUCCEEDED`, the VNIC gets
@@ -132,6 +144,8 @@ the security context and DNS settings are stored and returned only.
   requested `privateIp` cannot be one of the subnet's reserved addresses (`400
   InvalidParameter`, see [Networking](networking.md#vnics)).
 - A volume mount must name one of the instance's volumes.
+- An `OCI_FSS_FILE_SYSTEM` volume needs `mountTarget` and `export`, each with type `OCID` and an
+  `id` (`400 MissingParameter` or `InvalidParameter`); `security.auth` can only be `SYS`.
 - A start of an instance that is not `INACTIVE`, a stop or restart of one that is not `ACTIVE`,
   and a delete of one already `DELETING` or `DELETED` are `409 IncorrectState`.
 
@@ -153,8 +167,7 @@ A1), are not on that page: they follow the Compute shapes of the same series and
 
 ## Not emulated
 
-- `OCI_FSS_FILE_SYSTEM` volumes (`400 InvalidParameter`).
-- `fsGroupChangePolicy` is stored and returned; ownership of `EMPTYDIR` and `CONFIGFILE` volumes is not changed, as the SDK says fsGroup has no effect on ephemeral volumes.
+- `fsGroup` does not change the ownership of `EMPTYDIR` and `CONFIGFILE` volumes, as the SDK says it has no effect on ephemeral volumes.
 - `subPath` on a volume mount is stored and ignored.
 
 ## Quickstart

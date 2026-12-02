@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -256,6 +257,52 @@ class ContainerInstanceManagerTest {
         assertFalse(refused.healthy());
         assertEquals("TCP health check 1 of port 5432: failed with exit code 1", refused.details());
         assertEquals("TCP health check 1 of port 5432: timed out after 1s", timedOut.details());
+    }
+
+    private static Map<String, Object> fssVolume(String export) {
+        return Map.of("name", "shared", "volumeType", "OCI_FSS_FILE_SYSTEM",
+                "mountTarget", Map.of("ociFssMountTargetType", "OCID", "id", "ocid1.mounttarget.oc1.iad.mt"),
+                "export", Map.of("ociFssExportType", "OCID", "id", export));
+    }
+
+    @Test
+    void aFileStorageVolumeIsTheExportsVolumeSharedAcrossInstancesAndKeptOnDelete() {
+        StoredContainerInstance first = instance(List.of(fssVolume("ocid1.export.oc1.iad.a")));
+        first.setTenancyId("ocid1.tenancy.oc1..unit");
+        StoredContainerInstance second = instance(List.of(fssVolume("ocid1.export.oc1.iad.a")));
+        second.setId("ocid1.computecontainerinstance.oc1.iad.other");
+        second.setTenancyId("ocid1.tenancy.oc1..unit");
+        StoredContainerInstance otherExport = instance(List.of(fssVolume("ocid1.export.oc1.iad.b")));
+        otherExport.setTenancyId("ocid1.tenancy.oc1..unit");
+        StoredContainerInstance otherTenancy = instance(List.of(fssVolume("ocid1.export.oc1.iad.a")));
+        otherTenancy.setTenancyId("ocid1.tenancy.oc1..other");
+        String volume = manager.fssVolumeNames(first).get(0);
+        assertEquals(volume, manager.fssVolumeNames(second).get(0));
+        assertNotEquals(volume, manager.fssVolumeNames(otherExport).get(0));
+        assertNotEquals(volume, manager.fssVolumeNames(otherTenancy).get(0));
+
+        StoredContainer container = container(Map.of(
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss", "isReadOnly", true))));
+        manager.startPod(first, List.of(container), image -> image);
+        manager.removePod(first, List.of(container));
+
+        verify(lifecycle).ensureVolume(volume);
+        verify(spec).withNamedVolume(volume, "/mnt/fss", true);
+        verify(lifecycle, never()).deleteVolume(volume);
+    }
+
+    @Test
+    void fsGroupOwnsAFileStorageVolumeRootWithSetgid() {
+        lenient().when(config.services().containerinstances().helperImage()).thenReturn("busybox:1.36");
+        StoredContainerInstance instance = instance(List.of(fssVolume("ocid1.export.oc1.iad.a")));
+        instance.getAttributes().put("securityContext", Map.of("securityContextType", "LINUX", "fsGroup", 3000L));
+        StoredContainer container = container(Map.of(
+                "volumeMounts", List.of(Map.of("volumeName", "shared", "mountPath", "/mnt/fss"))));
+
+        manager.startPod(instance, List.of(container), image -> image);
+
+        verify(lifecycle).ensureSharedVolume(manager.fssVolumeNames(instance).get(0), OptionalInt.of(0),
+                OptionalInt.of(3000), Optional.of("2775"), "busybox:1.36");
     }
 
     @Test
