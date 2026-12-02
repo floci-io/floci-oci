@@ -890,6 +890,28 @@ class ComputeServiceTest {
     }
 
     @Test
+    void anImageALaunchHasNotCopiedYetCannotBeDeleted() {
+        StoredInstance source = real.launch(details()).instance();
+        StoredImage image = real.createImage(imageDetails(source.getId())).image();
+        ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
+                volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                task -> { });
+        StoredInstance launching = stalled.launch(launchFrom(image.getId())).instance();
+        assertEquals("PROVISIONING", launching.getLifecycleState());
+
+        OciException refused = assertThrows(OciException.class, () -> stalled.deleteImage(image.getId(), null));
+        assertEquals("IncorrectState", refused.getCode());
+        assertEquals(409, refused.getHttpStatus());
+        assertEquals("AVAILABLE", stalled.getImage(image.getId()).custom().getLifecycleState());
+        verify(manager, never()).removeCustomImage(anyString());
+
+        stalled.terminate(launching.getId(), null, false);
+        real.deleteImage(image.getId(), null);
+        assertEquals("DELETED", real.getImage(image.getId()).custom().getLifecycleState());
+    }
+
+    @Test
     void aRestartAbandonsAnImageStillBeingTaken() {
         StoredInstance source = real.launch(details()).instance();
         ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,

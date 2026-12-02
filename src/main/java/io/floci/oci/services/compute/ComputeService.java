@@ -899,7 +899,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * DeleteImage: DELETED at once, and in real mode its Docker image is removed. Instances launched
      * from it keep their files: each started from its own copy, its boot volume's image. An image
-     * still PROVISIONING is 409 IncorrectState; deleting a DELETED one changes nothing.
+     * still PROVISIONING, or one an accepted launch has not copied yet (the instance is still
+     * PROVISIONING), is 409 IncorrectState (inferred); deleting a DELETED one changes nothing.
      */
     public synchronized void deleteImage(String id, String ifMatch) {
         StoredImage image = ownImage(id);
@@ -909,6 +910,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         if ("PROVISIONING".equals(image.getLifecycleState())) {
             throw OciException.incorrectState("Image " + id + " is PROVISIONING");
+        }
+        Optional<StoredInstance> launching = instances.scan(k -> true).stream()
+                .filter(i -> id.equals(i.getImageId()) && "PROVISIONING".equals(i.getLifecycleState())
+                        && !launchedFromBootVolume(i))
+                .findFirst();
+        if (launching.isPresent()) {
+            throw OciException.incorrectState("Image " + id + " is still being copied to instance "
+                    + launching.get().getId() + ", which is PROVISIONING");
         }
         image.setLifecycleState("DELETED");
         image.setTimeDeleted(clock.instant().toString());

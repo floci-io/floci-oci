@@ -320,7 +320,8 @@ one like a platform image.
   work request). Both check `if-match`.
 - `DeleteImage` makes the image `DELETED` at once and removes its Docker image; the image stays
   readable as `DELETED`, and `ListImages` shows it only with `lifecycleState=DELETED` (inferred). An
-  image still `PROVISIONING` cannot be deleted (`409 IncorrectState`). A launch from a boot volume
+  image still `PROVISIONING` cannot be deleted, nor one that an instance launched from it and still
+  `PROVISIONING` has not copied yet (`409 IncorrectState`, inferred). A launch from a boot volume
   works after its image is deleted.
 - A platform image belongs to Oracle: `UpdateImage`, `DeleteImage` and `ChangeImageCompartment` on
   one are `404 NotAuthorizedOrNotFound` (inferred).
