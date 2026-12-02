@@ -399,7 +399,6 @@ public final class PolicyStatementParser {
                 tokens.add(new Token(TokenKind.QUOTED, statement.substring(i + 1, end), i));
                 i = end + 1;
             } else if (c == '/' && !startsValue(tokens)) {
-                // domain/name: outside a condition value, a slash separates an identity domain from a group.
                 tokens.add(new Token(TokenKind.PUNCTUATION, "/", i));
                 i++;
             } else if (c == '/') {
