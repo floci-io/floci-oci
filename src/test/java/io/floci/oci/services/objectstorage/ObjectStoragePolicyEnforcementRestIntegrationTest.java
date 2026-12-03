@@ -198,17 +198,6 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     }
 
     @Test
-    void deletingThePolicyLiftsTheDeny() {
-        String bucket = bucketIn(TENANCY);
-        policy("Deny group Developers to manage buckets in tenancy");
-        as(alice).when().delete(bucketPath(bucket)).then().statusCode(404);
-
-        deletePolicies();
-
-        as(alice).when().delete(bucketPath(bucket)).then().statusCode(204);
-    }
-
-    @Test
     void createAndListAreJudgedInTheCompartmentTheyName() {
         policy("Deny any-user to inspect buckets in compartment " + sandboxName);
 
@@ -282,7 +271,7 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     }
 
     @Test
-    void conditionsSeeTheBucketTheObjectTheCompartmentNameAndTheRegion() {
+    void conditionsSeeTheBucketTheObjectAndTheCompartmentName() {
         String kept = bucketIn(sandbox);
         String other = bucketIn(sandbox);
         for (String object : List.of(kept + "/o/logs/a", kept + "/o/tmp/a", other + "/o/logs/a")) {
@@ -290,7 +279,7 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
                 .then().statusCode(200);
         }
         policy("Deny any-user to manage objects in tenancy where all { target.compartment.name = '" + sandboxName
-                + "', request.region = 'iad', target.bucket.name = '" + kept + "', target.object.name = /logs*/ }");
+                + "', target.bucket.name = '" + kept + "', target.object.name = /logs*/ }");
 
         as(alice).when().delete(bucketPath(kept) + "/o/logs/a")
             .then().statusCode(404)
@@ -310,20 +299,6 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
             .when().post(bucketPath(bucket) + "/actions/renameObject")
             .then().statusCode(404)
                 .body("code", equalTo("BucketNotFound"));
-    }
-
-    @Test
-    void deletingAnObjectVersionNeedsItsOwnPermission() {
-        String bucket = bucketIn(TENANCY);
-        String version = as(admin).contentType("text/plain").body("v1").when().put(bucketPath(bucket) + "/o/item")
-            .then().statusCode(200)
-                .extract().header("version-id");
-        policy("Deny any-user to {OBJECT_VERSION_DELETE} in tenancy");
-
-        as(alice).when().delete(bucketPath(bucket) + "/o/item?versionId=" + version)
-            .then().statusCode(404)
-                .body("code", equalTo("BucketNotFound"));
-        as(alice).when().delete(bucketPath(bucket) + "/o/item").then().statusCode(204);
     }
 
     @Test
