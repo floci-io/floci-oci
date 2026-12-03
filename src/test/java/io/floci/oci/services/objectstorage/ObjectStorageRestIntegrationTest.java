@@ -58,6 +58,23 @@ class ObjectStorageRestIntegrationTest {
     }
 
     @Test
+    void denyPolicyRefusesNothingWhilePolicyEnforcementIsOff() {
+        String bucket = uniqueBucket("not-enforced");
+        createBucket(bucket);
+        String policy = given()
+            .contentType("application/json")
+            .body(Map.of("compartmentId", config.defaultTenancyId(), "name", "p-" + System.nanoTime(),
+                    "description", "d", "statements", List.of("Deny any-user to inspect all-resources in tenancy")))
+            .when().post("/20160918/policies")
+            .then().statusCode(200)
+                .extract().path("id");
+
+        given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
+
+        given().when().delete("/20160918/policies/" + policy).then().statusCode(204);
+    }
+
+    @Test
     void namespaceEndpoints() {
         given()
             .when().get("/n")

@@ -96,7 +96,8 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
 - `any` and `all` blocks nest at most 100 deep; a deeper condition is `400 InvalidParameter`. The
   limit and its error are emulator choices: real OCI accepts 3,000 levels and answers
   `500 InternalError` at 10,000.
-- Policies are not enforced: every request is allowed whatever the statements say.
+- Policies are not enforced by default: every request is allowed whatever the statements say.
+  [Policy enforcement](#policy-enforcement) evaluates `Deny` statements when it is turned on.
 - Real OCI checks the syntax of a statement before the home region: a malformed statement sent to
   another region is `400 InvalidParameter` there. floci-oci answers `403 NotAllowed` first.
 - Customer Secret Keys (`/20160918/users/{userId}/customerSecretKeys`) are served for the
@@ -116,6 +117,78 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
   [OCIR `docker login`](artifacts.md#docker-login-in-strict-mode) and of a stream pool's
   [Kafka endpoint](streaming.md#kafka-endpoint).
 - Identity domains, dynamic groups and tag namespaces are not implemented yet.
+
+## Policy enforcement
+
+`FLOCI_OCI_AUTH_POLICY_ENFORCEMENT=true` (`floci-oci.auth.policy-enforcement`, default `false`) evaluates
+the `Deny` statements of the tenancy's policies on each request. A request that a deny statement
+matches is refused the way real OCI refuses an unauthorized one: the service's own "not found or not
+authorized" error.
+
+```bash
+oci iam policy create --endpoint http://localhost:4599 --compartment-id "$TENANCY" \
+  --name no-bucket-delete --description "Buckets are kept" \
+  --statements '["Deny any-user to manage buckets in tenancy where request.operation = '"'"'DeleteBucket'"'"'"]'
+```
+
+**What is evaluated**
+
+- Only `Deny` statements. `Allow` statements are not evaluated, so nothing is refused for lack of one.
+- Only the services that report their operations: today [Object Storage](object-storage.md#policy-enforcement).
+  Every other request is allowed.
+- The caller is the user the request's `keyId` names, with the groups it belongs to. An unsigned request
+  has no user and no groups; `any-user` and `any-group` statements still apply to it.
+- Members of a group named `Administrators` are never refused, as real OCI exempts the default
+  administrators group.
+
+**How a statement is matched**
+
+- Subject: `any-user` and `any-group` match every caller, `group` matches by name or by `id`. An identity
+  domain in front of a group name is ignored. `dynamic-group` and `service` match no caller.
+- Verb: a deny covers the permissions its verb adds and those of every higher verb, as Oracle documents
+  for deny policies. `deny ... to manage buckets` refuses deleting a bucket and leaves reading it
+  allowed; `deny ... to inspect buckets` refuses everything on buckets. A `{PERMISSION, ...}` list
+  refuses exactly those permissions.
+- Resource-type: the operation's own type, its family (`object-family`) or `all-resources`.
+- Location: `in tenancy`, `in compartment <name>` (the policy's own compartment or a `a:b` path below
+  it) or `in compartment id <ocid>`. A statement covers its compartment and every compartment below it.
+- Conditions: `=`, `!=`, `in`, `not in`, `any {}` and `all {}`, with `/pattern*/` values, compared without
+  regard to case. The variables are `request.operation`, `request.permission`, `request.region` (the
+  region key or name), `request.user.id`, `request.user.name`, `request.groups.id`,
+  `request.groups.name`, `request.principal.id`, `request.principal.type`, `target.compartment.id`,
+  `target.compartment.name` and the service's own. A condition on any other variable is false, as Oracle
+  documents for a variable that does not apply to the request, so the statement refuses nothing.
+  `before` and `after` are always false.
+
+**What a real tenancy confirms**
+
+These answers were captured in a tenancy with deny policies turned on, as users outside the
+administrators group, and floci-oci gives the same ones:
+
+- `Deny group <g> to inspect object-family in compartment <c>` refuses GetObject, HeadObject and
+  ListObjects for the group's members (`404`, `BucketNotFound` on the list) and for nobody else.
+- `Deny group <g> to manage object-family in compartment <c>` leaves those three allowed and refuses
+  CreatePreauthenticatedRequest with `404 BucketNotFound`.
+- `Deny any-user to manage object-family in <location> where all { request.operation = /*CreateBucket*/,
+  request.operation != /List*/, request.operation != /Get*/ }` refuses CreateBucket with
+  `409 BucketAlreadyExists` and leaves GetNamespace allowed.
+- `Deny any-user to { PAR_MANAGE } in <location> where all { request.operation != /Get*/,
+  request.operation != /List*/, request.operation != /Delete*/ }` refuses creating a pre-authenticated
+  request and leaves creating buckets and objects and deleting a pre-authenticated request allowed.
+- `request.groups.id != '<ocid>'` and `request.groups.id not in (...)` are true only when none of the
+  caller's groups is named, so a member of an excluded group is not refused.
+- A statement with a condition on a variable the caller does not have refuses nothing.
+
+Not confirmed, or known to differ:
+
+- `request.operation` is the API operation name. In a real tenancy
+  `request.operation = /*CreatePreauthenticatedRequest*/` did not match the creation of a
+  pre-authenticated request, and floci-oci matches it.
+- A real tenancy checks a pre-authenticated request against its creator on every use: the URL
+  answers `404` while a deny statement refuses the creator. floci-oci does not evaluate requests made
+  with a pre-authenticated request.
+- The format of `request.region`, whether `any-group` matches a caller with no group, and the error
+  codes of a refused GetObject and ListBuckets.
 
 ## Request signing
 

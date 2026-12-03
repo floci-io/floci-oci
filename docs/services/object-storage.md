@@ -63,6 +63,31 @@ oci os object get $E --namespace floci-local --bucket-name demo \
   `409 BucketNotEmpty`.
 - Retention rules are not implemented yet.
 
+## Policy enforcement
+
+With [policy enforcement](identity.md#policy-enforcement) on, IAM `Deny` statements are evaluated for
+every operation above except GetNamespace and the work request operations. Each operation needs the
+permissions Oracle lists in
+[Details for Object Storage](https://docs.oracle.com/en-us/iaas/Content/Identity/Reference/objectstoragepolicyreference.htm),
+on the resource-types `objectstorage-namespaces`, `buckets` and `objects` of the `object-family`.
+
+- A bucket is judged in its own compartment. A refused request is answered the way real OCI masks
+  it: `404 BucketNotFound` on a bucket, with the message of a bucket that does not exist, and
+  `409 BucketAlreadyExists` for CreateBucket, with the message of a name that is taken. A refused
+  ListBuckets is `404 NotAuthorizedOrNotFound`, which is not confirmed against a real tenancy.
+- PutObject needs `OBJECT_CREATE` for a new object and `OBJECT_OVERWRITE` for an existing one.
+  HeadObject, GetPreauthenticatedRequest and ListPreauthenticatedRequests are refused only when both
+  of the permissions that allow them are denied.
+- `target.bucket.name` and `target.object.name` are available to conditions, also for a name in the
+  request body: the bucket of CreateBucket, both names of RenameObject, the source of CopyObject, the
+  object of CreateMultipartUpload and each object of BatchDeleteObjects. One refused object refuses the
+  whole batch, which is not confirmed against a real tenancy.
+- GetNamespaceMetadata is judged in the tenancy.
+- Not evaluated: the S3 Compatibility API, requests made with a pre-authenticated request, the
+  destination bucket of CopyObject, the permissions of the `objectstorage-<region>` service principal
+  and the Vault key permissions of an encrypted bucket. BatchDeleteObjects is not in Oracle's table and
+  needs `OBJECT_DELETE` here.
+
 ## Versioning
 
 A bucket's `versioning` is `Disabled` by default. Create a bucket with `"versioning": "Enabled"`, or

@@ -723,6 +723,13 @@ public class IdentityService {
                 .toList();
     }
 
+    /** Every ACTIVE policy of the tenancy, whatever compartment it is attached to. */
+    public List<StoredPolicy> activePolicies() {
+        return policies.scan(k -> true).stream()
+                .filter(p -> "ACTIVE".equals(p.getLifecycleState()))
+                .toList();
+    }
+
     public StoredPolicy updatePolicy(String policyId, String description, List<String> statements,
                                      String versionDate,
                                      Map<String, String> freeformTags,

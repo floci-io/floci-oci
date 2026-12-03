@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -186,6 +187,22 @@ class ObjectStorageServiceTest {
                 () -> service.putObject(NS, "md5", "x", "abc".getBytes(StandardCharsets.UTF_8),
                         null, "bm90LXRoZS1yaWdodC1tZDU=", null, null, null));
         assertEquals(400, e.getHttpStatus());
+    }
+
+    @Test
+    void putObjectTellsBeforeWriteWhetherItReplacesAndWritesNothingWhenThatThrows() {
+        bucket("gate");
+        byte[] data = "v1".getBytes(StandardCharsets.UTF_8);
+        List<Boolean> replaces = new ArrayList<>();
+        service.putObject(NS, "gate", "o", data, null, null, null, null, null, replaces::add);
+        service.putObject(NS, "gate", "o", data, null, null, null, null, null, replaces::add);
+        assertEquals(List.of(false, true), replaces);
+
+        assertThrows(IllegalStateException.class, () -> service.putObject(NS, "gate", "new", data, null, null,
+                null, null, null, ignored -> {
+                    throw new IllegalStateException();
+                }));
+        assertThrows(OciException.class, () -> service.getObject(NS, "gate", "new"));
     }
 
     @Test

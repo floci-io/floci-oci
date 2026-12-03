@@ -50,6 +50,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -262,8 +263,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         String initialVersioning = versioning == null ? ObjectVersions.DISABLED
                 : versioningValue(versioning, List.of(ObjectVersions.ENABLED, ObjectVersions.DISABLED));
         if (buckets.get(name).isPresent()) {
-            throw OciException.bucketAlreadyExists(
-                    "Either the bucket '" + name + "' already exists or you are not authorized to create it");
+            throw bucketAlreadyExists(name);
         }
         StoredBucket b = new StoredBucket();
         b.setNamespace(namespace());
@@ -287,10 +287,19 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     }
 
     public StoredBucket getBucket(String namespaceName, String bucketName) {
-        return buckets.get(bucketName)
-                .orElseThrow(() -> OciException.bucketNotFound(
-                        "Either the bucket named '" + bucketName + "' does not exist in the namespace '"
-                                + namespace() + "' or you are not authorized to access it"));
+        return buckets.get(bucketName).orElseThrow(() -> bucketNotFound(bucketName));
+    }
+
+    /** OCI answers the same for a bucket name that is taken and for a bucket the caller may not create. */
+    OciException bucketAlreadyExists(String bucketName) {
+        return OciException.bucketAlreadyExists(
+                "Either the bucket '" + bucketName + "' already exists or you are not authorized to create it");
+    }
+
+    /** OCI answers the same for a bucket that does not exist and for one the caller may not use. */
+    OciException bucketNotFound(String bucketName) {
+        return OciException.bucketNotFound("Either the bucket named '" + bucketName
+                + "' does not exist in the namespace '" + namespace() + "' or you are not authorized to access it");
     }
 
     public List<StoredBucket> listBuckets(String namespaceName, String compartmentId) {
@@ -380,19 +389,33 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
                                     byte[] data, String contentType, String contentMd5,
                                     Map<String, String> metadata,
                                     String ifMatch, String ifNoneMatch) {
+        return putObject(namespaceName, bucketName, objectName, data, contentType, contentMd5, metadata,
+                ifMatch, ifNoneMatch, replaces -> { });
+    }
+
+    /**
+     * @param beforeWrite told, under the bucket's lock, whether the write replaces an object. It may
+     *                    refuse the write by throwing: what it is told cannot change before the write.
+     */
+    public StoredOsObject putObject(String namespaceName, String bucketName, String objectName,
+                                    byte[] data, String contentType, String contentMd5,
+                                    Map<String, String> metadata,
+                                    String ifMatch, String ifNoneMatch, Consumer<Boolean> beforeWrite) {
         return replication.writing(ociContext.region(), bucketName, () -> {
             return putObject(namespaceName, bucketName, objectName, data, contentType, contentMd5,
-                    metadata, ifMatch, ifNoneMatch, null);
+                    metadata, ifMatch, ifNoneMatch, null, beforeWrite);
         });
     }
 
     private StoredOsObject putObject(String namespaceName, String bucketName, String objectName,
                                      byte[] data, String contentType, String contentMd5,
                                      Map<String, String> metadata,
-                                     String ifMatch, String ifNoneMatch, String multipartMd5) {
+                                     String ifMatch, String ifNoneMatch, String multipartMd5,
+                                     Consumer<Boolean> beforeWrite) {
         StoredBucket bucket = getBucket(namespaceName, bucketName);
-        replication.requireWritable(bucket);
         StoredOsObject existing = versions.latest(partition(), bucketName, objectName).orElse(null);
+        beforeWrite.accept(existing != null);
+        replication.requireWritable(bucket);
         Etags.checkIfMatch(ifMatch, existing != null ? existing.getEtag() : null);
         Etags.checkIfNoneMatch(ifNoneMatch, existing != null ? existing.getEtag() : null);
 
@@ -811,7 +834,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         }
         byte[] data = assembled.toByteArray();
         StoredOsObject o = putObject(namespaceName, bucketName, u.getObject(), data,
-                u.getContentType(), null, u.getMetadata(), null, null, multipartMd5(committedParts));
+                u.getContentType(), null, u.getMetadata(), null, null, multipartMd5(committedParts), replaces -> { });
         uploads.delete(uploadKey(bucketName, uploadId));
         return o;
     }
