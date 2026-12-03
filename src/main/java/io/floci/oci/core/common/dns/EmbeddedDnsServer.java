@@ -63,14 +63,12 @@ public class EmbeddedDnsServer {
     // resolver timeout even in the worst case.
     private static final int FORWARD_TIMEOUT_MS = 1500;
     public static final String DEFAULT_SUFFIX = "localhost.floci.io";
-    public static final String LOCALSTACK_SUFFIX = "localhost.localstack.cloud";
 
-    // Well-known emulator wildcard DNS domains that always resolve to Floci's IP.
+    // The emulator wildcard DNS domain that always resolves to Floci's IP.
     // The suffix "localhost.X" covers "localhost.X" itself and "*.localhost.X" — it does
     // NOT cover "*.X" (e.g. "localhost.floci.io" does NOT resolve bare "*.floci.io").
-    //   localhost.localstack.cloud → localhost.localstack.cloud, *.localhost.localstack.cloud
-    //   localhost.floci.io         → localhost.floci.io, *.localhost.floci.io
-    static final List<String> BUILTIN_SUFFIXES = List.of(DEFAULT_SUFFIX, LOCALSTACK_SUFFIX);
+    // Other names can be added with floci-oci.dns.extra-suffixes.
+    static final List<String> BUILTIN_SUFFIXES = List.of(DEFAULT_SUFFIX);
 
     private volatile String serverIp;
     private final SequencedSet<String> suffixes = new LinkedHashSet<>();

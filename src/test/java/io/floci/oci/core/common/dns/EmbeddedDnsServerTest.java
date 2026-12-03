@@ -63,10 +63,13 @@ class EmbeddedDnsServerTest {
         assertFalse(dns.matchesSuffix("s3.floci.io"));
     }
 
-    // bare *.localstack.cloud (without localhost.) must NOT match either
+    // LocalStack's domain is a floci-aws compatibility feature; floci-oci does not answer it
     @Test
-    void matchesSuffix_bareLocalstackCloudNoMatch() {
+    void matchesSuffix_localstackCloudNoMatch() {
         assertFalse(dns.matchesSuffix("my-bucket.localstack.cloud"));
+        assertFalse(dns.matchesSuffix("localhost.localstack.cloud"));
+        assertFalse(dns.matchesSuffix("s3.localhost.localstack.cloud"));
+        assertFalse(dns.matchesSuffix("my-bucket.s3.us-east-1.localhost.localstack.cloud"));
     }
 
     @Test
@@ -95,31 +98,6 @@ class EmbeddedDnsServerTest {
     @Test
     void matchesSuffix_bucketS3LocalhostFlociIo() {
         assertTrue(dns.matchesSuffix("my-bucket.s3.localhost.floci.io"));
-    }
-
-    @Test
-    void matchesSuffix_localhostLocalstackCloud_exact() {
-        assertTrue(dns.matchesSuffix("localhost.localstack.cloud"));
-    }
-
-    @Test
-    void matchesSuffix_localhostLocalstackCloud_subdomain() {
-        assertTrue(dns.matchesSuffix("my-bucket.localhost.localstack.cloud"));
-    }
-
-    @Test
-    void matchesSuffix_s3LocalhostLocalstackCloud() {
-        assertTrue(dns.matchesSuffix("s3.localhost.localstack.cloud"));
-    }
-
-    @Test
-    void matchesSuffix_bucketS3LocalhostLocalstackCloud() {
-        assertTrue(dns.matchesSuffix("my-bucket.s3.localhost.localstack.cloud"));
-    }
-
-    @Test
-    void matchesSuffix_bucketS3RegionLocalstackCloud() {
-        assertTrue(dns.matchesSuffix("my-bucket.s3.us-east-1.localhost.localstack.cloud"));
     }
 
     // ── readName ──────────────────────────────────────────────────────────────
