@@ -27,6 +27,8 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
 
     private static String admin;
     private static String alice;
+    private static String bob;
+    private static String breakGlass;
     private static String breakGlassMember;
     private static String sandbox;
     private static String sandboxName;
@@ -54,19 +56,25 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
                 .extract().path("id");
     }
 
-    private static String userIn(String name, String groupName) {
+    private static String group(String name) {
+        return create("groups", Map.of("name", name, "description", "d"));
+    }
+
+    private static String userIn(String name, String groupId) {
         String user = create("users", Map.of("name", name + "-" + System.nanoTime(), "description", "d"));
-        String group = create("groups", Map.of("name", groupName, "description", "d"));
-        create("userGroupMemberships", Map.of("userId", user, "groupId", group));
+        create("userGroupMemberships", Map.of("userId", user, "groupId", groupId));
         return user;
     }
 
     @BeforeEach
     void createCallersOnce() {
         if (admin == null) {
-            admin = userIn("admin", "Administrators");
-            alice = userIn("alice", "Developers");
-            breakGlassMember = userIn("carol", "BreakGlass");
+            admin = userIn("admin", group("Administrators"));
+            String developers = group("Developers");
+            alice = userIn("alice", developers);
+            bob = userIn("bob", developers);
+            breakGlass = group("BreakGlass");
+            breakGlassMember = userIn("carol", breakGlass);
             sandboxName = "sandbox-" + System.nanoTime();
             sandbox = create("compartments",
                     Map.of("compartmentId", TENANCY, "name", sandboxName, "description", "d"));
@@ -76,10 +84,15 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     @AfterEach
     void deletePolicies() {
         policies.forEach(id -> given().when().delete("/20160918/policies/" + id).then().statusCode(204));
+        policies.clear();
     }
 
     private void policy(String... statements) {
-        policies.add(create("policies", Map.of("compartmentId", TENANCY, "name", "p-" + System.nanoTime(),
+        policyIn(TENANCY, statements);
+    }
+
+    private void policyIn(String compartmentId, String... statements) {
+        policies.add(create("policies", Map.of("compartmentId", compartmentId, "name", "p-" + System.nanoTime(),
                 "description", "d", "statements", List.of(statements))));
     }
 
@@ -125,6 +138,18 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     }
 
     @Test
+    void exclusionsByUserIdAndGroupIdLetTheNamedCallersPass() {
+        String bucket = bucketIn(sandbox);
+        policy("Deny any-user to inspect object-family in compartment " + sandboxName + " where all { "
+                + "request.principal.type = 'user', request.user.id != '" + alice + "', "
+                + "request.groups.id != '" + breakGlass + "' }");
+
+        as(bob).when().get(bucketPath(bucket)).then().statusCode(404);
+        as(alice).when().get(bucketPath(bucket)).then().statusCode(200);
+        as(breakGlassMember).when().get(bucketPath(bucket)).then().statusCode(200);
+    }
+
+    @Test
     void excludedCompartmentIsNotRefused() {
         String inTenancy = bucketIn(TENANCY);
         String inSandbox = bucketIn(sandbox);
@@ -150,13 +175,35 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     }
 
     @Test
+    void locationNamesThePolicysOwnCompartmentAPathBelowItOrAnId() {
+        String childName = "child-" + System.nanoTime();
+        String child = create("compartments",
+                Map.of("compartmentId", sandbox, "name", childName, "description", "d"));
+        String inSandbox = bucketIn(sandbox);
+        String inChild = bucketIn(child);
+        String deny = "Deny group Developers to inspect buckets in compartment ";
+
+        policyIn(sandbox, deny + sandboxName);
+        as(alice).when().get(bucketPath(inSandbox)).then().statusCode(404);
+        deletePolicies();
+
+        policy(deny + sandboxName + ":" + childName);
+        as(alice).when().get(bucketPath(inChild)).then().statusCode(404);
+        as(alice).when().get(bucketPath(inSandbox)).then().statusCode(200);
+        deletePolicies();
+
+        policy(deny + "id " + child);
+        as(alice).when().get(bucketPath(inChild)).then().statusCode(404);
+        as(alice).when().get(bucketPath(inSandbox)).then().statusCode(200);
+    }
+
+    @Test
     void deletingThePolicyLiftsTheDeny() {
         String bucket = bucketIn(TENANCY);
         policy("Deny group Developers to manage buckets in tenancy");
         as(alice).when().delete(bucketPath(bucket)).then().statusCode(404);
 
         deletePolicies();
-        policies.clear();
 
         as(alice).when().delete(bucketPath(bucket)).then().statusCode(204);
     }
@@ -208,7 +255,6 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
         as(breakGlassMember).when().get(object).then().statusCode(200);
 
         deletePolicies();
-        policies.clear();
         policy("Deny group Developers to manage object-family in compartment " + sandboxName);
         as(alice).when().get(object).then().statusCode(200);
         as(alice).when().head(object).then().statusCode(200);
@@ -233,6 +279,51 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
         as(alice).contentType("text/plain").body("v1").when().put(bucketPath(bucket) + "/o/item")
             .then().statusCode(200);
         as(alice).when().delete(bucketPath(bucket) + "/p/" + existing).then().statusCode(204);
+    }
+
+    @Test
+    void conditionsSeeTheBucketTheObjectTheCompartmentNameAndTheRegion() {
+        String kept = bucketIn(sandbox);
+        String other = bucketIn(sandbox);
+        for (String object : List.of(kept + "/o/logs/a", kept + "/o/tmp/a", other + "/o/logs/a")) {
+            as(admin).contentType("text/plain").body("v1").when().put("/n/" + NS + "/b/" + object)
+                .then().statusCode(200);
+        }
+        policy("Deny any-user to manage objects in tenancy where all { target.compartment.name = '" + sandboxName
+                + "', request.region = 'iad', target.bucket.name = '" + kept + "', target.object.name = /logs*/ }");
+
+        as(alice).when().delete(bucketPath(kept) + "/o/logs/a")
+            .then().statusCode(404)
+                .body("code", equalTo("BucketNotFound"));
+        as(alice).when().delete(bucketPath(kept) + "/o/tmp/a").then().statusCode(204);
+        as(alice).when().delete(bucketPath(other) + "/o/logs/a").then().statusCode(204);
+    }
+
+    @Test
+    void operationIsRefusedWhenOneOfThePermissionsItNeedsIsDenied() {
+        String bucket = bucketIn(TENANCY);
+        as(admin).contentType("text/plain").body("v1").when().put(bucketPath(bucket) + "/o/item")
+            .then().statusCode(200);
+        policy("Deny any-user to {OBJECT_OVERWRITE} in tenancy");
+
+        as(alice).body(Map.of("sourceName", "item", "newName", "moved"))
+            .when().post(bucketPath(bucket) + "/actions/renameObject")
+            .then().statusCode(404)
+                .body("code", equalTo("BucketNotFound"));
+    }
+
+    @Test
+    void deletingAnObjectVersionNeedsItsOwnPermission() {
+        String bucket = bucketIn(TENANCY);
+        String version = as(admin).contentType("text/plain").body("v1").when().put(bucketPath(bucket) + "/o/item")
+            .then().statusCode(200)
+                .extract().header("version-id");
+        policy("Deny any-user to {OBJECT_VERSION_DELETE} in tenancy");
+
+        as(alice).when().delete(bucketPath(bucket) + "/o/item?versionId=" + version)
+            .then().statusCode(404)
+                .body("code", equalTo("BucketNotFound"));
+        as(alice).when().delete(bucketPath(bucket) + "/o/item").then().statusCode(204);
     }
 
     @Test
