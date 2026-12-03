@@ -218,6 +218,27 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
     }
 
     @Test
+    void createBucketIsJudgedByTheNameInItsBody() {
+        policy("Deny any-user to manage buckets in tenancy where target.bucket.name = /prod-*/");
+
+        as(alice).body(Map.of("name", "prod-" + System.nanoTime(), "compartmentId", TENANCY))
+            .when().post("/n/" + NS + "/b")
+            .then().statusCode(409);
+        as(alice).body(Map.of("name", "dev-" + System.nanoTime(), "compartmentId", TENANCY))
+            .when().post("/n/" + NS + "/b")
+            .then().statusCode(200);
+    }
+
+    @Test
+    void namespaceMetadataIsJudgedInTheTenancyWhateverCompartmentTheQueryNames() {
+        policy("Deny any-user to {OBJECTSTORAGE_NAMESPACE_READ} in tenancy");
+
+        as(alice).when().get("/n/" + NS + "?compartmentId=ocid1.compartment.oc1..unknown")
+            .then().statusCode(404)
+                .body("code", equalTo("NotAuthorizedOrNotFound"));
+    }
+
+    @Test
     void operationPatternOnTheFamilyRefusesCreateBucketAndLeavesGetNamespaceAllowed() {
         policy("Deny any-user to manage object-family in tenancy where all { request.operation = /*CreateBucket*/, "
                 + "request.operation != /List*/, request.operation != /Get*/ }");
@@ -286,6 +307,33 @@ class ObjectStoragePolicyEnforcementRestIntegrationTest {
                 .body("code", equalTo("BucketNotFound"));
         as(alice).when().delete(bucketPath(kept) + "/o/tmp/a").then().statusCode(204);
         as(alice).when().delete(bucketPath(other) + "/o/logs/a").then().statusCode(204);
+    }
+
+    @Test
+    void objectNamedInTheRequestBodyIsJudgedByItsName() {
+        String bucket = bucketIn(TENANCY);
+        for (String name : List.of("kept", "other")) {
+            as(admin).contentType("text/plain").body("v1").when().put(bucketPath(bucket) + "/o/" + name)
+                .then().statusCode(200);
+        }
+        policy("Deny any-user to inspect objects in tenancy where target.object.name = 'kept'");
+
+        as(alice).body(Map.of("objects", List.of(Map.of("objectName", "other"), Map.of("objectName", "kept"))))
+            .when().post(bucketPath(bucket) + "/actions/batchDeleteObjects")
+            .then().statusCode(404)
+                .body("code", equalTo("BucketNotFound"));
+        as(alice).body(Map.of("sourceName", "other", "newName", "kept"))
+            .when().post(bucketPath(bucket) + "/actions/renameObject")
+            .then().statusCode(404);
+        as(alice).body(Map.of("sourceObjectName", "kept", "destinationRegion", "us-ashburn-1",
+                "destinationNamespace", NS, "destinationBucket", bucket, "destinationObjectName", "copy"))
+            .when().post(bucketPath(bucket) + "/actions/copyObject")
+            .then().statusCode(404);
+        as(alice).body(Map.of("object", "kept")).when().post(bucketPath(bucket) + "/u").then().statusCode(404);
+        as(alice).body(Map.of("objects", List.of(Map.of("objectName", "other"))))
+            .when().post(bucketPath(bucket) + "/actions/batchDeleteObjects")
+            .then().statusCode(200)
+                .body("deleted.objectName", contains("other"));
     }
 
     @Test

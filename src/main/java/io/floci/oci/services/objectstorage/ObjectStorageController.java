@@ -9,6 +9,7 @@ import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.identity.policy.PolicyEnforcer;
+import io.floci.oci.services.identity.policy.PolicyEvaluator.Permission;
 import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteResult;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredLifecyclePolicy;
@@ -101,8 +102,10 @@ public class ObjectStorageController {
                                  Map<String, Object> body) {
         try (CompartmentValidator.Use ignored = compartments.useInBody(str(body, "compartmentId"))) {
             ObjectStoragePermissions.Operation create = ObjectStoragePermissions.BY_METHOD.get("createBucket");
-            if (policies.denies(create.name(), create.alternatives(), str(body, "compartmentId"), Map.of())) {
-                throw service.bucketAlreadyExists(str(body, "name"));
+            String name = str(body, "name");
+            if (policies.denies(create.name(), create.alternatives(), str(body, "compartmentId"),
+                    name == null ? Map.of() : Map.of("target.bucket.name", name))) {
+                throw service.bucketAlreadyExists(name);
             }
             StoredBucket b = service.createBucket(namespaceName,
                     str(body, "name"), str(body, "compartmentId"), stringMap(body, "metadata"),
@@ -187,7 +190,10 @@ public class ObjectStorageController {
                               InputStream body) throws IOException {
         byte[] data = body.readAllBytes();
         StoredOsObject o = service.putObject(namespaceName, bucketName, objectName, data,
-                contentType, contentMd5, opcMeta(headers), ifMatch, ifNoneMatch);
+                contentType, contentMd5, opcMeta(headers), ifMatch, ifNoneMatch,
+                replaces -> refuseIfDenied("PutObject", List.of(List.of(replaces
+                        ? ObjectStoragePermissions.OBJECT_OVERWRITE : ObjectStoragePermissions.OBJECT_CREATE)),
+                        namespaceName, bucketName, objectName));
         return Response.ok()
                 .header("etag", o.getEtag())
                 .header("opc-content-md5", o.getMd5())
@@ -306,6 +312,7 @@ public class ObjectStorageController {
         if (sourceName == null || newName == null) {
             throw OciException.missingParameter("sourceName and newName are required");
         }
+        refuseIfDenied("renameObject", namespaceName, bucketName, sourceName, newName);
         StoredOsObject o = service.renameObject(namespaceName, bucketName, sourceName, newName,
                 str(body, "srcObjIfMatchETag"), str(body, "newObjIfMatchETag"),
                 str(body, "newObjIfNoneMatchETag"));
@@ -335,6 +342,7 @@ public class ObjectStorageController {
         if (Regions.byName(destinationRegion).isEmpty()) {
             throw OciException.invalidParameter("Unknown destinationRegion: " + destinationRegion);
         }
+        refuseIfDenied("copyObject", namespaceName, bucketName, sourceObjectName);
         String workRequestId = service.copyObject(namespaceName, bucketName, sourceObjectName,
                 destinationRegion, destinationNamespace, destinationBucket, destinationObjectName,
                 str(body, "sourceObjectIfMatchETag"), str(body, "sourceVersionId"));
@@ -350,6 +358,8 @@ public class ObjectStorageController {
         if (items.isEmpty()) {
             throw OciException.missingParameter("objects is required");
         }
+        refuseIfDenied("batchDeleteObjects", namespaceName, bucketName,
+                items.stream().map(ObjectStorageService.BatchDeleteItem::objectName).toArray(String[]::new));
         boolean skipDeletedResult = body.get("isSkipDeletedResult") instanceof Boolean b && b;
         BatchDeleteResult batchDeleteResult = service.batchDeleteObjects(namespaceName, bucketName, items);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -382,6 +392,9 @@ public class ObjectStorageController {
     public Response createMultipartUpload(@PathParam("namespaceName") String namespaceName,
                                           @PathParam("bucketName") String bucketName,
                                           Map<String, Object> body) {
+        if (str(body, "object") != null) {
+            refuseIfDenied("createMultipartUpload", namespaceName, bucketName, str(body, "object"));
+        }
         StoredMultipartUpload u = service.createMultipartUpload(namespaceName, bucketName,
                 str(body, "object"), str(body, "contentType"), stringMap(body, "metadata"));
         return Response.ok(multipartJson(u)).build();
@@ -904,6 +917,23 @@ public class ObjectStorageController {
             json.put("objectNameFilter", filterJson);
         }
         return json;
+    }
+
+    /** For an object that the request body names: the policy filter sees only the names in the path. */
+    private void refuseIfDenied(String method, String namespaceName, String bucketName, String... objectNames) {
+        ObjectStoragePermissions.Operation operation = ObjectStoragePermissions.BY_METHOD.get(method);
+        for (String objectName : objectNames) {
+            refuseIfDenied(operation.name(), operation.alternatives(), namespaceName, bucketName, objectName);
+        }
+    }
+
+    private void refuseIfDenied(String operation, List<List<Permission>> alternatives, String namespaceName,
+                                String bucketName, String objectName) {
+        if (policies.enabled() && policies.denies(operation, alternatives,
+                service.getBucket(namespaceName, bucketName).getCompartmentId(),
+                Map.of("target.bucket.name", bucketName, "target.object.name", objectName))) {
+            throw service.bucketNotFound(bucketName);
+        }
     }
 
     private static String str(Map<String, Object> body, String key) {

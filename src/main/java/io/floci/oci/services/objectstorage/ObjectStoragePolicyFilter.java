@@ -26,8 +26,9 @@ import java.util.Map;
  * Refuses an Object Storage request that an IAM deny policy matches, when
  * {@code floci-oci.auth.policy-enforcement} is on. The check keys on the matched
  * {@link ObjectStorageController} method, so each operation in {@link ObjectStoragePermissions} is
- * covered without a call of its own. CreateBucket is the exception: its compartment is in the request
- * body, so the controller asks.
+ * covered without a call of its own. The controller asks where this filter cannot: CreateBucket has its
+ * compartment in the request body, and PutObject needs a permission that depends on what the write
+ * finds. For an object that the request body names, the controller asks again with that name.
  *
  * <p>A bucket is judged in its own compartment. A request for a bucket that does not exist is left to
  * the controller, which answers as it always does. The S3 Compatibility API and pre-authenticated
@@ -56,15 +57,16 @@ public class ObjectStoragePolicyFilter implements ContainerRequestFilter {
         }
         String method = resourceInfo.getResourceMethod().getName();
         Operation operation = ObjectStoragePermissions.BY_METHOD.get(method);
-        if (operation == null || method.equals("createBucket")) {
+        if (operation == null || method.equals("createBucket") || method.equals("putObject")) {
             return;
         }
         MultivaluedMap<String, String> path = ctx.getUriInfo().getPathParameters();
         MultivaluedMap<String, String> query = ctx.getUriInfo().getQueryParameters();
         String bucketName = path.getFirst("bucketName");
         if (bucketName == null) {
-            if (policies.get().denies(operation.name(), operation.alternatives(), query.getFirst("compartmentId"),
-                    Map.of())) {
+            // Only ListBuckets names its compartment: a namespace belongs to the tenancy.
+            String compartmentId = method.equals("listBuckets") ? query.getFirst("compartmentId") : null;
+            if (policies.get().denies(operation.name(), operation.alternatives(), compartmentId, Map.of())) {
                 ctx.abortWith(refusal(OciException.notAuthorizedOrNotFound(
                         "Authorization failed or requested resource not found.")));
             }
@@ -82,24 +84,10 @@ public class ObjectStoragePolicyFilter implements ContainerRequestFilter {
         if (objectName != null) {
             target.put("target.object.name", objectName);
         }
-        List<List<Permission>> alternatives = switch (method) {
-            case "putObject" -> List.of(List.of(exists(bucket, objectName)
-                    ? ObjectStoragePermissions.OBJECT_OVERWRITE : ObjectStoragePermissions.OBJECT_CREATE));
-            case "deleteObject" -> query.containsKey("versionId")
-                    ? List.of(List.of(ObjectStoragePermissions.OBJECT_VERSION_DELETE)) : operation.alternatives();
-            default -> operation.alternatives();
-        };
+        List<List<Permission>> alternatives = method.equals("deleteObject") && query.containsKey("versionId")
+                ? List.of(List.of(ObjectStoragePermissions.OBJECT_VERSION_DELETE)) : operation.alternatives();
         if (policies.get().denies(operation.name(), alternatives, bucket.getCompartmentId(), target)) {
             ctx.abortWith(refusal(service.get().bucketNotFound(bucketName)));
-        }
-    }
-
-    private boolean exists(StoredBucket bucket, String objectName) {
-        try {
-            service.get().getObject(bucket.getNamespace(), bucket.getName(), objectName);
-            return true;
-        } catch (OciException missing) {
-            return false;
         }
     }
 

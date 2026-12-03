@@ -78,7 +78,11 @@ on the resource-types `objectstorage-namespaces`, `buckets` and `objects` of the
 - PutObject needs `OBJECT_CREATE` for a new object and `OBJECT_OVERWRITE` for an existing one.
   HeadObject, GetPreauthenticatedRequest and ListPreauthenticatedRequests are refused only when both
   of the permissions that allow them are denied.
-- `target.bucket.name` and `target.object.name` are available to conditions.
+- `target.bucket.name` and `target.object.name` are available to conditions, also for a name in the
+  request body: the bucket of CreateBucket, both names of RenameObject, the source of CopyObject, the
+  object of CreateMultipartUpload and each object of BatchDeleteObjects. One refused object refuses the
+  whole batch, which is not confirmed against a real tenancy.
+- GetNamespaceMetadata is judged in the tenancy.
 - Not evaluated: the S3 Compatibility API, requests made with a pre-authenticated request, the
   destination bucket of CopyObject, the permissions of the `objectstorage-<region>` service principal
   and the Vault key permissions of an encrypted bucket. BatchDeleteObjects is not in Oracle's table and
