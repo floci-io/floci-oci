@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -168,6 +170,61 @@ class WalStorageTest {
         }
 
         store.shutdown();
+    }
+
+    /**
+     * Pins the records {@code apply} writes: one PUT or DELETE record per entry, deletes first, each the
+     * same bytes that {@code put} and {@code delete} write, and no batch record.
+     */
+    @Test
+    void applyWritesOnePutOrDeleteRecordPerEntryDeletesFirst() throws IOException {
+        Path batchWal = tempDir.resolve("batch.wal");
+        WalStorage<String, String> batched = new WalStorage<>(tempDir.resolve("batch-snapshot.json"), batchWal,
+                new TypeReference<Map<String, String>>() {}, 600000);
+        Path singleWal = tempDir.resolve("single.wal");
+        WalStorage<String, String> single = new WalStorage<>(tempDir.resolve("single-snapshot.json"), singleWal,
+                new TypeReference<Map<String, String>>() {}, 600000);
+        try {
+            batched.load();
+            single.load();
+            Map<String, String> puts = new LinkedHashMap<>();
+            puts.put("k", "v");
+            puts.put("a", "b");
+            batched.apply(StorageBatch.of(puts, List.of("d", "c")));
+            single.delete("d");
+            single.delete("c");
+            single.put("k", "v");
+            single.put("a", "b");
+
+            byte[] written = Files.readAllBytes(batchWal);
+            assertArrayEquals(Files.readAllBytes(singleWal), written);
+            // DELETE: [0x02] [len 2] [CBOR key]; PUT: [0x01] [len 2] [CBOR key] [len 2] [CBOR value]
+            assertEquals("02000000026164" + "02000000026163"
+                    + "0100000002616b000000026176" + "01000000026161000000026162",
+                    HexFormat.of().formatHex(written));
+        } finally {
+            batched.shutdown();
+            single.shutdown();
+        }
+    }
+
+    @Test
+    void applyReplaysAfterReload() {
+        Path snapshotPath = tempDir.resolve("apply-replay-snapshot.json");
+        Path walPath = tempDir.resolve("apply-replay.wal");
+        WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
+                new TypeReference<Map<String, String>>() {}, 600000);
+        store1.load();
+        store1.put("old", "x");
+        store1.apply(StorageBatch.of(Map.of("new", "y", "old", "z"), List.of("old", "gone")));
+
+        WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
+                new TypeReference<Map<String, String>>() {}, 600000);
+        store2.load();
+        assertEquals("z", store2.get("old").orElseThrow());
+        assertEquals("y", store2.get("new").orElseThrow());
+        store1.shutdown();
+        store2.shutdown();
     }
 
     @Test

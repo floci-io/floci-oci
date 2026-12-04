@@ -12,13 +12,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -32,7 +32,9 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     private static final Logger LOG = Logger.getLogger(PersistentStorage.class);
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    /** Single writes share it; {@link #apply} takes it exclusively to swap in the whole batch. */
+    private final ReentrantReadWriteLock batchLock = new ReentrantReadWriteLock();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path filePath;
     private final ObjectMapper objectMapper;
     private final TypeReference<Map<K, V>> typeReference;
@@ -45,14 +47,31 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void put(K key, V value) {
-        store.put(key, value);
+        batchLock.readLock().lock();
+        try {
+            store.put(key, value);
+        } finally {
+            batchLock.readLock().unlock();
+        }
         persistToDisk();
     }
 
+    /**
+     * Builds the changed map and swaps it in, so readers see the whole batch or none of it, then
+     * writes the file once. An empty batch changes no entries but still rewrites the file.
+     */
     @Override
-    public void putAllAndDelete(Map<K, V> puts, Collection<K> deletes) {
-        store.putAll(puts);
-        deletes.forEach(store::remove);
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            persistToDisk();
+            return;
+        }
+        batchLock.writeLock().lock();
+        try {
+            store = StorageBatches.applied(store, batch);
+        } finally {
+            batchLock.writeLock().unlock();
+        }
         persistToDisk();
     }
 
@@ -63,7 +82,12 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void delete(K key) {
-        store.remove(key);
+        batchLock.readLock().lock();
+        try {
+            store.remove(key);
+        } finally {
+            batchLock.readLock().unlock();
+        }
         persistToDisk();
     }
 
@@ -121,7 +145,12 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void clear() {
-        store.clear();
+        batchLock.readLock().lock();
+        try {
+            store.clear();
+        } finally {
+            batchLock.readLock().unlock();
+        }
         persistToDisk();
     }
 

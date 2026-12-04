@@ -51,7 +51,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
     static final byte OP_PUT = 0x01;
     static final byte OP_DELETE = 0x02;
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path snapshotPath;
     private final Path walPath;
     private final ObjectMapper snapshotMapper;
@@ -104,6 +104,27 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             appendDelete(key);
         } finally {
             compactionLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Applies the batch under the write lock: the changed map is built and swapped in, so readers see
+     * the whole batch or none of it, and one PUT or DELETE record is appended per entry, deletes
+     * first, each half in the batch's order. The log has no batch record, so a crash part-way through the appends can leave only part
+     * of the batch on disk for the next {@link #load}.
+     */
+    @Override
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        compactionLock.writeLock().lock();
+        try {
+            store = StorageBatches.applied(store, batch);
+            batch.deletes().forEach(this::appendDelete);
+            batch.puts().forEach(this::appendPut);
+        } finally {
+            compactionLock.writeLock().unlock();
         }
     }
 

@@ -142,6 +142,19 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
         delegate.delete(prefixed(key));
     }
 
+    /** Prefixes both halves with the current partition and applies them as one batch of the delegate. */
+    @Override
+    public void apply(StorageBatch<String, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        String prefix = prefix() + "/";
+        Map<String, V> puts = new LinkedHashMap<>();
+        batch.puts().forEach((key, value) -> puts.put(prefix + key, value));
+        List<String> deletes = batch.deletes().stream().map(key -> prefix + key).toList();
+        delegate.apply(StorageBatch.of(puts, deletes));
+    }
+
     @Override
     public List<V> scan(Predicate<String> keyFilter) {
         String prefix = prefix() + "/";
