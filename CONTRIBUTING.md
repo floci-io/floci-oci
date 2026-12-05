@@ -30,6 +30,13 @@ make test-java-compat  # oci-java-sdk suite against a running emulator
 5. **`application.yml` is the source of truth** for effective defaults; keep
    `@WithDefault` annotations in agreement (`ApplicationDefaultsTest` enforces this).
 
+## Shared code lives in floci-core
+
+Storage (`io.floci.core.storage`) and the Docker container labels (`io.floci.core.docker`) come
+from [floci-core](https://github.com/floci-io/floci-core), the library every Floci emulator
+builds on. Fix a bug in those classes there, not with a local copy; floci-oci keeps only its own
+side (`core/storage/`: its settings and tenancy keys).
+
 ## Code Style
 
 [AGENTS.md](AGENTS.md#code-style) carries the full list. The rules worth knowing

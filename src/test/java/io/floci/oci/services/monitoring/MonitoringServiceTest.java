@@ -1,9 +1,9 @@
 package io.floci.oci.services.monitoring;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.monitoring.model.StoredAlarm;
 import io.floci.oci.services.monitoring.model.StoredAlarmSuppression;
 import io.floci.oci.services.monitoring.model.StoredMetricStream;
