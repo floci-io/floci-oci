@@ -41,8 +41,9 @@ Core infrastructure (`io.floci.oci.*`):
   `{"code":"...","message":"..."}` + `opc-request-id` header), `ServiceRegistry` +
   `ServiceDescriptor` (self-registering), `ServiceEnabledFilter` (503 for disabled services),
   `RequestContext` (tenancy/user/region)
-- `core/storage/`: `StorageBackend` (memory/persistent/hybrid/wal via `StorageFactory`),
-  `TenancyAwareStorageBackend` (keys prefixed by tenancy OCID)
+- `core/storage/`: floci-oci's side of the shared storage in floci-core (`io.floci.core.storage`:
+  `StorageBackend`, memory/persistent/hybrid/wal via `StorageFactory`): `EmulatorStorageSettings`,
+  `TenancyKeys` and `TenancyAwareStorageBackend` (keys prefixed by tenancy OCID)
 - `core/common/docker/`: sidecar container management
 - `lifecycle/`: `EmulatorLifecycle`, init hooks, `/health` + `/_floci-oci/*` endpoints
 

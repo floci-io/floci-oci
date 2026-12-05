@@ -1,5 +1,6 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

@@ -1,8 +1,8 @@
 package io.floci.oci.services.kms;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.kms.model.StoredKey;
 import io.floci.oci.services.kms.model.StoredKey.StoredKeyVersion;
 import io.floci.oci.services.kms.model.StoredVault;

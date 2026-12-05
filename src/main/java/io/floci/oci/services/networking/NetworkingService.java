@@ -1,5 +1,7 @@
 package io.floci.oci.services.networking;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
@@ -13,8 +15,6 @@ import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.net.Cidr4;
-import io.floci.oci.core.storage.StorageBackend;
-import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.networking.model.StoredNetworkResource;
 import io.quarkus.runtime.StartupEvent;

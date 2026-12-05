@@ -1,5 +1,12 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -58,7 +65,7 @@ class StorageBackendApplyContractTest {
 
         private static StorageBackend<String, String> wal(Path dir, String name, List<Runnable> closers) {
             WalStorage<String, String> wal = new WalStorage<>(dir.resolve(name + "-snapshot.json"),
-                    dir.resolve(name + ".wal"), STRINGS, NEVER);
+                    dir.resolve(name + ".wal"), STRINGS, NEVER, WalDialect.PUT_DELETE);
             closers.add(wal::shutdown);
             return wal;
         }
@@ -128,19 +135,6 @@ class StorageBackendApplyContractTest {
         assertEquals(Set.of("a"), store.keys());
         assertEquals("1", store.get("a").orElseThrow());
         assertTrue(StorageBatch.of(Map.of(), List.of()).isEmpty());
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void legacyPutAllAndDeleteReachesApply(Kind kind) {
-        StorageBackend<String, String> store = open(kind);
-        store.put("old", "x");
-        store.put("both", "before");
-
-        store.putAllAndDelete(Map.of("new", "y", "both", "after"), List.of("old", "both"));
-
-        assertEquals(Set.of("new", "both"), store.keys());
-        assertEquals("after", store.get("both").orElseThrow());
     }
 
     @ParameterizedTest
@@ -223,8 +217,6 @@ class StorageBackendApplyContractTest {
 
         assertThrows(UnsupportedOperationException.class,
                 () -> plain.apply(StorageBatch.puts(Map.of("a", "1"))));
-        assertThrows(UnsupportedOperationException.class,
-                () -> plain.putAllAndDelete(Map.of("a", "1"), List.of()));
     }
 
     /** A backend that leaves {@link StorageBackend#apply} to the interface default. */
