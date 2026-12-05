@@ -2,8 +2,6 @@ package io.floci.oci.services.monitoring;
 
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
-import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,17 +21,9 @@ import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
-@TestProfile(MonitoringRestIntegrationTest.FastAlarmsProfile.class)
 class MonitoringRestIntegrationTest {
 
     private static String compartment;
-
-    public static class FastAlarmsProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.monitoring.alarm-evaluation-interval-seconds", "1");
-        }
-    }
 
     @BeforeEach
     void createTestCompartment() {
