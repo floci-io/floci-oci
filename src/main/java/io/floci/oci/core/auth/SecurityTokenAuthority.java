@@ -25,7 +25,8 @@ import java.util.Map;
  * checks that signature when a request presents the token under {@code keyId="ST$<jwt>"} in
  * {@code strict} mode.
  *
- * <p>Instance principal tokens from {@code /v1/x509} are issued here. A resource principal token
+ * <p>Instance principal tokens from {@code /v1/x509}, and the resource principal tokens Functions hands its
+ * containers, are issued here. A resource principal token
  * (oci-go-sdk {@code resource_principal_key_provider.go}: claims {@code res_tenant},
  * {@code res_compartment}, {@code ptype=resource}) is checked against the same key, so the only resource
  * principal tokens {@code strict} mode accepts are ones floci-oci signed. Oracle's own token issuer key

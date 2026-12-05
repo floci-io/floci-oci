@@ -3,6 +3,7 @@ package io.floci.oci.services.functions;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.*;
@@ -36,6 +37,7 @@ class FunctionsDockerTest {
 
     private String appId;
     private String fnId;
+    private String principalFnId;
 
     @BeforeEach
     void createTestCompartment() {
@@ -70,6 +72,14 @@ class FunctionsDockerTest {
                 .redirectErrorStream(true).start();
         String tagOutput = new String(tag.getInputStream().readAllBytes());
         assumeTrue(tag.waitFor() == 0, "fixture image tag failed: " + tagOutput);
+        // A function that calls Identity with the OCI Python SDK as its resource principal.
+        Path principalContext = Path.of(
+                getClass().getResource("/fn-resource-principal/Dockerfile").toURI()).getParent();
+        Process principalBuild = new ProcessBuilder("docker", "build", "--load",
+                "-t", "floci-oci-fn-resource-principal:latest", principalContext.toString())
+                .redirectErrorStream(true).start();
+        String principalOutput = new String(principalBuild.getInputStream().readAllBytes());
+        assumeTrue(principalBuild.waitFor() == 0, "fixture image build failed: " + principalOutput);
 
         io.restassured.RestAssured.config = io.restassured.RestAssured.config()
                 .httpClient(io.restassured.config.HttpClientConfig.httpClientConfig()
@@ -79,7 +89,50 @@ class FunctionsDockerTest {
 
     @Test
     @Order(6)
+    void aFunctionCallsIdentityAsItsResourcePrincipalInStrictMode() throws Exception {
+        principalFnId = given()
+                .contentType("application/json")
+                .body(Map.of("applicationId", appId,
+                        "displayName", "docker-rp-fn-" + System.nanoTime(),
+                        "image", "floci-oci-fn-resource-principal:latest",
+                        "memoryInMBs", 256, "timeoutInSeconds", 120,
+                        "config", Map.of("FLOCI_ENDPOINT", "http://" + hostFromFunctions() + ":" + RestAssured.port)))
+            .when().post("/20181201/functions")
+            .then().statusCode(200).extract().path("id");
+
+        String body = given()
+                .contentType("application/json")
+                .body("{}".getBytes())
+            .when().post("/20181201/functions/" + principalFnId + "/actions/invoke")
+            .then().statusCode(200)
+                .extract().asString();
+
+        assertTrue(body.contains("\"compartment\": \"" + compartment + "\""),
+                "the function reads its own compartment as its resource principal, got: " + body);
+        assertTrue(body.contains("\"tenancy\": \"ocid1.tenancy."), "the token names the tenancy, got: " + body);
+    }
+
+    /**
+     * Where a function container reaches this test's server. fnserver starts it on Docker's default
+     * bridge and adds no host alias: Docker Desktop resolves host.docker.internal by itself, native
+     * Linux Docker reaches the host at the bridge gateway.
+     */
+    private static String hostFromFunctions() throws Exception {
+        if (!System.getProperty("os.name", "").toLowerCase().contains("linux")) {
+            return "host.docker.internal";
+        }
+        Process inspect = new ProcessBuilder("docker", "network", "inspect", "bridge",
+                "-f", "{{(index .IPAM.Config 0).Gateway}}").redirectErrorStream(true).start();
+        String gateway = new String(inspect.getInputStream().readAllBytes()).trim();
+        return inspect.waitFor() == 0 && !gateway.isBlank() ? gateway : "172.17.0.1";
+    }
+
+    @Test
+    @Order(7)
     void cleanUpStateAndSidecar() {
+        if (principalFnId != null) {
+            given().delete("/20181201/functions/" + principalFnId).then().statusCode(204);
+        }
         given().delete("/20181201/functions/" + fnId).then().statusCode(204);
         given().delete("/20181201/applications/" + appId).then().statusCode(204);
         // Stops the fnserver sidecar via Resettable.
@@ -164,7 +217,9 @@ class FunctionsDockerTest {
     public static class RealFunctionsProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.functions.mock", "false");
+            // strict: a resource principal request passes only with a token floci-oci issued.
+            return Map.of("floci-oci.services.functions.mock", "false",
+                    "floci-oci.auth.signature-verification", "strict");
         }
 
         @Override

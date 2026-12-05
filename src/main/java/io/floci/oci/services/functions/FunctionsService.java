@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
@@ -76,6 +77,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
     /** Turns a stored image into the reference fnserver pulls (an image in the local OCIR). */
     private final UnaryOperator<String> pullableImage;
     private final NetworkReferences networkReferences;
+    private final FunctionResourcePrincipals principals;
     /**
      * One lock per function, serialising its UpdateFunction with its mirroring into fnserver so a mirror
      * records exactly the settings it sent, and one per application around creating its Fn app. Unrelated
@@ -92,8 +94,10 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                             ServiceRegistry serviceRegistry, FnServerManager fnServer,
                             OciContext ociContext, WorkRequestService workRequests,
                             Instance<ContainerImageResolver> imageResolvers,
-                            Instance<NetworkReferences> networkReferences) {
+                            Instance<NetworkReferences> networkReferences,
+                            FunctionResourcePrincipals principals) {
         this.config = config;
+        this.principals = principals;
         this.networkReferences = NetworkReferences.of(networkReferences);
         this.pullableImage = image -> imageResolvers.isResolvable() ? imageResolvers.get().pullable(image) : image;
         this.workRequests = workRequests;
@@ -130,6 +134,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                      EmulatorConfig config, FnServerManager fnServer, WorkRequestService workRequests,
                      UnaryOperator<String> pullableImage, NetworkReferences networkReferences) {
         this.networkReferences = networkReferences;
+        this.principals = new FunctionResourcePrincipals(new SecurityTokenAuthority());
         this.pullableImage = pullableImage;
         this.workRequests = workRequests;
         this.ociContext = OciContext.fromConfig(config);
@@ -164,6 +169,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
     public void clear() {
         applications.clear();
         functions.clear();
+        principals.clear();
         if (!mock()) {
             fnServer.stop();
         }
@@ -331,13 +337,24 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         app.setTimeUpdated(Instant.now().toString());
         app.setEtag(Etags.newEtag());
         applications.put(applicationId, app);
-        // Functions move implicitly with the application.
+        // Functions move implicitly with the application. Each move holds the function's lock, so an
+        // invoke mirroring it into fnserver sees it either before or after the move, never halfway, and
+        // the next invoke mints a resource principal for the new compartment.
         functions.scan(k -> true).stream()
                 .filter(f -> applicationId.equals(f.getApplicationId()))
-                .forEach(f -> {
-                    f.setCompartmentId(compartmentId);
-                    functions.put(f.getId(), f);
-                });
+                .map(StoredFunction::getId)
+                .forEach(id -> moveWithItsApplication(id, compartmentId));
+    }
+
+    private void moveWithItsApplication(String functionId, String compartmentId) {
+        synchronized (lockFor(functionId)) {
+            StoredFunction fn = functions.get(functionId).orElse(null);
+            if (fn == null) {
+                return;
+            }
+            fn.setCompartmentId(compartmentId);
+            functions.put(functionId, fn);
+        }
     }
 
     // ── Functions ──────────────────────────────────────────────────────────────
@@ -470,6 +487,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             Etags.checkIfMatch(ifMatch, fn.getEtag());
             functions.delete(functionId);
             fnServerLocks.remove(functionId);
+            principals.forget(functionId);
         }
     }
 
@@ -647,19 +665,32 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         }
     }
 
-    /** The settings sent to fnserver, recorded on success so a later invoke can tell whether they moved. */
-    private record FnSettings(String image, long memory, int timeout, Map<String, String> config) {
+    /**
+     * The settings sent to fnserver, recorded on success so a later invoke can tell whether they moved.
+     * {@code principal} is the function's resource principal environment: it is sent with the config,
+     * but only its token is recorded, so the session key is never stored.
+     */
+    private record FnSettings(String image, long memory, int timeout, Map<String, String> config,
+                              Map<String, String> principal) {
 
-        static FnSettings of(StoredFunction fn, String image) {
+        static FnSettings of(StoredFunction fn, String image, Map<String, String> principal) {
             return new FnSettings(image, fn.getMemoryInMBs(), fn.getTimeoutInSeconds(),
-                    new LinkedHashMap<>(fn.getConfig()));
+                    new LinkedHashMap<>(fn.getConfig()), principal);
+        }
+
+        /** The function's config and its resource principal environment, which wins a clash. */
+        Map<String, String> sentConfig() {
+            Map<String, String> sent = new LinkedHashMap<>(config);
+            sent.putAll(principal);
+            return sent;
         }
 
         boolean mirroredOn(StoredFunction fn) {
             return image.equals(fn.getFnImage())
                     && Objects.equals(fn.getFnMemory(), memory)
                     && Objects.equals(fn.getFnTimeout(), timeout)
-                    && config.equals(fn.getFnConfig());
+                    && config.equals(fn.getFnConfig())
+                    && Objects.equals(principal.get(FunctionResourcePrincipals.RPST), fn.getFnPrincipalToken());
         }
 
         void recordOn(StoredFunction fn) {
@@ -667,6 +698,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             fn.setFnMemory(memory);
             fn.setFnTimeout(timeout);
             fn.setFnConfig(config);
+            fn.setFnPrincipalToken(principal.get(FunctionResourcePrincipals.RPST));
         }
     }
 
@@ -675,7 +707,8 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         if (fn.getImage() == null || fn.getImage().isBlank()) {
             throw OciException.invalidParameter("Function has no image to invoke.");
         }
-        FnSettings wanted = FnSettings.of(fn, pullable);
+        FnSettings wanted = FnSettings.of(fn, pullable,
+                principals.environment(fn, ociContext.tenancyId(), ociContext.region()));
         if (fn.getFnFnId() != null && !wanted.mirroredOn(fn)) {
             ObjectNode body = MAPPER.createObjectNode();
             body.put("image", wanted.image());
@@ -686,7 +719,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             if (fn.getFnConfig() != null) {
                 fn.getFnConfig().keySet().forEach(key -> fnConfig.put(key, ""));
             }
-            wanted.config().forEach(fnConfig::put);
+            wanted.sentConfig().forEach(fnConfig::put);
             if (fnUpdate("/v2/fns/" + fn.getFnFnId(), body)) {
                 wanted.recordOn(fn);
             } else {
@@ -702,7 +735,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             body.put("memory", wanted.memory());
             body.put("timeout", wanted.timeout());
             ObjectNode fnConfig = body.putObject("config");
-            wanted.config().forEach(fnConfig::put);
+            wanted.sentConfig().forEach(fnConfig::put);
             JsonNode created = fnPost("/v2/fns", body);
             fn.setFnFnId(created.get("id").asString());
             wanted.recordOn(fn);
