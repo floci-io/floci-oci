@@ -109,15 +109,16 @@ compat-docker: ## Build the emulator + suite images and run every suite on a sha
 # The strict leg: the same compose emulator with signature-verification=strict and
 # require-signature=true. A throwaway key pair is generated per run; the emulator trusts its
 # public half (trusted-public-keys), and each suite signs with it through FLOCI_OCI_KEY_FILE and
-# FLOCI_OCI_KEY_FINGERPRINT. Set MAVEN_ARGS (Java) or BATS_TESTS (CLI) to narrow a suite. Every
+# FLOCI_OCI_KEY_FINGERPRINT. Set MAVEN_ARGS (Java), BATS_TESTS (CLI), PYTEST_ADDOPTS (Python) or
+# GO_TEST_RUN (Go) to narrow a suite. Every
 # suite runs, and an exit trap tears the emulator down on every path (a failing suite, a failed
 # start or an interrupted run): a leftover emulator would still trust the previous run's key.
 
-COMPAT_STRICT_SUITES ?= sdk-test-java sdk-test-cli
+COMPAT_STRICT_SUITES ?= sdk-test-java sdk-test-cli sdk-test-python sdk-test-go
 COMPAT_STRICT_KEYS   ?= $(CURDIR)/test-results/strict-keys
 COMPOSE_STRICT        = COMPAT_STRICT_KEYS=$(COMPAT_STRICT_KEYS) docker compose -f docker-compose.yml -f compatibility-tests/docker-compose.strict.yml
 
-compat-docker-strict: ## Run the Java and CLI suites against an emulator in strict signature verification mode
+compat-docker-strict: ## Run the SDK and CLI suites against an emulator in strict signature verification mode
 	@mkdir -p $(COMPAT_STRICT_KEYS)
 	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $(COMPAT_STRICT_KEYS)/compat_key.pem 2>/dev/null
 	openssl pkey -in $(COMPAT_STRICT_KEYS)/compat_key.pem -pubout -out $(COMPAT_STRICT_KEYS)/compat_key.pub
@@ -134,7 +135,7 @@ compat-docker-strict: ## Run the Java and CLI suites against an emulator in stri
 			-e FLOCI_OCI_ENDPOINT=http://floci-oci:4599 \
 			-e FLOCI_OCI_KEY_FILE=/keys/compat_key.pem \
 			-e FLOCI_OCI_KEY_FINGERPRINT=$$fingerprint \
-			-e MAVEN_ARGS -e BATS_TESTS \
+			-e MAVEN_ARGS -e BATS_TESTS -e PYTEST_ADDOPTS -e GO_TEST_RUN \
 			-v $(COMPAT_STRICT_KEYS):/keys:ro \
 			-v $(CURDIR)/test-results/$$suite-strict:/results \
 			floci-oci-compat-$$suite || status=1; \

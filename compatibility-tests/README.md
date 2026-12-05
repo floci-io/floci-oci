@@ -82,9 +82,9 @@ suite from the same matrix.
 ## Strict signature verification leg
 
 By default the emulator runs with `signature-verification=off`, so the suites sign with throwaway
-keys it never checks. The strict leg runs the Java and CLI suites against an emulator with
+keys it never checks. The strict leg runs the Java, CLI, Python and Go suites against an emulator with
 `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION=strict` and `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE=true`, so every
-request the real oci-java-sdk and oci-cli signers make must verify:
+request the real oci-java-sdk, oci-cli, oci Python SDK and oci-go-sdk signers make must verify:
 
 ```bash
 make compat-docker-strict
@@ -95,13 +95,16 @@ emulator with `compatibility-tests/docker-compose.strict.yml` (which lists the p
 `FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS`), and runs each suite with `FLOCI_OCI_KEY_FILE` and
 `FLOCI_OCI_KEY_FINGERPRINT` set, so every client signs with that key. A trusted key verifies any
 tenancy and user, which the suites need: they sign as fixed user OCIDs and as child tenancies they
-create. On top of that, `StrictSignatureCompatibilityTest` (Java) and `test_strict_signature.bats`
-(CLI) create a user, upload an API key through Identity, sign Identity and Object Storage requests
-with it (including a PutObject whose body the signer leaves out), and check that the same keyId
-signed with another key is `401 NotAuthenticated`. Both skip outside the strict leg.
+create. On top of that, `StrictSignatureCompatibilityTest` (Java), `test_strict_signature.bats`
+(CLI), `tests/test_strict_signature.py` (Python) and `strict_signature_test.go` (Go) create a user,
+upload an API key through Identity, sign Identity and Object Storage requests with it (including a
+PutObject whose body the signer leaves out), and check that the same keyId signed with another key is
+`401 NotAuthenticated`. All of them skip outside the strict leg.
 
 `COMPAT_STRICT_SUITES` picks the suites, `MAVEN_ARGS` (for example `-Dtest=IdentityCompatibilityTest`)
-narrows the Java suite and `BATS_TESTS` (for example `test/test_identity.bats`) the CLI suite. Results
+narrows the Java suite, `BATS_TESTS` (for example `test/test_identity.bats`) the CLI suite,
+`PYTEST_ADDOPTS` (for example `-k strict`) the Python suite and `GO_TEST_RUN` (a `go test -run`
+pattern, for example `TestStrict`) the Go suite. Results
 land in `test-results/<suite>-strict/`.
 
 In CI the leg is opt-in: run the Compatibility Tests workflow by hand (`workflow_dispatch`) on a
