@@ -25,14 +25,18 @@ def uploaded_key(identity):
             compartment_id=TENANCY, name=f"py-strict-{time.time_ns()}", description="strict signature compat"
         )
     ).data
-    key = new_private_key()
-    public_pem = key.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    ).decode()
-    api_key = identity.upload_api_key(user.id, oci.identity.models.CreateApiKeyDetails(key=public_pem)).data
-    yield {"user_id": user.id, "fingerprint": api_key.fingerprint, "key_file": write_private_key(key)}
-    identity.delete_api_key(user.id, api_key.fingerprint)
-    identity.delete_user(user.id)
+    try:
+        key = new_private_key()
+        public_pem = key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode()
+        api_key = identity.upload_api_key(user.id, oci.identity.models.CreateApiKeyDetails(key=public_pem)).data
+        try:
+            yield {"user_id": user.id, "fingerprint": api_key.fingerprint, "key_file": write_private_key(key)}
+        finally:
+            identity.delete_api_key(user.id, api_key.fingerprint)
+    finally:
+        identity.delete_user(user.id)
 
 
 def signed_with(uploaded_key, key_file):
@@ -58,13 +62,15 @@ def test_an_uploaded_api_key_signs_object_storage_including_an_unsigned_body_put
     namespace = client.get_namespace().data
     bucket = f"py-strict-{time.time_ns()}"
     client.create_bucket(namespace, oci.object_storage.models.CreateBucketDetails(name=bucket, compartment_id=TENANCY))
-    body = b"signed without its body"
-    client.put_object(namespace, bucket, "strict.txt", body)
+    try:
+        body = b"signed without its body"
+        client.put_object(namespace, bucket, "strict.txt", body)
 
-    assert client.get_object(namespace, bucket, "strict.txt").data.content == body
-
-    client.delete_object(namespace, bucket, "strict.txt")
-    client.delete_bucket(namespace, bucket)
+        assert client.get_object(namespace, bucket, "strict.txt").data.content == body
+    finally:
+        for listed in client.list_objects(namespace, bucket).data.objects:
+            client.delete_object(namespace, bucket, listed.name)
+        client.delete_bucket(namespace, bucket)
 
 
 def test_the_uploaded_key_id_signed_with_another_key_is_not_authenticated(uploaded_key):

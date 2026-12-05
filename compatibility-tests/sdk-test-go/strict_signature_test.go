@@ -27,8 +27,8 @@ type uploadedKey struct {
 	privatePEM  string
 }
 
-// uploadKey creates a user, uploads the public half of a new key as its API key, and removes both
-// when the test ends.
+// uploadKey creates a user, uploads the public half of a new key as its API key, and removes each
+// when the test ends, including when a later step fails.
 func uploadKey(t *testing.T) uploadedKey {
 	if strictKeyFile() == "" {
 		t.Skip("only the strict leg sets FLOCI_OCI_KEY_FILE")
@@ -43,6 +43,10 @@ func uploadKey(t *testing.T) uploadedKey {
 		},
 	})
 	require.NoError(t, err)
+	// Cleanups run last-registered first: the API key goes before its user.
+	t.Cleanup(func() {
+		_, _ = bootstrap.DeleteUser(ctx, identity.DeleteUserRequest{UserId: user.Id, RequestMetadata: noRetry()})
+	})
 	privatePEM, err := newKeyPEM()
 	require.NoError(t, err)
 	apiKey, err := bootstrap.UploadApiKey(ctx, identity.UploadApiKeyRequest{
@@ -53,7 +57,6 @@ func uploadKey(t *testing.T) uploadedKey {
 	t.Cleanup(func() {
 		_, _ = bootstrap.DeleteApiKey(ctx, identity.DeleteApiKeyRequest{
 			UserId: user.Id, Fingerprint: apiKey.Fingerprint, RequestMetadata: noRetry()})
-		_, _ = bootstrap.DeleteUser(ctx, identity.DeleteUserRequest{UserId: user.Id, RequestMetadata: noRetry()})
 	})
 	return uploadedKey{userID: *user.Id, fingerprint: *apiKey.Fingerprint, privatePEM: privatePEM}
 }
