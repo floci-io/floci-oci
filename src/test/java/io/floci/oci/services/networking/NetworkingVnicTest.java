@@ -1,10 +1,10 @@
 package io.floci.oci.services.networking;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.networking.model.StoredNetworkResource;
 import org.junit.jupiter.api.BeforeEach;

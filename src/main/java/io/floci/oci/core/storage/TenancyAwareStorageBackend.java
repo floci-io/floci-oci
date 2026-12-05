@@ -1,5 +1,9 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.ScopeSupplier;
+import io.floci.core.storage.ScopedStorageBackend;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import io.floci.oci.core.common.RequestContext;
 import jakarta.enterprise.inject.Instance;
 
@@ -12,11 +16,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
- * Decorator over {@link StorageBackend} that transparently prefixes every storage key
- * with the current tenancy OCID, providing per-tenancy resource isolation.
+ * floci-oci's tenancy store: a {@link ScopedStorageBackend} whose scope is a partition, the
+ * tenancy OCID for a global store and {@code <tenancy>:<region>} for a regional one, so every
+ * storage key is {@code <partition>/<key>} ({@link TenancyKeys}).
  *
  * <p>On the synchronous request path the tenancy OCID is read from {@link RequestContext},
  * which is populated by {@code the signature auth filter} before any handler runs.
@@ -30,16 +34,13 @@ import java.util.stream.Collectors;
  * key is tried and the entry is migrated on read. This covers existing persistent/WAL data
  * created before multi-tenancy support was added.
  */
-public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> {
-
-    private final StorageBackend<String, V> delegate;
-    private final Supplier<String> partition;
+public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
 
     public TenancyAwareStorageBackend(StorageBackend<String, V> delegate,
                                       Instance<RequestContext> requestContextInstance,
                                       String defaultTenancyId) {
-        this(delegate, () -> RequestContext.currentTenancyId(requestContextInstance,
-                defaultTenancyId));
+        this(delegate, () -> RequestContext.currentTenancyId(requestContextInstance, defaultTenancyId),
+                defaultTenancyId);
     }
 
     /**
@@ -48,8 +49,22 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
      */
     public TenancyAwareStorageBackend(StorageBackend<String, V> delegate,
                                       Supplier<String> partition) {
-        this.delegate = delegate;
-        this.partition = partition;
+        super(delegate, TenancyKeys.INSTANCE, partition::get);
+    }
+
+    private TenancyAwareStorageBackend(StorageBackend<String, V> delegate, ScopeSupplier partition,
+                                       String defaultPartition) {
+        super(delegate, TenancyKeys.INSTANCE, partition, defaultPartition);
+    }
+
+    /**
+     * A store whose current partition {@code partition} gives, and whose entries from before
+     * scoping belong to {@code defaultPartition}.
+     */
+    static <V> TenancyAwareStorageBackend<V> partitioned(StorageBackend<String, V> delegate,
+                                                         Supplier<String> partition,
+                                                         String defaultPartition) {
+        return new TenancyAwareStorageBackend<>(delegate, partition::get, defaultPartition);
     }
 
     /** The partition of a regional store: {@code <tenancy>:<region>}. */
@@ -74,14 +89,14 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
      * so existing persisted data lands in {@code region}: {@code <tenancy>/<key>} keeps its
      * tenancy, and a bare key from before multi-tenancy goes to {@code defaultTenancyId}, rather
      * than to whichever region first reads it. Tenancy OCIDs never contain {@code ':'}, which
-     * tells the layouts apart.
+     * tells the layouts apart. Holds this store's monitor, as every move of an entry does.
      *
      * @return the number of entries moved
      */
-    public int migrateToRegion(String defaultTenancyId, String region) {
+    public synchronized int migrateToRegion(String defaultTenancyId, String region) {
         Map<String, V> moves = new LinkedHashMap<>();
         List<String> oldKeys = new ArrayList<>();
-        for (String rawKey : delegate.keys()) {
+        for (String rawKey : delegate().keys()) {
             int slash = rawKey.indexOf('/');
             String head = slash < 0 ? rawKey : rawKey.substring(0, slash);
             String target;
@@ -92,104 +107,33 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
             } else {
                 continue;
             }
-            Optional<V> value = delegate.get(rawKey);
+            Optional<V> value = delegate().get(rawKey);
             if (value.isPresent()) {
                 moves.put(target, value.get());
                 oldKeys.add(rawKey);
             }
         }
         if (!moves.isEmpty()) {
-            delegate.putAllAndDelete(moves, oldKeys);
+            delegate().apply(StorageBatch.of(moves, oldKeys));
         }
         return moves.size();
     }
 
     /** Puts {@code entries} into one partition as a single change. */
     public void putAllForTenancy(String partition, Map<String, V> entries) {
-        Map<String, V> prefixedEntries = new LinkedHashMap<>();
-        entries.forEach((key, value) -> prefixedEntries.put(partition + "/" + key, value));
-        delegate.putAllAndDelete(prefixedEntries, List.of());
+        applyIn(partition, StorageBatch.puts(entries));
     }
 
     /** Deletes {@code keys} from one partition as a single change. */
     public void deleteAllForTenancy(String partition, Collection<String> keys) {
-        delegate.putAllAndDelete(Map.of(), keys.stream().map(key -> partition + "/" + key).toList());
-    }
-
-    @Override
-    public void put(String key, V value) {
-        delegate.put(prefixed(key), value);
-    }
-
-    @Override
-    public Optional<V> get(String key) {
-        String prefixedKey = prefixed(key);
-        Optional<V> result = delegate.get(prefixedKey);
-        if (result.isPresent()) {
-            return result;
-        }
-        // Backward-compat: try un-prefixed key (pre-multi-tenancy data) and migrate on read.
-        result = delegate.get(key);
-        if (result.isPresent()) {
-            delegate.put(prefixedKey, result.get());
-            delegate.delete(key);
-        }
-        return result;
-    }
-
-    @Override
-    public void delete(String key) {
-        delegate.delete(prefixed(key));
-    }
-
-    /** Prefixes both halves with the current partition and applies them as one batch of the delegate. */
-    @Override
-    public void apply(StorageBatch<String, V> batch) {
-        if (batch.isEmpty()) {
-            return;
-        }
-        String prefix = prefix() + "/";
-        Map<String, V> puts = new LinkedHashMap<>();
-        batch.puts().forEach((key, value) -> puts.put(prefix + key, value));
-        List<String> deletes = batch.deletes().stream().map(key -> prefix + key).toList();
-        delegate.apply(StorageBatch.of(puts, deletes));
-    }
-
-    @Override
-    public List<V> scan(Predicate<String> keyFilter) {
-        String prefix = prefix() + "/";
-        return delegate.scan(k -> k.startsWith(prefix) && keyFilter.test(k.substring(prefix.length())));
-    }
-
-    @Override
-    public Set<String> keys() {
-        String prefix = prefix() + "/";
-        return delegate.keys().stream()
-                .filter(k -> k.startsWith(prefix))
-                .map(k -> k.substring(prefix.length()))
-                .collect(Collectors.toUnmodifiableSet());
-    }
-
-    @Override
-    public void flush() {
-        delegate.flush();
-    }
-
-    @Override
-    public void load() {
-        delegate.load();
-    }
-
-    @Override
-    public void clear() {
-        delegate.clear();
+        applyIn(partition, StorageBatch.deletes(keys));
     }
 
     // --- Explicit-tenancy methods for async workers ---
 
     /** Scans all values across every tenancy, without any tenancy prefix filtering. */
     public List<V> scanAllTenancies() {
-        return delegate.scan(k -> true);
+        return scanEveryScope(key -> true);
     }
 
     /**
@@ -198,13 +142,13 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
      */
     public Map<String, V> scanAllTenanciesAsMap() {
         Map<String, V> result = new LinkedHashMap<>();
-        for (String rawKey : delegate.keys()) {
+        for (String rawKey : delegate().keys()) {
             int slash = rawKey.indexOf('/');
             if (slash < 0) {
                 continue;
             }
             String logicalKey = rawKey.substring(slash + 1);
-            delegate.get(rawKey).ifPresent(v -> result.put(logicalKey, v));
+            delegate().get(rawKey).ifPresent(v -> result.put(logicalKey, v));
         }
         return result;
     }
@@ -234,7 +178,7 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
         if (store instanceof TenancyAwareStorageBackend<V> tenancyAware) {
             tenancyAware.putAllForTenancy(partition, entries);
         } else {
-            store.putAllAndDelete(entries, List.of());
+            store.apply(StorageBatch.puts(entries));
         }
     }
 
@@ -243,7 +187,7 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
         if (store instanceof TenancyAwareStorageBackend<V> tenancyAware) {
             tenancyAware.deleteAllForTenancy(partition, keys);
         } else {
-            store.putAllAndDelete(Map.of(), keys);
+            store.apply(StorageBatch.deletes(keys));
         }
     }
 
@@ -369,20 +313,19 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     public Optional<V> getForTenancy(String tenancyId, String key) {
-        return delegate.get(tenancyId + "/" + key);
+        return getIn(tenancyId, key);
     }
 
     public void putForTenancy(String tenancyId, String key, V value) {
-        delegate.put(tenancyId + "/" + key, value);
+        putIn(tenancyId, key, value);
     }
 
     public void deleteForTenancy(String tenancyId, String key) {
-        delegate.delete(tenancyId + "/" + key);
+        deleteIn(tenancyId, key);
     }
 
     public List<V> scanForTenancy(String tenancyId, Predicate<String> keyFilter) {
-        String prefix = tenancyId + "/";
-        return delegate.scan(k -> k.startsWith(prefix) && keyFilter.test(k.substring(prefix.length())));
+        return scanIn(tenancyId, keyFilter);
     }
 
     /**
@@ -390,27 +333,10 @@ public class TenancyAwareStorageBackend<V> implements StorageBackend<String, V> 
      * {@code <tenancy>:<region>} in a regional one.
      */
     public Set<String> tenancies() {
-        return delegate.keys().stream()
-                .filter(k -> k.indexOf('/') > 0)
-                .map(k -> k.substring(0, k.indexOf('/')))
-                .collect(Collectors.toUnmodifiableSet());
+        return scopes();
     }
 
     public Set<String> keysForTenancy(String tenancyId) {
-        String prefix = tenancyId + "/";
-        return delegate.keys().stream()
-                .filter(k -> k.startsWith(prefix))
-                .map(k -> k.substring(prefix.length()))
-                .collect(Collectors.toUnmodifiableSet());
-    }
-
-    // ---
-
-    private String prefix() {
-        return partition.get();
-    }
-
-    private String prefixed(String key) {
-        return prefix() + "/" + key;
+        return keysIn(tenancyId);
     }
 }

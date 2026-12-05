@@ -1,5 +1,7 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,7 +50,7 @@ class PersistentStorageTest {
     void putAllAndDeleteAppliesAndPersistsTheWholeChange() {
         storage.put("old", "value");
 
-        storage.putAllAndDelete(Map.of("new", "value"), List.of("old"));
+        storage.apply(StorageBatch.of(Map.of("new", "value"), List.of("old")));
 
         PersistentStorage<String, String> reloaded = new PersistentStorage<>(
                 tempDir.resolve("test-store.json"), new TypeReference<Map<String, String>>() {});

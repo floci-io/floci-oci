@@ -1,5 +1,8 @@
 package io.floci.oci.services.functions;
 
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
@@ -16,9 +19,6 @@ import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
-import io.floci.oci.core.storage.InMemoryStorage;
-import io.floci.oci.core.storage.StorageBackend;
-import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;

@@ -1,9 +1,9 @@
 package io.floci.oci.services.functions;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.FunctionInvoker;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;
 import org.junit.jupiter.api.BeforeEach;

@@ -2,9 +2,9 @@ package io.floci.oci.services.artifacts;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
 import io.floci.oci.services.objectstorage.ObjectStorageService;
 import org.junit.jupiter.api.AfterEach;

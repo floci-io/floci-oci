@@ -1,8 +1,8 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.objectstorage.ObjectStorageService.ObjectListing;

@@ -1,9 +1,9 @@
 package io.floci.oci.services.notifications;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.services.notifications.model.StoredSubscription;
 import io.floci.oci.services.notifications.model.StoredTopic;
