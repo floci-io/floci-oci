@@ -33,6 +33,10 @@ floci-oci:
       mock: true
     compute:
       mock: true
+    monitoring:
+      # Alarm tests wait for a transition; set here rather than in a test profile, which would cost the
+      # test JVM a Quarkus application of its own for the rest of the run.
+      alarm-evaluation-interval-seconds: 1
   init-hooks:
     shell-executable: /bin/sh
     timeout-seconds: 5

@@ -2,8 +2,8 @@ package io.floci.oci.services.compute;
 
 import io.floci.oci.services.compute.model.StoredInstance;
 import io.floci.oci.testing.OciRequestSigner;
+import io.floci.oci.testing.StrictSignatureVerificationProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -34,7 +34,7 @@ import static org.hamcrest.Matchers.*;
  * the instance certificate's key under the keyId the SDKs build from it.
  */
 @QuarkusTest
-@TestProfile(ComputeFederationStrictIntegrationTest.StrictProfile.class)
+@TestProfile(StrictSignatureVerificationProfile.class)
 class ComputeFederationStrictIntegrationTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..strictfederation";
@@ -156,12 +156,5 @@ class ComputeFederationStrictIntegrationTest {
         signed(keyId, privateKey(leaf.privateKeyPem()), original, withAnotherSessionKey, true)
             .when().post("/v1/x509")
             .then().statusCode(401).body("message", containsString("does not match its x-content-sha256"));
-    }
-
-    public static class StrictProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.auth.signature-verification", "strict");
-        }
     }
 }

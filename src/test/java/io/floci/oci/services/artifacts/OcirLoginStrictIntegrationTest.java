@@ -1,7 +1,7 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.oci.testing.StrictSignatureVerificationProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +15,7 @@ import static org.hamcrest.Matchers.*;
  * token. Signatures are not required here, so the unsigned Identity calls reach the default tenancy.
  */
 @QuarkusTest
-@TestProfile(OcirLoginStrictIntegrationTest.StrictProfile.class)
+@TestProfile(StrictSignatureVerificationProfile.class)
 class OcirLoginStrictIntegrationTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..flocitesttenancy00000000000000000000000000000000000000000";
@@ -68,12 +68,5 @@ class OcirLoginStrictIntegrationTest {
                 .body("errors[0].code", equalTo("UNAUTHORIZED"))
                 .body("errors[0].message",
                         equalTo("Basic credentials <tenancy-namespace>/<username> and an auth token are required"));
-    }
-
-    public static class StrictProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.auth.signature-verification", "strict");
-        }
     }
 }
