@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const fingerprint = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+// placeholderFingerprint signs every request when the emulator verifies nothing.
+const placeholderFingerprint = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
 
 var (
 	keyOnce sync.Once
@@ -39,27 +40,51 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-// throwawayKey returns a PEM RSA key, generated once per run: the SDK signs every request, so
-// the key must parse, but the emulator never verifies the signature.
-func throwawayKey(t *testing.T) string {
+// strictKeyFile is the suite's private key file in the strict leg (make compat-docker-strict), or
+// "" when the emulator verifies nothing. The emulator lists its public half in trusted-public-keys,
+// so every client signs with it and verifies in strict mode, whatever tenancy it names.
+func strictKeyFile() string {
+	return os.Getenv("FLOCI_OCI_KEY_FILE")
+}
+
+// suiteKey returns the PEM private key every client signs with, read or generated once per run:
+// the strict leg's key file, or else a throwaway key, since the SDK signs every request and the
+// key must parse even though the emulator never verifies the signature.
+func suiteKey(t *testing.T) string {
 	keyOnce.Do(func() {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			keyErr = err
+		if file := strictKeyFile(); file != "" {
+			data, err := os.ReadFile(file)
+			keyPEM, keyErr = string(data), err
 			return
 		}
-		keyPEM = string(pem.EncodeToMemory(&pem.Block{
-			Type:  "RSA PRIVATE KEY",
-			Bytes: x509.MarshalPKCS1PrivateKey(key),
-		}))
+		keyPEM, keyErr = newKeyPEM()
 	})
 	require.NoError(t, keyErr)
 	return keyPEM
 }
 
+// newKeyPEM generates a 2048-bit RSA key and returns it as a PKCS#1 PEM.
+func newKeyPEM() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
+	})), nil
+}
+
+func suiteFingerprint() string {
+	if strictKeyFile() != "" {
+		return os.Getenv("FLOCI_OCI_KEY_FINGERPRINT")
+	}
+	return placeholderFingerprint
+}
+
 func configProvider(t *testing.T) common.ConfigurationProvider {
 	return common.NewRawConfigurationProvider(tenancy(), "ocid1.user.oc1..gocompatuser", "us-ashburn-1",
-		fingerprint, throwawayKey(t), nil)
+		suiteFingerprint(), suiteKey(t), nil)
 }
 
 // noRetry is for a request whose 404 is expected or harmless: a read after a delete, or a

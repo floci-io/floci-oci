@@ -1,6 +1,6 @@
 #!/bin/sh
 # Container entrypoint: waits for the emulator, runs the Go suite, and writes JUnit XML to
-# /results (the CI contract).
+# /results (the CI contract). GO_TEST_RUN, when set, is passed to go test -run to narrow the suite.
 set -eu
 
 ENDPOINT="${FLOCI_OCI_ENDPOINT:-http://floci-oci:4599}"
@@ -15,4 +15,5 @@ until curl -sf "$ENDPOINT/health" > /dev/null 2>&1; do
 done
 
 mkdir -p /results
-exec gotestsum --junitfile /results/junit.xml --format standard-verbose -- -count=1 -timeout 15m ./...
+exec gotestsum --junitfile /results/junit.xml --format standard-verbose -- -count=1 -timeout 15m \
+    ${GO_TEST_RUN:+-run "$GO_TEST_RUN"} ./...

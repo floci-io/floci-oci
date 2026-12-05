@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       strict:
-        description: 'Also run the Java and CLI suites against an emulator in strict signature verification mode'
+        description: 'Also run the SDK and CLI suites against an emulator in strict signature verification mode'
         type: boolean
         default: false
 
@@ -186,6 +186,8 @@ jobs:
         test:
           - sdk-test-java
           - sdk-test-cli
+          - sdk-test-python
+          - sdk-test-go
 
     steps:
       - name: Download native floci-oci image

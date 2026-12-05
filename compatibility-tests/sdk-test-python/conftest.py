@@ -1,7 +1,13 @@
 """Shared fixtures for the oci Python SDK compatibility suite.
 
-Builds SDK clients against the floci-oci emulator with a locally generated RSA key —
-the emulator parses but never verifies the request signature.
+Builds SDK clients against the floci-oci emulator with a locally generated RSA key and a
+placeholder fingerprint: the emulator's default signature-verification=off parses the signature but
+never verifies it, so any key works.
+
+The strict leg (make compat-docker-strict) sets FLOCI_OCI_KEY_FILE to a PEM private key and
+FLOCI_OCI_KEY_FINGERPRINT to its fingerprint. The emulator lists the public half in
+trusted-public-keys, so every client signs with that key and verifies in strict mode, whatever
+tenancy it names.
 """
 
 import os
@@ -19,12 +25,19 @@ TENANCY = os.environ.get(
 )
 NAMESPACE = os.environ.get("FLOCI_OCI_NAMESPACE", "floci-local")
 USER = "ocid1.user.oc1..pythoncompatuser0000000000000000000000000000000000000000000"
-FINGERPRINT = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+# The suite's private key file in the strict leg, or None when the emulator verifies nothing.
+KEY_FILE = os.environ.get("FLOCI_OCI_KEY_FILE") or None
+FINGERPRINT = (
+    os.environ["FLOCI_OCI_KEY_FINGERPRINT"] if KEY_FILE else "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+)
 
 
-@pytest.fixture(scope="session")
-def sdk_config():
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+def new_private_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def write_private_key(key):
+    """Writes an unencrypted PKCS#8 PEM of key to a temporary file and returns its path."""
     pem = key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
@@ -33,12 +46,17 @@ def sdk_config():
     key_file = tempfile.NamedTemporaryFile(suffix=".pem", delete=False)
     key_file.write(pem)
     key_file.close()
+    return key_file.name
+
+
+@pytest.fixture(scope="session")
+def sdk_config():
     return {
         "user": USER,
         "fingerprint": FINGERPRINT,
         "tenancy": TENANCY,
         "region": "us-ashburn-1",
-        "key_file": key_file.name,
+        "key_file": KEY_FILE or write_private_key(new_private_key()),
     }
 
 
