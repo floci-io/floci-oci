@@ -151,7 +151,7 @@ class StorageBackendApplyContractTest {
         store.put("old", "x");
         store.put("kept", "k");
         store.apply(StorageBatch.of(Map.of("new-1", "a", "new-2", "b"), List.of("old")));
-        store.checkpoint();
+        store.flush();
 
         StorageBackend<String, String> reloaded = open(kind);
 

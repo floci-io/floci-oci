@@ -44,13 +44,6 @@ public interface StorageBackend<K, V> {
         throw new UnsupportedOperationException(getClass().getName() + " does not support batches");
     }
 
-    /**
-     * A durable boundary: once it returns, the current contents survive a process crash; a failure
-     * throws. {@link #flush()} stays best-effort for lifecycle and background use. Default: flush().
-     */
-    default void checkpoint() {
-        flush();
-    }
 
     /** Persist data to disk if applicable. */
     void flush();
