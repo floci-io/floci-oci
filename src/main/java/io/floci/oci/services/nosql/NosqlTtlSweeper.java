@@ -1,8 +1,8 @@
 package io.floci.oci.services.nosql;
 
+import io.floci.core.storage.StorageBackend;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.RequestContextPropagation;
-import io.floci.oci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.nosql.model.StoredNosqlRow;
 import io.quarkus.runtime.StartupEvent;

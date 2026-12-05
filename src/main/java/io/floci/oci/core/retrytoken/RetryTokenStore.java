@@ -1,10 +1,11 @@
 package io.floci.oci.core.retrytoken;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
-import io.floci.oci.core.storage.StorageBackend;
-import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -122,7 +123,7 @@ public class RetryTokenStore implements Resettable {
                         .map(stored -> !now.isBefore(stored.expiresAt()))
                         .orElse(false))
                 .toList();
-        receipts.putAllAndDelete(Map.of(key, receipt), expired);
+        receipts.apply(StorageBatch.of(Map.of(key, receipt), expired));
         return Optional.of(receipt);
     }
 
@@ -137,7 +138,7 @@ public class RetryTokenStore implements Resettable {
      */
     public synchronized void deletedResource(String storageKey, String resourceId, String workRequestId) {
         StorageBackend<String, StoredRetryReceipt> receipts = receipts(storageKey);
-        recordDeletion(receipts.keys(), receipts::get, updated -> receipts.putAllAndDelete(updated, List.of()),
+        recordDeletion(receipts.keys(), receipts::get, updated -> receipts.apply(StorageBatch.puts(updated)),
                 resourceId, workRequestId);
     }
 

@@ -1,13 +1,13 @@
 package io.floci.oci.services.psql;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Timestamps;
-import io.floci.oci.core.storage.StorageBackend;
-import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.services.psql.model.StoredConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

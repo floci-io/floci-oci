@@ -1,5 +1,11 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import io.floci.oci.core.retrytoken.StoredRetryReceipt;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.oke.model.StoredNodePool;
@@ -19,12 +25,18 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.core.storage.WalFormat.OP_BATCH;
+import static io.floci.core.storage.WalFormat.OP_DELETE;
+import static io.floci.core.storage.WalFormat.OP_DELETE_BATCH;
+import static io.floci.core.storage.WalFormat.OP_MIXED_BATCH;
+import static io.floci.core.storage.WalFormat.OP_PUT;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -201,7 +213,7 @@ class StorageFormatFixtureTest {
     @Test
     void walFixtureHasTheExpectedRecordSequence() throws IOException {
         List<WalRecord> records = parse(fixtureBytes("wal-retry-receipts.wal"));
-        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_DELETE, WalStorage.OP_PUT),
+        assertEquals(List.of(OP_PUT, OP_DELETE, OP_PUT),
                 records.stream().map(WalRecord::op).toList());
     }
 
@@ -209,7 +221,8 @@ class StorageFormatFixtureTest {
     void snapshotAndWalReplayRebuildTheStore() throws IOException {
         Path snapshot = copyFixture("wal-retry-receipts-snapshot.json");
         Path wal = copyFixture("wal-retry-receipts.wal");
-        WalStorage<String, StoredRetryReceipt> storage = new WalStorage<>(snapshot, wal, RECEIPTS, 3_600_000);
+        WalStorage<String, StoredRetryReceipt> storage =
+                new WalStorage<>(snapshot, wal, RECEIPTS, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             TenancyAwareStorageBackend<StoredRetryReceipt> receipts =
@@ -223,13 +236,19 @@ class StorageFormatFixtureTest {
         } finally {
             storage.shutdown();
         }
+        // floci-core folds a log without its version 1 header into the snapshot on load and replaces the
+        // log with an empty version 1 log; the snapshot keeps its JSON format.
+        assertArrayEquals(WalFormat.header(), Files.readAllBytes(wal));
+        assertEquals(Set.of(key("receipt-2"), key("receipt-3")),
+                WalStorage.readContents(snapshot, tempDir.resolve("none.wal"), RECEIPTS, WalDialect.PUT_DELETE)
+                        .keySet());
     }
 
     @Test
     void snapshotFixtureLoadsTheReceipts() throws IOException {
         Path snapshot = copyFixture("wal-retry-receipts-snapshot.json");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(snapshot, tempDir.resolve("empty.wal"), RECEIPTS, 3_600_000);
+                new WalStorage<>(snapshot, tempDir.resolve("empty.wal"), RECEIPTS, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             assertEquals(Set.of(key("receipt-1"), key("receipt-2")), storage.keys());
@@ -249,7 +268,8 @@ class StorageFormatFixtureTest {
     void freshWalRecordsMatchTheFixtureBytes() throws IOException {
         Path wal = tempDir.resolve("fresh.wal");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(tempDir.resolve("fresh-snapshot.json"), wal, RECEIPTS, 3_600_000);
+                new WalStorage<>(tempDir.resolve("fresh-snapshot.json"), wal, RECEIPTS,
+                        3_600_000, WalDialect.PUT_DELETE);
         byte[] fresh;
         try {
             storage.load();
@@ -261,37 +281,45 @@ class StorageFormatFixtureTest {
         } finally {
             storage.shutdown();
         }
-        assertArrayEquals(fixtureBytes("wal-retry-receipts.wal"), fresh);
+        // A new log starts with floci-core's version 1 header; the PUT and DELETE records after it are the
+        // fixture's, byte for byte.
+        assertArrayEquals(concat(WalFormat.header(), fixtureBytes("wal-retry-receipts.wal")), fresh);
     }
 
-    /** One batch per call writes exactly the log that {@code put} and {@code delete} wrote (the fixture). */
+    /**
+     * One batch per call writes floci-core's version 1 batch records (a map of puts, an array of
+     * deletes), which replay to the store the fixture's PUT and DELETE records hold.
+     */
     @Test
     void applyOneEntryAtATimeWritesTheFixtureBytes() throws IOException {
         Path wal = tempDir.resolve("apply-single.wal");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(tempDir.resolve("apply-single-snapshot.json"), wal, RECEIPTS, 3_600_000);
+                new WalStorage<>(tempDir.resolve("apply-single-snapshot.json"), wal, RECEIPTS,
+                        3_600_000, WalDialect.PUT_DELETE);
         byte[] fresh;
         try {
             storage.load();
             storage.apply(StorageBatch.puts(Map.of(key("receipt-3"), receipt3())));
             storage.apply(StorageBatch.deletes(List.of(key("receipt-1"))));
-            storage.putAllAndDelete(Map.of(key("receipt-2"), receipt2Invalidated()), List.of());
+            storage.apply(StorageBatch.of(Map.of(key("receipt-2"), receipt2Invalidated()), List.of()));
             fresh = Files.readAllBytes(wal);
         } finally {
             storage.shutdown();
         }
-        assertArrayEquals(fixtureBytes("wal-retry-receipts.wal"), fresh);
+        assertEquals(List.of(OP_BATCH, OP_DELETE_BATCH, OP_BATCH), v1Ops(fresh));
+        assertReplaysLikeTheFixture(fresh);
     }
 
     /**
-     * A combined batch writes the fixture's own PUT and DELETE records, byte for byte, with no batch
-     * record: the delete first, then the puts in the caller's order.
+     * A combined batch writes one floci-core version 1 mixed batch record, which replays to the store
+     * the fixture's PUT and DELETE records hold.
      */
     @Test
     void combinedApplyWritesTheFixtureRecordsDeletesFirst() throws IOException {
         Path wal = tempDir.resolve("apply-combined.wal");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(tempDir.resolve("apply-combined-snapshot.json"), wal, RECEIPTS, 3_600_000);
+                new WalStorage<>(tempDir.resolve("apply-combined-snapshot.json"), wal, RECEIPTS,
+                        3_600_000, WalDialect.PUT_DELETE);
         byte[] fresh;
         try {
             storage.load();
@@ -304,18 +332,15 @@ class StorageFormatFixtureTest {
             storage.shutdown();
         }
 
-        // The fixture holds PUT receipt-3, DELETE receipt-1, PUT receipt-2: the same records, delete moved first.
-        List<byte[]> fixture = rawRecords(fixtureBytes("wal-retry-receipts.wal"));
-        assertEquals(3, fixture.size());
-        assertEquals(HexFormat.of().formatHex(concat(fixture.get(1), fixture.get(0), fixture.get(2))),
-                HexFormat.of().formatHex(fresh));
+        assertEquals(List.of(OP_MIXED_BATCH), v1Ops(fresh));
+        assertReplaysLikeTheFixture(fresh);
     }
 
     @Test
     void freshSnapshotMatchesTheFixtureBytes() throws IOException {
         Path snapshot = tempDir.resolve("fresh-snapshot.json");
         WalStorage<String, StoredRetryReceipt> storage =
-                new WalStorage<>(snapshot, tempDir.resolve("fresh.wal"), RECEIPTS, 3_600_000);
+                new WalStorage<>(snapshot, tempDir.resolve("fresh.wal"), RECEIPTS, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             storage.put(key("receipt-1"), receipt1());
@@ -390,6 +415,34 @@ class StorageFormatFixtureTest {
 
     // --- helpers ---
 
+    /** Replays {@code log} over the fixture snapshot and compares the store with the fixture log's replay. */
+    private void assertReplaysLikeTheFixture(byte[] log) throws IOException {
+        Path snapshot = copyFixture("wal-retry-receipts-snapshot.json");
+        Path written = tempDir.resolve("written.wal");
+        Files.write(written, log);
+        Path fixtureLog = copyFixture("wal-retry-receipts.wal");
+        assertEquals(WalStorage.readContents(snapshot, fixtureLog, RECEIPTS, WalDialect.PUT_DELETE),
+                WalStorage.readContents(snapshot, written, RECEIPTS, WalDialect.PUT_DELETE));
+    }
+
+    /** The op bytes of a version 1 log's records, after its header. */
+    private static List<Byte> v1Ops(byte[] log) throws IOException {
+        assertArrayEquals(WalFormat.header(), Arrays.copyOf(log, WalFormat.HEADER_LENGTH), "version 1 header");
+        List<Byte> ops = new ArrayList<>();
+        try (DataInputStream in = new DataInputStream(
+                new ByteArrayInputStream(log, WalFormat.HEADER_LENGTH, log.length - WalFormat.HEADER_LENGTH))) {
+            while (in.available() > 0) {
+                byte op = in.readByte();
+                ops.add(op);
+                readFrame(in);
+                if (op == OP_PUT) {
+                    readFrame(in);
+                }
+            }
+        }
+        return ops;
+    }
+
     private static void assertBucket(StoredBucket expected, StoredBucket actual) {
         assertEquals(expected.getNamespace(), actual.getNamespace());
         assertEquals(expected.getName(), actual.getName());
@@ -453,36 +506,20 @@ class StorageFormatFixtureTest {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(log))) {
             while (in.available() > 0) {
                 byte op = in.readByte();
-                if (op == WalStorage.OP_PUT) {
+                if (op == OP_PUT) {
                     byte[] key = readFrame(in);
                     byte[] value = readFrame(in);
                     byte[] both = new byte[key.length + value.length];
                     System.arraycopy(key, 0, both, 0, key.length);
                     System.arraycopy(value, 0, both, key.length, value.length);
                     records.add(new WalRecord(op, both));
-                } else if (op == WalStorage.OP_DELETE) {
+                } else if (op == OP_DELETE) {
                     records.add(new WalRecord(op, readFrame(in)));
                 } else {
                     throw new IOException("Unknown WAL op byte " + op);
                 }
             }
         }
-        return records;
-    }
-
-    /** Splits a log into its records, each exactly as written: op byte, length prefixes and payloads. */
-    private static List<byte[]> rawRecords(byte[] log) throws IOException {
-        List<byte[]> records = new ArrayList<>();
-        int start = 0;
-        for (WalRecord record : parse(log)) {
-            int frames = record.op() == WalStorage.OP_PUT ? 2 : 1;
-            int length = 1 + 4 * frames + record.payload().length;
-            byte[] raw = new byte[length];
-            System.arraycopy(log, start, raw, 0, length);
-            records.add(raw);
-            start += length;
-        }
-        assertEquals(log.length, start);
         return records;
     }
 
