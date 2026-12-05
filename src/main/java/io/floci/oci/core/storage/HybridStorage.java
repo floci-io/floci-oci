@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -33,7 +34,9 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     private static final Logger LOG = Logger.getLogger(HybridStorage.class);
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    /** Single writes share it; {@link #apply} takes it exclusively to swap in the whole batch. */
+    private final ReentrantReadWriteLock batchLock = new ReentrantReadWriteLock();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path filePath;
     private final ObjectMapper objectMapper;
     private final TypeReference<Map<K, V>> typeReference;
@@ -55,7 +58,12 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void put(K key, V value) {
-        store.put(key, value);
+        batchLock.readLock().lock();
+        try {
+            store.put(key, value);
+        } finally {
+            batchLock.readLock().unlock();
+        }
         dirty.set(true);
     }
 
@@ -66,7 +74,30 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void delete(K key) {
-        store.remove(key);
+        batchLock.readLock().lock();
+        try {
+            store.remove(key);
+        } finally {
+            batchLock.readLock().unlock();
+        }
+        dirty.set(true);
+    }
+
+    /**
+     * Builds the changed map and swaps it in, so readers see the whole batch or none of it; the next
+     * flush writes it to the file in one go.
+     */
+    @Override
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        batchLock.writeLock().lock();
+        try {
+            store = StorageBatches.applied(store, batch);
+        } finally {
+            batchLock.writeLock().unlock();
+        }
         dirty.set(true);
     }
 
@@ -106,7 +137,12 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void clear() {
-        store.clear();
+        batchLock.readLock().lock();
+        try {
+            store.clear();
+        } finally {
+            batchLock.readLock().unlock();
+        }
         dirty.set(true);
     }
 

@@ -264,6 +264,53 @@ class StorageFormatFixtureTest {
         assertArrayEquals(fixtureBytes("wal-retry-receipts.wal"), fresh);
     }
 
+    /** One batch per call writes exactly the log that {@code put} and {@code delete} wrote (the fixture). */
+    @Test
+    void applyOneEntryAtATimeWritesTheFixtureBytes() throws IOException {
+        Path wal = tempDir.resolve("apply-single.wal");
+        WalStorage<String, StoredRetryReceipt> storage =
+                new WalStorage<>(tempDir.resolve("apply-single-snapshot.json"), wal, RECEIPTS, 3_600_000);
+        byte[] fresh;
+        try {
+            storage.load();
+            storage.apply(StorageBatch.puts(Map.of(key("receipt-3"), receipt3())));
+            storage.apply(StorageBatch.deletes(List.of(key("receipt-1"))));
+            storage.putAllAndDelete(Map.of(key("receipt-2"), receipt2Invalidated()), List.of());
+            fresh = Files.readAllBytes(wal);
+        } finally {
+            storage.shutdown();
+        }
+        assertArrayEquals(fixtureBytes("wal-retry-receipts.wal"), fresh);
+    }
+
+    /**
+     * A combined batch writes the fixture's own PUT and DELETE records, byte for byte, with no batch
+     * record: the delete first, then the puts in the caller's order.
+     */
+    @Test
+    void combinedApplyWritesTheFixtureRecordsDeletesFirst() throws IOException {
+        Path wal = tempDir.resolve("apply-combined.wal");
+        WalStorage<String, StoredRetryReceipt> storage =
+                new WalStorage<>(tempDir.resolve("apply-combined-snapshot.json"), wal, RECEIPTS, 3_600_000);
+        byte[] fresh;
+        try {
+            storage.load();
+            Map<String, StoredRetryReceipt> puts = new LinkedHashMap<>();
+            puts.put(key("receipt-3"), receipt3());
+            puts.put(key("receipt-2"), receipt2Invalidated());
+            storage.apply(StorageBatch.of(puts, List.of(key("receipt-1"))));
+            fresh = Files.readAllBytes(wal);
+        } finally {
+            storage.shutdown();
+        }
+
+        // The fixture holds PUT receipt-3, DELETE receipt-1, PUT receipt-2: the same records, delete moved first.
+        List<byte[]> fixture = rawRecords(fixtureBytes("wal-retry-receipts.wal"));
+        assertEquals(3, fixture.size());
+        assertEquals(HexFormat.of().formatHex(concat(fixture.get(1), fixture.get(0), fixture.get(2))),
+                HexFormat.of().formatHex(fresh));
+    }
+
     @Test
     void freshSnapshotMatchesTheFixtureBytes() throws IOException {
         Path snapshot = tempDir.resolve("fresh-snapshot.json");
@@ -421,6 +468,36 @@ class StorageFormatFixtureTest {
             }
         }
         return records;
+    }
+
+    /** Splits a log into its records, each exactly as written: op byte, length prefixes and payloads. */
+    private static List<byte[]> rawRecords(byte[] log) throws IOException {
+        List<byte[]> records = new ArrayList<>();
+        int start = 0;
+        for (WalRecord record : parse(log)) {
+            int frames = record.op() == WalStorage.OP_PUT ? 2 : 1;
+            int length = 1 + 4 * frames + record.payload().length;
+            byte[] raw = new byte[length];
+            System.arraycopy(log, start, raw, 0, length);
+            records.add(raw);
+            start += length;
+        }
+        assertEquals(log.length, start);
+        return records;
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int total = 0;
+        for (byte[] part : parts) {
+            total += part.length;
+        }
+        byte[] all = new byte[total];
+        int at = 0;
+        for (byte[] part : parts) {
+            System.arraycopy(part, 0, all, at, part.length);
+            at += part.length;
+        }
+        return all;
     }
 
     private static byte[] readFrame(DataInputStream in) throws IOException {

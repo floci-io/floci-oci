@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 
 /**
@@ -14,11 +15,18 @@ import java.util.function.Predicate;
  */
 public class InMemoryStorage<K, V> implements StorageBackend<K, V> {
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    /** Single writes share it; {@link #apply} takes it exclusively to swap in the whole batch. */
+    private final ReentrantReadWriteLock batchLock = new ReentrantReadWriteLock();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
 
     @Override
     public void put(K key, V value) {
-        store.put(key, value);
+        batchLock.readLock().lock();
+        try {
+            store.put(key, value);
+        } finally {
+            batchLock.readLock().unlock();
+        }
     }
 
     @Override
@@ -28,7 +36,26 @@ public class InMemoryStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void delete(K key) {
-        store.remove(key);
+        batchLock.readLock().lock();
+        try {
+            store.remove(key);
+        } finally {
+            batchLock.readLock().unlock();
+        }
+    }
+
+    /** Builds the changed map and swaps it in, so readers see the whole batch or none of it. */
+    @Override
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        batchLock.writeLock().lock();
+        try {
+            store = StorageBatches.applied(store, batch);
+        } finally {
+            batchLock.writeLock().unlock();
+        }
     }
 
     @Override
@@ -59,6 +86,11 @@ public class InMemoryStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void clear() {
-        store.clear();
+        batchLock.readLock().lock();
+        try {
+            store.clear();
+        } finally {
+            batchLock.readLock().unlock();
+        }
     }
 }
