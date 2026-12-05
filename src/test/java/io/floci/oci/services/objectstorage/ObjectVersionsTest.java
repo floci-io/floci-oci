@@ -1,6 +1,6 @@
 package io.floci.oci.services.objectstorage;
 
-import io.floci.oci.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.objectstorage.model.StoredOsObject;
 import org.junit.jupiter.api.Test;

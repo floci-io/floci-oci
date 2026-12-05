@@ -19,6 +19,7 @@
         <!-- Jackson 2, which docker-java still uses internally. floci-oci's own code is on Jackson 3
              (tools.jackson), at the version the Quarkus BOM manages. -->
         <jackson.version>2.23.0</jackson.version>
+        <floci-core.version>0.1.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
@@ -27,6 +28,15 @@
                 <groupId>com.fasterxml.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
                 <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- floci-core and the versions every Floci emulator builds against (Jackson 3, docker-java,
+                 BouncyCastle). Imported after floci-oci's own pins above, which win, and before the Quarkus BOM. -->
+            <dependency>
+                <groupId>io.floci</groupId>
+                <artifactId>floci-bom</artifactId>
+                <version>${floci-core.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -41,6 +51,11 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- Shared Floci storage and Docker labels (a Quarkus extension) -->
+        <dependency>
+            <groupId>io.floci</groupId>
+            <artifactId>floci-core</artifactId>
+        </dependency>
         <!-- Quarkus REST (RESTEasy Reactive) -->
         <dependency>
             <groupId>io.quarkus</groupId>

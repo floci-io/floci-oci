@@ -2,9 +2,9 @@ package io.floci.oci.services.functions;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.JacksonConfig;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;

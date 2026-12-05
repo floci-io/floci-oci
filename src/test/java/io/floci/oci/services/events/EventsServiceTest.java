@@ -1,10 +1,10 @@
 package io.floci.oci.services.events;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.storage.InMemoryStorage;
 import io.floci.oci.services.events.model.StoredRule;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.services.notifications.NotificationsService;

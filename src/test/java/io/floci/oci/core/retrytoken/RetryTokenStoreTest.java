@@ -1,6 +1,6 @@
 package io.floci.oci.core.retrytoken;
 
-import io.floci.oci.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;

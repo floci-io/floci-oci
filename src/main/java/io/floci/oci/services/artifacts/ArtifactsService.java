@@ -1,5 +1,7 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
@@ -14,8 +16,6 @@ import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
-import io.floci.oci.core.storage.StorageBackend;
-import io.floci.oci.core.storage.StorageFactory;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
 import io.floci.oci.services.objectstorage.ObjectStorageService;

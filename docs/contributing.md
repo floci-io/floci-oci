@@ -24,7 +24,7 @@ io.floci.oci
 │   ├── common/       OciException/mapper, opc-request-id filter, Ocids, OciPage, Etags,
 │   │                 ServiceRegistry + self-registering ServiceDescriptor
 │   ├── auth/         OCI Signature parsing and opt-in verification
-│   ├── storage/      StorageBackend (memory/persistent/hybrid/wal), tenancy isolation
+│   ├── storage/      Settings and tenancy isolation over floci-core's storage
 │   └── workrequest/  Shared async-operation plane
 ├── lifecycle/        Boot/shutdown, init hooks, /health + /_floci/* (deprecated alias /_floci-oci/*)
 └── services/<svc>/   Controller (JAX-RS) → Service → model/Stored*.java

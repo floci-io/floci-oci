@@ -1,5 +1,8 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -44,9 +47,9 @@ class StorageFactoryDuplicateBackendTest {
         TypeReference<Map<String, String>> typeRef = new TypeReference<>() {};
 
         // Active component (e.g. IdentityService) opens the tables file.
-        StorageBackend<String, String> active = storageFactory.create("identity", FILE_NAME, typeRef);
+        StorageBackend<String, String> active = storageFactory.createGlobal("identity", FILE_NAME, typeRef);
         // A second component (e.g. a second component) opens the same file later.
-        storageFactory.create("identity", FILE_NAME, typeRef);
+        storageFactory.createGlobal("identity", FILE_NAME, typeRef);
 
         // Active component writes tables; persistent mode write-throughs to disk.
         for (int i = 0; i < 60; i++) {

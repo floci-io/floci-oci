@@ -1,6 +1,6 @@
 package io.floci.oci.core.common;
 
-import io.floci.oci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 
 import java.util.List;
