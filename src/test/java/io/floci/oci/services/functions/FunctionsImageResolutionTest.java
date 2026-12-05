@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -228,6 +229,20 @@ class FunctionsImageResolutionTest {
     }
 
     @Test
+    void theMirroredFnRunsAsItsResourcePrincipalAndOnlyTheTokenIsRecorded() {
+        StoredFunction fn = function("docker.io/fnproject/hello:1");
+        invoke(fn);
+
+        JsonNode config = callsTo("POST", "/v2/fns").get(0).body().get("config");
+        assertEquals("2.2", config.get("OCI_RESOURCE_PRINCIPAL_VERSION").asString());
+        assertTrue(config.get("OCI_RESOURCE_PRINCIPAL_PRIVATE_PEM").asString().startsWith("-----BEGIN PRIVATE KEY-----"));
+        assertTrue(config.has("OCI_RESOURCE_PRINCIPAL_REGION"));
+        StoredFunction stored = service.getFunction(fn.getId());
+        assertEquals(config.get("OCI_RESOURCE_PRINCIPAL_RPST").asString(), stored.getFnPrincipalToken());
+        assertEquals(Map.of(), stored.getFnConfig());
+    }
+
+    @Test
     void updatedSettingsReachTheMirroredFnWithRemovedConfigKeysCleared() {
         StoredApplication app = service.createApplication(COMPARTMENT, "settings", List.of("ocid1.subnet.oc1.iad.s"),
                 null, null, null, null);
@@ -247,8 +262,8 @@ class FunctionsImageResolutionTest {
         assertEquals("docker.io/fnproject/hello:1", body.get("image").asString());
         assertEquals(256, body.get("memory").asInt());
         assertEquals(60, body.get("timeout").asInt());
-        assertEquals(Map.of("KEPT", "1", "CHANGED", "new", "ADDED", "y", "REMOVED", ""),
-                MAPPER.convertValue(body.get("config"), Map.class));
+        assertEquals(Map.of("KEPT", "1", "CHANGED", "new", "ADDED", "y", "REMOVED", ""), userConfig(body));
+        assertEquals("2.2", body.get("config").get("OCI_RESOURCE_PRINCIPAL_VERSION").asString());
         assertEquals(1, callsTo("POST", "/v2/fns").size());
 
         invoke(fn);
@@ -279,8 +294,8 @@ class FunctionsImageResolutionTest {
 
         List<Call> updates = callsTo("PUT", "/v2/fns/fn-1");
         assertEquals(2, updates.size());
-        assertEquals(Map.of(), MAPPER.convertValue(updates.get(0).body().get("config"), Map.class));
-        assertEquals(Map.of("LATE", "yes"), MAPPER.convertValue(updates.get(1).body().get("config"), Map.class));
+        assertEquals(Map.of(), userConfig(updates.get(0).body()));
+        assertEquals(Map.of("LATE", "yes"), userConfig(updates.get(1).body()));
     }
 
     @Test
@@ -311,5 +326,16 @@ class FunctionsImageResolutionTest {
         assertFalse(registryWaitedOut.get());
         assertEquals("localhost:5201/iad/testns/fn-hello:1",
                 callsTo("POST", "/v2/fns").getLast().body().get("image").asString());
+    }
+
+    /** The config a body sent, without the resource principal variables every mirror carries. */
+    private static Map<String, String> userConfig(JsonNode body) {
+        Map<String, String> config = new LinkedHashMap<>();
+        body.get("config").properties().forEach(entry -> {
+            if (!entry.getKey().startsWith("OCI_RESOURCE_PRINCIPAL_")) {
+                config.put(entry.getKey(), entry.getValue().asString());
+            }
+        });
+        return config;
     }
 }

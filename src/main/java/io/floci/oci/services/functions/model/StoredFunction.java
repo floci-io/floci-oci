@@ -32,6 +32,8 @@ public class StoredFunction {
     private Long fnMemory;
     private Integer fnTimeout;
     private Map<String, String> fnConfig;
+    /** The resource principal session token last sent to fnserver; null until mirrored. */
+    private String fnPrincipalToken;
     /** The optional settings the API returns as they were sent (traceConfig, logging, ...). */
     private Map<String, Object> settings;
 
@@ -204,6 +206,14 @@ public class StoredFunction {
 
     public void setFnConfig(Map<String, String> fnConfig) {
         this.fnConfig = fnConfig;
+    }
+
+    public String getFnPrincipalToken() {
+        return fnPrincipalToken;
+    }
+
+    public void setFnPrincipalToken(String fnPrincipalToken) {
+        this.fnPrincipalToken = fnPrincipalToken;
     }
 
     public Map<String, Object> getSettings() {

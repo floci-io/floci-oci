@@ -104,6 +104,38 @@ oci fn function create $E --application-id <appId> --display-name hello \
   --image iad.ocir.localhost.floci.io/floci-local/fn/hello:1 --memory-in-mbs 128
 ```
 
+## Resource principals
+
+A function runs as its resource principal, as on OCI. Every function container gets the version 2.2
+variables the OCI SDKs read in `ResourcePrincipalConfigurationProvider()` (Go),
+`oci.auth.signers.get_resource_principals_signer()` (Python) and
+`ResourcePrincipalAuthenticationDetailsProvider.builder().build()` (Java):
+
+| Variable | Value |
+|---|---|
+| `OCI_RESOURCE_PRINCIPAL_VERSION` | `2.2` |
+| `OCI_RESOURCE_PRINCIPAL_RPST` | the resource principal session token, a JWT |
+| `OCI_RESOURCE_PRINCIPAL_PRIVATE_PEM` | the session key the token is bound to, a PKCS#8 PEM |
+| `OCI_RESOURCE_PRINCIPAL_REGION` | the region the function was invoked in |
+
+The token names the function in `sub`, with `ptype` `resource`, `res_type` `fnfunc`, `res_tenant`
+and `res_compartment`, and floci-oci signs it, so `strict` signature verification accepts it (see
+[Request signing](identity.md#request-signing)). A token is valid for an hour and is replaced on the
+first invoke that finds less than 30 minutes left; fnserver then starts the function in a fresh
+container. A move to another compartment also gets a new token.
+
+The SDKs send a resource principal's requests to the region's OCI endpoint, so point the client at
+floci-oci, for example through the function's config:
+
+```python
+signer = oci.auth.signers.get_resource_principals_signer()
+identity = oci.identity.IdentityClient(config={}, signer=signer,
+                                       service_endpoint=os.environ["FLOCI_ENDPOINT"])
+```
+
+A config key named like one of these variables is replaced by floci-oci's value. In mock mode no
+container runs, so no token is issued.
+
 ## Front a function with a gateway
 
 An [API Gateway](api-gateway.md) deployment can route HTTP requests to a function with an
