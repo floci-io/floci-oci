@@ -1,0 +1,2013 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local Oracle Cloud (OCI) emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-oci/services/cache/">
+      
+      
+        <link rel="prev" href="../autonomous-database/">
+      
+      
+        <link rel="next" href="../organizations/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>OCI Cache - floci-oci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#oci-cache" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-oci" class="md-header__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-oci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              OCI Cache
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/environment-variables/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-oci" class="md-nav__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-oci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/oci-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emulator Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity (IAM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../object-storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Object Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Networking (VCN)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../load-balancer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load Balancer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms-vault/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Vault, KMS & Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-gateway/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nosql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NoSQL Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../containerengine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Engine (OKE)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Registry (OCIR)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../container-instances/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Instances
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../psql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database with PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mysql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MySQL HeatWave
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../autonomous-database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autonomous Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI Cache
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-a-cluster-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How a cluster runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TLS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sharded-clusters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sharded clusters
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-choices" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator choices
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-emulated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not emulated
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../governance-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Governance Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-a-cluster-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How a cluster runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TLS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sharded-clusters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sharded clusters
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-choices" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator choices
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-emulated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not emulated
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="oci-cache">OCI Cache</h1>
+<p>OCI Cache clusters (Redis and Valkey), API version <code>20220315</code> (SDK package <code>redis</code>, client
+<code>RedisClusterClient</code>, CLI <code>oci redis redis-cluster</code>, Terraform <code>oci_redis_redis_cluster</code>). Each
+cluster is backed by real Valkey or Redis containers that accept TLS only, as OCI Cache does, so
+the endpoints <code>GetRedisCluster</code> returns are ones an application can connect to with any Redis
+client configured as in production. Real OCI serves the API on <code>redis.{region}.oci.{domain}</code>;
+floci-oci serves it on port 4599 with the other services.</p>
+<h2 id="supported-operations">Supported operations</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Operations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Clusters</td>
+<td><code>CreateRedisCluster</code>, <code>GetRedisCluster</code>, <code>ListRedisClusters</code>, <code>UpdateRedisCluster</code>, <code>DeleteRedisCluster</code>, <code>ChangeRedisClusterCompartment</code></td>
+</tr>
+<tr>
+<td>Nodes</td>
+<td><code>ListRedisClusterNodes</code></td>
+</tr>
+<tr>
+<td>Work requests</td>
+<td><code>GetWorkRequest</code>, <code>ListWorkRequests</code>, <code>ListWorkRequestErrors</code>, <code>ListWorkRequestLogs</code>, <code>CancelWorkRequest</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="how-a-cluster-runs">How a cluster runs</h2>
+<ul>
+<li><strong>One container per cluster, or per shard.</strong> <code>CreateRedisCluster</code> returns the cluster <code>CREATING</code>
+  with an <code>IN_PROGRESS</code> work request and starts its containers in the background: one for a
+  <code>NONSHARDED</code> cluster, one per shard for a <code>SHARDED</code> one (see <a href="#sharded-clusters">Sharded clusters</a>).
+  Once the cluster serves clients (the server answers <code>PING</code>; for a sharded cluster, every slot is
+  assigned) it becomes <code>ACTIVE</code> and the work request <code>SUCCEEDED</code>. A container that exits, or a
+  cluster that is not serving within <code>FLOCI_OCI_SERVICES_REDIS_READY_TIMEOUT_SECONDS</code> (default 60),
+  marks the cluster <code>FAILED</code> and its work request <code>FAILED</code>, with the reason listed by
+  <code>ListWorkRequestErrors</code>.</li>
+<li><strong>Software version and image.</strong> <code>VALKEY_8_1</code> and <code>VALKEY_7_2</code> run
+  <code>FLOCI_OCI_SERVICES_REDIS_VALKEY_IMAGE</code> (default <code>valkey/valkey:{version}-alpine</code>, with <code>8.1</code> or
+  <code>7.2</code>); <code>REDIS_7_0</code> and <code>V7_0_5</code> run <code>FLOCI_OCI_SERVICES_REDIS_REDIS_IMAGE</code> (default
+  <code>redis:{version}-alpine</code>, with <code>7.0</code> or <code>7.0.5</code>). A new <code>softwareVersion</code> on
+  <code>UpdateRedisCluster</code> restarts the servers on the new image.</li>
+<li><strong>The port.</strong> OCI Cache listens on 6379, and the RedisCluster model has no port field: clients
+  assume 6379. Host ports come from <code>FLOCI_OCI_SERVICES_REDIS_BASE_PORT</code>..<code>MAX_PORT</code> (default
+  <code>6379..6478</code>), so the first cluster on the host sits on the port clients assume. A later cluster
+  gets the next free port, which floci-oci logs (<code>clients must use port ...</code>) since it cannot travel
+  on the wire. When floci-oci runs in a container, the endpoint is the cluster container's name on
+  port 6379, which other containers on the shared network reach directly.</li>
+<li><strong>Endpoints.</strong> For a non-sharded cluster, <code>primaryFqdn</code>, <code>replicasFqdn</code> and every node's
+  <code>privateEndpointFqdn</code> name the one container: <code>localhost</code> on the host, the container's name in a
+  container. The IP fields carry the address that name resolves to from floci-oci (<code>127.0.0.1</code> for
+  <code>localhost</code>).</li>
+<li><strong>No replicas.</strong> <code>nodeCount</code> nodes are listed, but each non-sharded cluster, and each shard, is one
+  server: the replicas endpoint is the primary.</li>
+<li><strong>No persistence.</strong> The servers keep their data in memory. A version or shard count change, a
+  restart of floci-oci or a reset empties the cache, as a node replacement would on OCI.</li>
+<li><strong>Delete</strong> removes the containers and releases their ports, then the cluster itself:
+  <code>GetRedisCluster</code> answers <code>404</code>, which Terraform reads as deleted. When Docker refuses to remove a
+  container, the delete's work request is <code>FAILED</code> with the Docker error, the cluster is <code>FAILED</code>
+  and keeps its ports, and it can be deleted again (inferred).</li>
+<li><strong>Mock mode</strong> (<code>FLOCI_OCI_SERVICES_REDIS_MOCK=true</code>) starts nothing: clusters become <code>ACTIVE</code> at
+  once, with endpoints in OCI's documented shape (<code>&lt;id&gt;-p.redis.&lt;region&gt;.oci.oraclecloud.com</code>, and
+  <code>&lt;id&gt;.redis.&lt;region&gt;.oci.oraclecloud.com</code> as a sharded cluster's discovery endpoint) that nothing
+  listens on.</li>
+</ul>
+<h2 id="tls">TLS</h2>
+<p>OCI Cache "only supports TLS connections with clusters" by default, and a client without TLS gets
+<code>connection reset by peer</code>
+(<a href="https://docs.oracle.com/en-us/iaas/Content/ocicache/connecttocluster.htm">Connecting to an OCI Cache Cluster</a>).
+floci-oci does the same: every server listens with TLS only on 6379 (<code>--port 0 --tls-port 6379</code>),
+and there is no plain-TCP port or switch for one. The non-TLS exception OCI grants through a support
+request is not part of the API, so floci-oci has nothing to model it on.</p>
+<ul>
+<li><strong>Trust.</strong> The server certificate is issued by floci-oci's sidecar CA, which
+  <code>GET /_floci/sidecar-ca</code> returns (see <a href="../../configuration/endpoints/#sidecar-ca">Emulator endpoints</a>).
+  With <code>FLOCI_OCI_TLS_ENABLED=true</code> and the generated self-signed certificate, it is the same
+  certificate as <code>/_floci/tls-cert</code>. With a certificate of your own in <code>FLOCI_OCI_TLS_CERT_PATH</code>,
+  floci-oci holds no CA key for it, so sidecars use a separate CA: trust the certificate from
+  <code>/_floci/sidecar-ca</code>, not <code>/_floci/tls-cert</code>. In both cases <code>/_floci/sidecar-ca</code> is the one to trust.</li>
+<li><strong>Names.</strong> The certificate names <code>localhost</code>, <code>127.0.0.1</code>, <code>host.docker.internal</code>, the Docker host
+  floci-oci publishes ports on, and the name of every container of the cluster, so certificate and
+  host name verification pass at the endpoints <code>GetRedisCluster</code> returns, from the host or from a
+  container on the shared network. OCI tells clients to use the endpoint names, not IP addresses; a
+  container's own IP is not in the certificate.</li>
+<li><strong>Client certificates</strong> are not asked for (<code>tls-auth-clients no</code>), as on OCI, where a client only
+  verifies the server.</li>
+<li>A new certificate is issued each time a cluster's containers start.</li>
+</ul>
+<h2 id="sharded-clusters">Sharded clusters</h2>
+<p>A <code>SHARDED</code> cluster runs one container per shard, each a Valkey (or Redis) cluster node with
+<code>cluster-enabled yes</code> that owns an even share of the 16384 slots. floci-oci forms the cluster as
+<code>valkey-cli --cluster create</code> would (a config epoch per node, <code>CLUSTER ADDSLOTSRANGE</code>,
+<code>CLUSTER MEET</code> over the shared Docker network) and marks it <code>ACTIVE</code> once every node reports
+<code>cluster_state:ok</code>. The cluster bus runs on TLS too (<code>tls-cluster yes</code>).</p>
+<ul>
+<li><strong>Discovery endpoint.</strong> <code>discoveryFqdn</code> and <code>discoveryEndpointIpAddress</code> name the first shard's
+  container; <code>primaryFqdn</code>, <code>replicasFqdn</code> and their IP fields are empty, since OCI documents no
+  cluster-level primary or replicas endpoint for a sharded cluster (the empty value is inferred).
+  Each node in <code>nodeCollection</code> and <code>ListRedisClusterNodes</code> names its shard's container and carries
+  its <code>shardNumber</code>.</li>
+<li><strong>Topology and redirects.</strong> Each node announces the host name and port a client reaches it at
+  (<code>cluster-announce-hostname</code>, <code>cluster-announce-tls-port</code>, <code>cluster-preferred-endpoint-type
+  hostname</code>), so <code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code> and <code>MOVED</code> replies name <code>localhost:&lt;host port&gt;</code>
+  on the host, or <code>&lt;shard container&gt;:6379</code> in a container. OCI requires a client that supports
+  cluster mode with host names, for example <code>valkey-cli -c</code>, Jedis <code>JedisCluster</code> or Lettuce.</li>
+<li><strong>Ports.</strong> Each shard takes a host port from the same range, in shard order, so the first sharded
+  cluster on a fresh host has its discovery endpoint on 6379 when that port is free.</li>
+<li><strong>Updates.</strong> A new <code>shardCount</code> restarts the cluster with that many shards, which empties it: OCI
+  reshards in place and keeps the data (floci-oci's choice). <code>nodeCount</code> changes only the nodes
+  listed.</li>
+</ul>
+<h2 id="wire-notes">Wire notes</h2>
+<ul>
+<li><code>CreateRedisCluster</code> answers <code>200</code> with the RedisCluster, <code>etag</code> and <code>opc-work-request-id</code>.
+  Update, delete and changeCompartment answer <code>202</code> with only <code>opc-work-request-id</code>.</li>
+<li>Lists are wrapped collections (<code>{"items": [...]}</code>: <code>RedisClusterCollection</code>,
+  <code>RedisNodeCollection</code>, <code>WorkRequestSummaryCollection</code>, <code>WorkRequestErrorCollection</code>,
+  <code>WorkRequestLogEntryCollection</code>), paged with <code>limit</code>, <code>page</code> and <code>opc-next-page</code>.
+  <code>ListRedisClusters</code> takes <code>compartmentId</code>, <code>lifecycleState</code>, <code>displayName</code>, <code>id</code>, <code>sortBy</code>
+  (<code>timeCreated</code>, <code>displayName</code>) and <code>sortOrder</code>; <code>compartmentId</code> is optional, as in the SDK.</li>
+<li>Work requests carry one resource with <code>entityType</code> <code>redisCluster</code> and the action Terraform
+  matches: <code>CREATED</code> for a create, <code>UPDATED</code> for an update or a compartment move, <code>DELETED</code> for a
+  delete. The operation types are <code>CREATE_REDIS_CLUSTER</code>, <code>UPDATE_REDIS_CLUSTER</code>,
+  <code>DELETE_REDIS_CLUSTER</code> and <code>MOVE_REDIS_CLUSTER</code>. The <code>entityType</code> value is inferred; Terraform
+  only needs it to contain <code>cluster</code>.</li>
+<li><code>subnetId</code> and <code>nsgIds</code> must exist in Networking, otherwise
+  <code>400 RelatedResourceNotAuthorizedOrNotFound</code>, and a subnet or NSG a cluster uses cannot be
+  deleted. Missing mandatory fields answer <code>400 MissingParameter</code>; an unknown <code>softwareVersion</code>,
+  <code>clusterMode</code> or <code>lifecycleState</code> answers <code>400 InvalidParameter</code>.</li>
+<li>The cluster OCID type is <code>rediscluster</code> (inferred).</li>
+</ul>
+<h2 id="emulator-choices">Emulator choices</h2>
+<p>These are floci-oci's own; no Oracle source in the reference corpus states them.</p>
+<ul>
+<li><code>clusterMode</code> defaults to <code>NONSHARDED</code>. A <code>SHARDED</code> cluster defaults to 3 shards and lists
+  <code>shardCount</code> times <code>nodeCount</code> nodes. <code>shardCount</code> on a non-sharded cluster is
+  <code>400 InvalidParameter</code>.</li>
+<li><code>nodeCount</code> must be at least 1 and <code>nodeMemoryInGBs</code> greater than 0; the memory is recorded, not
+  enforced on the container.</li>
+<li>Node display names are <code>&lt;cluster displayName&gt;-&lt;n&gt;</code>.</li>
+<li>An update, a delete or a move the cluster's state does not allow is refused with <code>409</code>:
+  <code>IncorrectState</code> while the cluster is <code>CREATING</code>, <code>UPDATING</code> or <code>DELETING</code>, which OCI SDKs
+  retry, and <code>Conflict</code> otherwise. A delete cancels an operation in progress.</li>
+<li><code>CancelWorkRequest</code> answers <code>409 Conflict</code>: operations are not cancellable.</li>
+</ul>
+<h2 id="quickstart">Quickstart</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># A cluster on an existing subnet (see the Networking page for creating one)</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>oci<span class="w"> </span>redis<span class="w"> </span>redis-cluster<span class="w"> </span>redis-cluster<span class="w"> </span>create<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span>--subnet-id<span class="w"> </span><span class="s2">"</span><span class="nv">$SUBNET</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--display-name<span class="w"> </span>sessions<span class="w"> </span>--node-count<span class="w"> </span><span class="m">1</span><span class="w"> </span>--node-memory-in-gbs<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span>--software-version<span class="w"> </span>VALKEY_8_1<span class="w"> </span>--wait-for-state<span class="w"> </span>SUCCEEDED
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="c1"># Connect with the primary endpoint, over TLS, trusting floci-oci's sidecar CA</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:4599/_floci/sidecar-ca<span class="w"> </span>-o<span class="w"> </span>floci-oci-sidecar-ca.pem
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="nv">HOST</span><span class="o">=</span><span class="k">$(</span>oci<span class="w"> </span>redis<span class="w"> </span>redis-cluster<span class="w"> </span>redis-cluster-summary<span class="w"> </span>list-redis-clusters<span class="w"> </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">  </span>--display-name<span class="w"> </span>sessions<span class="w"> </span>--query<span class="w"> </span><span class="s1">'data.items[0]."primary-fqdn"'</span><span class="w"> </span>--raw-output<span class="k">)</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>valkey-cli<span class="w"> </span>--tls<span class="w"> </span>--cacert<span class="w"> </span>floci-oci-sidecar-ca.pem<span class="w"> </span>-h<span class="w"> </span><span class="s2">"</span><span class="nv">$HOST</span><span class="s2">"</span><span class="w"> </span>-p<span class="w"> </span><span class="m">6379</span><span class="w"> </span>PING
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="c1"># A sharded cluster: connect in cluster mode through the discovery endpoint</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>oci<span class="w"> </span>redis<span class="w"> </span>redis-cluster<span class="w"> </span>redis-cluster<span class="w"> </span>create<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span>--subnet-id<span class="w"> </span><span class="s2">"</span><span class="nv">$SUBNET</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">  </span>--display-name<span class="w"> </span>sessions-sharded<span class="w"> </span>--node-count<span class="w"> </span><span class="m">1</span><span class="w"> </span>--node-memory-in-gbs<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">  </span>--software-version<span class="w"> </span>VALKEY_8_1<span class="w"> </span>--cluster-mode<span class="w"> </span>SHARDED<span class="w"> </span>--shard-count<span class="w"> </span><span class="m">3</span><span class="w"> </span>--wait-for-state<span class="w"> </span>SUCCEEDED
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="nv">DISCOVERY</span><span class="o">=</span><span class="k">$(</span>oci<span class="w"> </span>redis<span class="w"> </span>redis-cluster<span class="w"> </span>redis-cluster-summary<span class="w"> </span>list-redis-clusters<span class="w"> </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">  </span>--display-name<span class="w"> </span>sessions-sharded<span class="w"> </span>--query<span class="w"> </span><span class="s1">'data.items[0]."discovery-fqdn"'</span><span class="w"> </span>--raw-output<span class="k">)</span>
+<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>valkey-cli<span class="w"> </span>-c<span class="w"> </span>--tls<span class="w"> </span>--cacert<span class="w"> </span>floci-oci-sidecar-ca.pem<span class="w"> </span>-h<span class="w"> </span><span class="s2">"</span><span class="nv">$DISCOVERY</span><span class="s2">"</span><span class="w"> </span>-p<span class="w"> </span><span class="m">6380</span><span class="w"> </span>SET<span class="w"> </span>greeting<span class="w"> </span>hello
+</code></pre></div>
+<p>The sharded cluster above is the second cluster on the host, so its first shard sits on 6380; the
+port is in the floci-oci log line that reports the cluster <code>ACTIVE</code>.</p>
+<h2 id="not-emulated">Not emulated</h2>
+<p>IAM authentication and identity tokens, OCI Cache users and their attach and detach
+operations, configuration sets and default configuration sets, engine options, backups and
+export to Object Storage, import from Object Storage, cross-region replication (secondary clusters,
+switchover, convert to standalone), real replicas, resharding that keeps data, and IPv6
+endpoints. Each is a follow-up in the backlog.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
