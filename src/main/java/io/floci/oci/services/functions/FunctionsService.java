@@ -337,13 +337,24 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         app.setTimeUpdated(Instant.now().toString());
         app.setEtag(Etags.newEtag());
         applications.put(applicationId, app);
-        // Functions move implicitly with the application.
+        // Functions move implicitly with the application. Each move holds the function's lock, so an
+        // invoke mirroring it into fnserver sees it either before or after the move, never halfway, and
+        // the next invoke mints a resource principal for the new compartment.
         functions.scan(k -> true).stream()
                 .filter(f -> applicationId.equals(f.getApplicationId()))
-                .forEach(f -> {
-                    f.setCompartmentId(compartmentId);
-                    functions.put(f.getId(), f);
-                });
+                .map(StoredFunction::getId)
+                .forEach(id -> moveWithItsApplication(id, compartmentId));
+    }
+
+    private void moveWithItsApplication(String functionId, String compartmentId) {
+        synchronized (lockFor(functionId)) {
+            StoredFunction fn = functions.get(functionId).orElse(null);
+            if (fn == null) {
+                return;
+            }
+            fn.setCompartmentId(compartmentId);
+            functions.put(functionId, fn);
+        }
     }
 
     // ── Functions ──────────────────────────────────────────────────────────────

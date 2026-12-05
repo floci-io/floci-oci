@@ -132,6 +132,32 @@ class FunctionResourcePrincipalsTest {
     }
 
     @Test
+    void aFunctionMovedWhileItsTokenIsMintedGetsATokenForTheNewCompartmentNextTime() {
+        String moved = "ocid1.compartment.oc1..other";
+        // The first read sees the old compartment and every later read the new one, as when the
+        // application moves while the token is being minted.
+        StoredFunction moving = new StoredFunction() {
+            private boolean read;
+
+            @Override
+            public String getCompartmentId() {
+                if (read) {
+                    return moved;
+                }
+                read = true;
+                return COMPARTMENT;
+            }
+        };
+        moving.setId(FUNCTION);
+
+        String during = principals.environment(moving, TENANCY, REGION).get("OCI_RESOURCE_PRINCIPAL_RPST");
+        String after = principals.environment(function(moved), TENANCY, REGION).get("OCI_RESOURCE_PRINCIPAL_RPST");
+
+        assertEquals(COMPARTMENT, claims(during).get("res_compartment").asString());
+        assertEquals(moved, claims(after).get("res_compartment").asString());
+    }
+
+    @Test
     void aForgottenFunctionGetsNewCredentials() {
         String first = principals.environment(function(COMPARTMENT), TENANCY, REGION).get("OCI_RESOURCE_PRINCIPAL_RPST");
 

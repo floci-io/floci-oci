@@ -74,11 +74,14 @@ public class FunctionResourcePrincipals {
     /**
      * The resource principal environment for {@code fn}, in {@code tenancyId} and {@code region}: the
      * current credentials, or new ones when there are none, they are close to expiry or the function
-     * moved.
+     * moved. The compartment is read once, so the token and the credentials it is checked against
+     * always name the same one, even while the function is being moved.
      */
     public Map<String, String> environment(StoredFunction fn, String tenancyId, String region) {
+        String compartmentId = fn.getCompartmentId();
         Credentials current = credentials.compute(fn.getId(), (id, held) ->
-                held != null && fresh(held, fn, tenancyId, region) ? held : mint(fn, tenancyId, region));
+                held != null && fresh(held, compartmentId, tenancyId, region)
+                        ? held : mint(fn.getId(), compartmentId, tenancyId, region));
         Map<String, String> env = new LinkedHashMap<>();
         env.put(VERSION, "2.2");
         env.put(RPST, current.token());
@@ -95,32 +98,31 @@ public class FunctionResourcePrincipals {
         credentials.clear();
     }
 
-    private boolean fresh(Credentials held, StoredFunction fn, String tenancyId, String region) {
+    private boolean fresh(Credentials held, String compartmentId, String tenancyId, String region) {
         return clock.instant().plus(TOKEN_RENEWAL).isBefore(held.expires())
                 && Objects.equals(held.tenancyId(), tenancyId)
-                && Objects.equals(held.compartmentId(), fn.getCompartmentId())
+                && Objects.equals(held.compartmentId(), compartmentId)
                 && Objects.equals(held.region(), region)
                 && tokens.issued(held.token());
     }
 
-    private Credentials mint(StoredFunction fn, String tenancyId, String region) {
+    private Credentials mint(String functionId, String compartmentId, String tenancyId, String region) {
         KeyPair session = sessionKeys();
         Instant now = clock.instant();
         Instant expires = now.plus(TOKEN_VALIDITY);
         Map<String, Object> claims = new LinkedHashMap<>();
-        claims.put("sub", fn.getId());
+        claims.put("sub", functionId);
         claims.put("iss", "authService.oracle.com");
         claims.put("aud", "oci");
         claims.put("ptype", "resource");
         claims.put("res_type", RESOURCE_TYPE);
         claims.put("res_tenant", tenancyId);
-        claims.put("res_compartment", fn.getCompartmentId());
+        claims.put("res_compartment", compartmentId);
         claims.put("iat", now.getEpochSecond());
         claims.put("exp", expires.getEpochSecond());
         claims.put("jti", UUID.randomUUID().toString());
         claims.put("jwk", SecurityTokenAuthority.jwk((RSAPublicKey) session.getPublic()));
-        return new Credentials(tokens.issue(claims), pem(session), expires, tenancyId, fn.getCompartmentId(),
-                region);
+        return new Credentials(tokens.issue(claims), pem(session), expires, tenancyId, compartmentId, region);
     }
 
     private static KeyPair sessionKeys() {
