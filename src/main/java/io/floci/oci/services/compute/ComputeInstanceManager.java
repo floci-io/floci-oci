@@ -16,9 +16,15 @@ import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -232,16 +238,24 @@ public class ComputeInstanceManager {
     }
 
     /**
-     * Writes {@code script} to {@link #USER_DATA_PATH} and runs it as root, its output appended to
-     * {@link #USER_DATA_LOG}. The guest's {@code timeout} enforces {@code user-data-timeout-seconds}:
+     * Copies {@code script} into the guest at {@link #USER_DATA_PATH}, byte for byte and whatever its
+     * size (an environment string would stop at the kernel's 128 KiB limit), and runs it as root,
+     * its output appended to {@link #USER_DATA_LOG}. The guest's {@code timeout} enforces {@code user-data-timeout-seconds}:
      * it signals the script's whole process group with TERM, then KILL after
      * {@link #USER_DATA_KILL_AFTER_SECONDS}, so the script and its children stop (exit 124 or 137).
      * Returns the exit code, or -1 when even that did not end it in time or the calling thread was
      * interrupted because the instance stops.
      */
-    int runUserData(StoredInstance instance, String script) {
+    int runUserData(StoredInstance instance, byte[] script) {
         int limit = config.services().compute().userDataTimeoutSeconds();
-        ExecResult result = exec(instance, List.of("FLOCI_USER_DATA=" + script), userDataScript(limit),
+        try {
+            copyUserData(instance, script);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not copy the user_data into compute instance {0}: {1}; it was not run",
+                    instance.getId(), e.getMessage());
+            return -1;
+        }
+        ExecResult result = exec(instance, List.of(), userDataScript(limit),
                 Duration.ofSeconds(limit + USER_DATA_KILL_AFTER_SECONDS + 10L));
         if (Thread.currentThread().isInterrupted()) {
             LOG.infov("Stopped waiting for the user_data of compute instance {0}: the instance stops", instance.getId());
@@ -252,6 +266,39 @@ public class ComputeInstanceManager {
             LOG.infov("Ran the user_data of compute instance {0}", instance.getId());
         }
         return result.exitCode();
+    }
+
+    private void copyUserData(StoredInstance instance, byte[] script) {
+        Path archive = null;
+        try {
+            archive = Files.createTempFile("floci-oci-user-data", ".tar");
+            Files.write(archive, userDataArchive(script));
+            lifecycle.copyToContainer(containerName(instance), archive, "/");
+        } catch (IOException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        } finally {
+            if (archive != null) {
+                try {
+                    Files.deleteIfExists(archive);
+                } catch (IOException e) {
+                    LOG.debugv("Could not delete {0}: {1}", archive, e.getMessage());
+                }
+            }
+        }
+    }
+
+    /** A tar archive holding {@code script} at {@link #USER_DATA_PATH}, owned by root, mode 700. */
+    static byte[] userDataArchive(byte[] script) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(script.length + 1024);
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
+            TarArchiveEntry entry = new TarArchiveEntry(USER_DATA_PATH.substring(1));
+            entry.setSize(script.length);
+            entry.setMode(0100700);
+            tar.putArchiveEntry(entry);
+            tar.write(script);
+            tar.closeArchiveEntry();
+        }
+        return out.toByteArray();
     }
 
     /** Stops the container; one that is gone or already stopped is fine. */
@@ -522,8 +569,6 @@ public class ComputeInstanceManager {
         String run = "timeout -k " + USER_DATA_KILL_AFTER_SECONDS + " " + timeoutSeconds + " " + USER_DATA_PATH;
         return List.of("sh", "-c", String.join("\n",
                 "set -e",
-                "mkdir -p /var/lib/floci",
-                "printf '%s' \"$FLOCI_USER_DATA\" > " + USER_DATA_PATH,
                 "chmod 700 " + USER_DATA_PATH,
                 "if command -v timeout >/dev/null 2>&1; then",
                 "  exec " + run + " >> " + USER_DATA_LOG + " 2>&1",

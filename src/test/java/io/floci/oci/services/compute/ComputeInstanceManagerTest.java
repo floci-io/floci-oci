@@ -10,15 +10,20 @@ import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ImageCacheService;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -226,14 +231,38 @@ class ComputeInstanceManagerTest {
     @Test
     void userDataRunsAsAScriptAndReportsItsExitCode() {
         when(lifecycle.exec(anyString(), anyList(), anyList(), any())).thenReturn(new ExecResult(3, "", "failed"));
-        assertEquals(3, manager.runUserData(instance(), "#!/bin/sh\nexit 3\n"));
-        verify(lifecycle).exec(eq(manager.containerName(instance())), eq(List.of("FLOCI_USER_DATA=#!/bin/sh\nexit 3\n")),
-                anyList(), any());
+        assertEquals(3, manager.runUserData(instance(), "#!/bin/sh\nexit 3\n".getBytes(StandardCharsets.UTF_8)));
+        verify(lifecycle).copyToContainer(eq(manager.containerName(instance())), any(Path.class), eq("/"));
+        verify(lifecycle).exec(eq(manager.containerName(instance())), eq(List.of()), anyList(), any());
+    }
+
+    @Test
+    void userDataTravelsAsAFileSoItKeepsEveryByteAndHasNoSizeLimit() throws Exception {
+        byte[] script = new byte[300 * 1024];
+        Arrays.fill(script, (byte) 'x');
+        System.arraycopy("#!/bin/sh\n# \u00ff".getBytes(StandardCharsets.ISO_8859_1), 0, script, 0, 13);
+        script[20] = (byte) 0xc3;
+
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(
+                new ByteArrayInputStream(ComputeInstanceManager.userDataArchive(script)))) {
+            TarArchiveEntry entry = tar.getNextEntry();
+            assertEquals("var/lib/floci/user-data", entry.getName());
+            assertEquals(0700, entry.getMode() & 0777);
+            assertArrayEquals(script, tar.readAllBytes());
+        }
+    }
+
+    @Test
+    void userDataThatCannotBeCopiedIsNotRun() {
+        doThrow(new IllegalStateException("container gone")).when(lifecycle)
+                .copyToContainer(anyString(), any(Path.class), anyString());
+        assertEquals(-1, manager.runUserData(instance(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8)));
+        verify(lifecycle, never()).exec(anyString(), anyList(), anyList(), any());
     }
 
     @Test
     void userDataRunsUnderTheGuestsTimeoutSoTheScriptAndItsChildrenStop() {
-        manager.runUserData(instance(), "#!/bin/sh\nsleep 900\n");
+        manager.runUserData(instance(), "#!/bin/sh\nsleep 900\n".getBytes(StandardCharsets.UTF_8));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> command = ArgumentCaptor.forClass(List.class);

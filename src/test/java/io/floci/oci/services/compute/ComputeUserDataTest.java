@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
@@ -282,7 +283,7 @@ class ComputeUserDataTest {
                 "#include https://example.com/user-data",
                 "--XYZ",
                 "Content-Type: text/x-shellscript",
-                "Content-Transfer-Encoding: quoted-printable",
+                "Content-Transfer-Encoding: x-uuencode",
                 "",
                 "#!/bin/sh",
                 "--XYZ",
@@ -301,7 +302,7 @@ class ComputeUserDataTest {
         ComputeUserData.Applied applied = ComputeUserData.apply(ComputeUserData.read(bytes(body)), "opc");
 
         assertNull(applied.script(), "nothing in the message runs");
-        assertEquals(List.of("part-002 (quoted-printable)", "part-001 (text/x-include-url)",
+        assertEquals(List.of("part-002 (x-uuencode)", "part-001 (text/x-include-url)",
                 "part-003 (text/part-handler)", "part-004 (text/jinja2)", "part-005 (text/x-include-once-url)"),
                 applied.skipped());
     }
@@ -342,5 +343,123 @@ class ComputeUserDataTest {
         assertTrue(applied.notes().get(0).contains("merge_how"));
         String boothook = Base64.getEncoder().encodeToString(bytes("#!/bin/sh\necho boot"));
         assertTrue(script.contains(boothook), "the boothook header line is stripped: " + script);
+    }
+
+    @Test
+    void mimeIsDetectedByCloudInitsOwnTest() {
+        assertTrue(ComputeUserData.isMime(bytes("Content-Type: multipart/mixed; boundary=X\nmime-VERSION: 1.0\n")));
+        assertTrue(ComputeUserData.isMime(bytes("#!/bin/sh\ncat <<EOF\nMIME-Version: 1.0\nEOF\n")),
+                "cloud-init looks for mime-version: anywhere in the first 4 KiB");
+        assertFalse(ComputeUserData.isMime(bytes("Content-Type: multipart/mixed; boundary=X\n\n--X\n")),
+                "without MIME-Version cloud-init does not read the body as MIME");
+        byte[] late = new byte[5000];
+        Arrays.fill(late, (byte) 'x');
+        System.arraycopy(bytes("MIME-Version:"), 0, late, 4500, 13);
+        assertFalse(ComputeUserData.isMime(late));
+    }
+
+    @Test
+    void quotedPrintablePartsAreDecoded() {
+        assertEquals("a=b caf\u00e9\nlong line", new String(ComputeUserData.quotedPrintable(
+                bytes("a=3Db caf=C3=A9\nlong =\r\nline")), StandardCharsets.UTF_8));
+        assertEquals("=zz", text(ComputeUserData.quotedPrintable(bytes("=zz="))), "a trailing = is a soft line break");
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "Content-Transfer-Encoding: quoted-printable",
+                "",
+                "#!/bin/sh",
+                "echo a=3Db",
+                "--XYZ--");
+
+        List<ComputeUserData.Part> parts = ComputeUserData.read(bytes(body)).parts();
+
+        assertEquals(1, parts.size());
+        assertEquals("#!/bin/sh\necho a=b", text(parts.get(0).body()));
+    }
+
+    @Test
+    void aNestedMultipartWithoutABoundaryIsSkippedAndItsSiblingsKept() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=OUTER",
+                "MIME-Version: 1.0",
+                "",
+                "--OUTER",
+                "Content-Type: multipart/mixed",
+                "",
+                "--X",
+                "",
+                "#!/bin/sh",
+                "--OUTER",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo sibling",
+                "--OUTER--");
+
+        ComputeUserData.Message message = ComputeUserData.read(bytes(body));
+
+        assertEquals(1, message.parts().size());
+        assertEquals("#!/bin/sh\necho sibling", text(message.parts().get(0).body()));
+        assertEquals(List.of("part-001 (multipart user_data has no boundary)"), message.skipped());
+    }
+
+    @Test
+    void theGzipPartsOfAMessageShareOneInflationBudget() throws IOException {
+        byte[] half = new byte[ComputeUserData.MAX_DECOMPRESSED_BYTES / 2 + 1];
+        Arrays.fill(half, (byte) 'x');
+        String zipped = Base64.getMimeEncoder().encodeToString(gzip(half));
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: application/gzip",
+                "Content-Transfer-Encoding: base64",
+                "",
+                zipped,
+                "--XYZ",
+                "Content-Type: application/gzip",
+                "Content-Transfer-Encoding: base64",
+                "",
+                zipped,
+                "--XYZ--");
+
+        ComputeUserData.Message message = ComputeUserData.read(bytes(body));
+
+        assertEquals(1, message.parts().size(), "each part fits alone, both together do not");
+        assertEquals(List.of("part-002 (the gzip parts of user_data inflate past "
+                + ComputeUserData.MAX_DECOMPRESSED_BYTES + " bytes together)"), message.skipped());
+    }
+
+    @Test
+    void aMergeTypeHeaderAndAPerBootScriptAreNoted() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/cloud-config",
+                "X-Merge-Type: list(append)+dict(recurse_array)+str()",
+                "",
+                "#cloud-config",
+                "runcmd: [echo a]",
+                "--XYZ",
+                "Content-Type: text/x-shellscript-per-boot",
+                "",
+                "#!/bin/sh",
+                "echo every boot",
+                "--XYZ--");
+
+        ComputeUserData.Message message = ComputeUserData.read(bytes(body));
+        ComputeUserData.Applied applied = ComputeUserData.apply(message, "opc");
+
+        assertEquals("list(append)+dict(recurse_array)+str()", message.parts().get(0).mergeType());
+        assertEquals(List.of("part-001 sets the Merge-Type header; the default merge was used",
+                "part-002 is text/x-shellscript-per-boot; it runs on the first boot only"), applied.notes());
+        assertNotNull(applied.script());
     }
 }

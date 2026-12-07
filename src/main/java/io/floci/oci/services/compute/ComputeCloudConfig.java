@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Turns {@code #cloud-config} user data into one shell script floci-oci runs as root in the guest,
@@ -59,7 +60,8 @@ final class ComputeCloudConfig {
      * on its own (a failure is logged and the next part still runs), then {@code runcmd} and
      * {@code final_message}. Part bodies travel base64 encoded, so they reach the guest byte for byte.
      *
-     * @throws IllegalArgumentException when a module value has the wrong shape
+     * A module whose value has the wrong shape is left out, named in {@code ignored} and in the
+     * log, and the others still apply, as a failing module does not stop the rest in cloud-init.
      */
     static Script toScript(Map<String, Object> config, List<ComputeUserData.Part> boothooks,
             List<ComputeUserData.Part> scripts, String defaultUser) {
@@ -78,22 +80,25 @@ final class ComputeCloudConfig {
             lines.add("echo " + quote("floci-oci: #cloud-config keys not applied: " + String.join(", ", ignored)));
         }
         parts(lines, BOOTHOOKS_DIR, "boothook", boothooks);
-        commands(lines, "bootcmd", config.get("bootcmd"));
-        writeFiles(lines, config.get("write_files"), false);
-        groups(lines, config.get("groups"));
-        users(lines, config.get("users"), defaultUser);
+        guarded(lines, ignored, "bootcmd", out -> commands(out, "bootcmd", config.get("bootcmd")));
+        guarded(lines, ignored, "write_files", out -> writeFiles(out, config.get("write_files"), false));
+        guarded(lines, ignored, "groups", out -> groups(out, config.get("groups")));
+        guarded(lines, ignored, "users", out -> users(out, config.get("users"), defaultUser));
         if (config.get("ssh_authorized_keys") != null) {
-            authorizedKeys(lines, defaultUser, strings(config.get("ssh_authorized_keys"), "ssh_authorized_keys"));
+            guarded(lines, ignored, "ssh_authorized_keys", out -> authorizedKeys(out, defaultUser,
+                    strings(config.get("ssh_authorized_keys"), "ssh_authorized_keys")));
         }
         if (config.get("timezone") instanceof String zone) {
             module(lines, "timezone", List.of(
                     "[ -f /usr/share/zoneinfo/" + zonePath(zone) + " ] && ln -sf /usr/share/zoneinfo/" + zonePath(zone)
                             + " /etc/localtime && echo " + quote(zone) + " > /etc/timezone"));
         }
-        packages(lines, config);
-        writeFiles(lines, config.get("write_files"), true);
+        guarded(lines, ignored, "packages", out -> packages(out, config));
+        if (!ignored.contains("write_files")) {
+            writeFiles(lines, config.get("write_files"), true);
+        }
         parts(lines, SCRIPTS_DIR, "part", scripts);
-        commands(lines, "runcmd", config.get("runcmd"));
+        guarded(lines, ignored, "runcmd", out -> commands(out, "runcmd", config.get("runcmd")));
         if (config.get("final_message") instanceof String message) {
             lines.add("echo " + quote(message));
         }
@@ -102,45 +107,62 @@ final class ComputeCloudConfig {
     }
 
     /**
-     * The cloud-config parts of one message merged in part order, as cloud-init's default merger
-     * does: mappings merge key by key, recursively, and a later list or scalar replaces the earlier one.
+     * The cloud-config parts of one message merged in part order, as cloud-init's default merger for
+     * parts ({@code dict(replace)+list()+str()}) does: a top-level key set again takes the later value
+     * whole, mapping or not, so the earlier value's subkeys are dropped.
      */
     static Map<String, Object> merge(List<Map<String, Object>> configs) {
         Map<String, Object> merged = new LinkedHashMap<>();
         for (Map<String, Object> config : configs) {
-            mergeInto(merged, config);
+            for (Map.Entry<String, Object> entry : config.entrySet()) {
+                merged.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
         }
         return merged;
     }
 
-    @SuppressWarnings("unchecked")
-    private static void mergeInto(Map<String, Object> target, Map<?, ?> source) {
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
-            String key = String.valueOf(entry.getKey());
-            if (target.get(key) instanceof Map<?, ?> existing && entry.getValue() instanceof Map<?, ?> incoming) {
-                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) existing);
-                mergeInto(copy, incoming);
-                target.put(key, copy);
-            } else {
-                target.put(key, entry.getValue());
-            }
+    /**
+     * The lines of one module, added only when it builds: a value of the wrong shape leaves the
+     * module out, names it in {@code ignored} and says so in the output log.
+     */
+    private static void guarded(List<String> lines, List<String> ignored, String key, Consumer<List<String>> module) {
+        List<String> out = new ArrayList<>();
+        try {
+            module.accept(out);
+        } catch (IllegalArgumentException e) {
+            ignored.add(key + " (" + e.getMessage() + ")");
+            lines.add("echo " + quote("floci-oci: " + e.getMessage() + "; " + key + " was not applied"));
+            return;
         }
+        lines.addAll(out);
     }
 
     /**
      * Each part written under {@code directory}, made executable and run as root with stdin from
-     * {@code /dev/null}. A body without {@code #!} runs with {@code sh}, as the shell does when exec
-     * refuses a file.
+     * {@code /dev/null}. Whatever was at its path is removed first, so a symbolic link left there is
+     * replaced rather than followed, and the part runs only when it was written: a failure leaves
+     * no older file to run in its place. A body without {@code #!} runs with {@code sh}, as the
+     * shell does when exec refuses a file.
      */
     private static void parts(List<String> lines, String directory, String kind, List<ComputeUserData.Part> parts) {
         for (ComputeUserData.Part part : parts) {
             String path = directory + "/" + part.filename();
-            module(lines, kind + " " + part.filename(), List.of(
-                    "mkdir -p " + quote(directory),
-                    "printf '%s' " + quote(Base64.getEncoder().encodeToString(part.body())) + " | base64 -d > " + quote(path),
-                    "chmod 700 " + quote(path)));
-            lines.add(quote(path) + " </dev/null || echo " + quote("floci-oci: user_data " + kind + " "
+            lines.add("if sh -e <<'" + MODULE_END + "'");
+            lines.add("{");
+            lines.add("mkdir -p " + quote(directory));
+            lines.add("rm -f " + quote(path));
+            lines.add("printf '%s' " + quote(Base64.getEncoder().encodeToString(part.body())) + " | base64 -d > "
+                    + quote(path));
+            lines.add("chmod 700 " + quote(path));
+            lines.add("} </dev/null");
+            lines.add(MODULE_END);
+            lines.add("then");
+            lines.add("  " + quote(path) + " </dev/null || echo " + quote("floci-oci: user_data " + kind + " "
                     + part.filename() + " failed with exit") + " \"$?\"");
+            lines.add("else");
+            lines.add("  echo " + quote("floci-oci: user_data " + kind + " " + part.filename()
+                    + " could not be written; exit") + " \"$?\"");
+            lines.add("fi");
         }
     }
 

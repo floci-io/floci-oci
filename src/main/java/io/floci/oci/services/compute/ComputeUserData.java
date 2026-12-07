@@ -32,7 +32,8 @@ final class ComputeUserData {
     static final String SHELL = "text/x-shellscript";
     static final String CLOUD_CONFIG = "text/cloud-config";
     static final String BOOTHOOK = "text/cloud-boothook";
-    static final Set<String> SHELL_TYPES = Set.of(SHELL, "text/x-shellscript-per-boot",
+    private static final String PER_BOOT = "text/x-shellscript-per-boot";
+    static final Set<String> SHELL_TYPES = Set.of(SHELL, PER_BOOT,
             "text/x-shellscript-per-instance", "text/x-shellscript-per-once");
     private static final String BOOTHOOK_HEADER = "#cloud-boothook";
     private static final int SNIFF_BYTES = 4096;
@@ -41,14 +42,20 @@ final class ComputeUserData {
             "application/x-gzip", "application/x-gzip-compressed");
     /** cloud-init's first-line table, longest prefix first where one prefix contains another. */
     private static final Map<String, String> STARTS_WITH = startsWith();
-    private static final Pattern MIME_HEADER = Pattern.compile(
-            "(?im)^(content-type:\\s*multipart/|mime-version:)");
+    private static final List<String> MERGE_HEADERS = List.of("merge-type", "x-merge-type");
     private static final Pattern HEADER_NAME = Pattern.compile("^[!-9;-~]+:");
     private static final Pattern PARAMETER = Pattern.compile(
             ";\\s*([^=;\\s]+)\\s*=\\s*(\"((?:[^\"\\\\]|\\\\.)*)\"|[^;\\s]*)");
 
-    /** One leaf part: its resolved type, its file name (sanitized, or {@code part-NNN}) and its decoded body. */
-    record Part(String type, String filename, byte[] body) {
+    /**
+     * One leaf part: its resolved type, its file name (sanitized, or {@code part-NNN}), its decoded
+     * body and its {@code Merge-Type} (or {@code X-Merge-Type}) header, null when it has none.
+     */
+    record Part(String type, String filename, byte[] body, String mergeType) {
+
+        Part(String type, String filename, byte[] body) {
+            this(type, filename, body, null);
+        }
     }
 
     /** The leaf parts of a message in order, and the parts that could not be decoded, each with why. */
@@ -67,6 +74,12 @@ final class ComputeUserData {
         return gunzip(decode(value));
     }
 
+    /** What is left of the 1 MiB that the gzip parts of one message may inflate to, together. */
+    private static final class Budget {
+
+        private int remaining = MAX_DECOMPRESSED_BYTES;
+    }
+
     /** {@code value} base64 decoded, or its own UTF-8 bytes when it is not base64. */
     static byte[] decode(String value) {
         try {
@@ -82,7 +95,16 @@ final class ComputeUserData {
      * @throws IllegalArgumentException when the gzip stream is corrupt or inflates past 1 MiB
      */
     static byte[] gunzip(byte[] bytes) {
-        if (bytes.length < 2 || (bytes[0] & 0xff) != 0x1f || (bytes[1] & 0xff) != 0x8b) {
+        return gunzip(bytes, MAX_DECOMPRESSED_BYTES);
+    }
+
+    /**
+     * {@code bytes} decompressed when they start with {@code 1f 8b}, else unchanged.
+     *
+     * @throws IllegalArgumentException when the gzip stream is corrupt or inflates past {@code limit} bytes
+     */
+    private static byte[] gunzip(byte[] bytes, int limit) {
+        if (!isGzip(bytes)) {
             return bytes;
         }
         try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
@@ -90,9 +112,10 @@ final class ComputeUserData {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) > 0) {
-                if (out.size() + read > MAX_DECOMPRESSED_BYTES) {
-                    throw new IllegalArgumentException("gzip user_data inflates past "
-                            + MAX_DECOMPRESSED_BYTES + " bytes");
+                if (out.size() + read > limit) {
+                    throw new IllegalArgumentException(limit == MAX_DECOMPRESSED_BYTES
+                            ? "gzip user_data inflates past " + MAX_DECOMPRESSED_BYTES + " bytes"
+                            : "the gzip parts of user_data inflate past " + MAX_DECOMPRESSED_BYTES + " bytes together");
                 }
                 out.write(buffer, 0, read);
             }
@@ -102,10 +125,17 @@ final class ComputeUserData {
         }
     }
 
-    /** Whether {@code body} is a MIME message: a multipart Content-Type or a MIME-Version header up front. */
+    private static boolean isGzip(byte[] bytes) {
+        return bytes.length > 1 && (bytes[0] & 0xff) == 0x1f && (bytes[1] & 0xff) == 0x8b;
+    }
+
+    /**
+     * Whether {@code body} is a MIME message, by cloud-init's own test in {@code convert_string}:
+     * {@code mime-version:}, in any case, anywhere in its first 4 KiB.
+     */
     static boolean isMime(byte[] body) {
         String head = new String(body, 0, Math.min(body.length, SNIFF_BYTES), StandardCharsets.ISO_8859_1);
-        return MIME_HEADER.matcher(head).find();
+        return head.toLowerCase(Locale.ROOT).contains("mime-version:");
     }
 
     /** cloud-init's type for a body by its first line, or {@code text/plain} when no prefix matches. */
@@ -120,16 +150,18 @@ final class ComputeUserData {
     }
 
     /**
-     * The leaf parts of the MIME message {@code body}, nested multiparts flattened in order.
+     * The leaf parts of the MIME message {@code body}, nested multiparts flattened in order. The gzip
+     * parts share one 1 MiB inflation budget, and a nested part that cannot be read is skipped with its
+     * reason while its siblings are kept.
      *
-     * @throws IllegalArgumentException when a multipart Content-Type has no boundary
+     * @throws IllegalArgumentException when the message's own multipart Content-Type has no boundary
      */
     static Message read(byte[] body) {
         List<Part> parts = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         String text = new String(body, StandardCharsets.ISO_8859_1);
         Entity entity = entity(text);
-        collect(entity, 1, parts, skipped);
+        collect(entity, 1, parts, skipped, new Budget());
         return new Message(List.copyOf(parts), List.copyOf(skipped));
     }
 
@@ -144,7 +176,13 @@ final class ComputeUserData {
         List<Part> scripts = new ArrayList<>();
         List<Map<String, Object>> configs = new ArrayList<>();
         for (Part part : message.parts()) {
+            if (part.mergeType() != null) {
+                notes.add(part.filename() + " sets the Merge-Type header; the default merge was used");
+            }
             if (SHELL_TYPES.contains(part.type())) {
+                if (PER_BOOT.equals(part.type())) {
+                    notes.add(part.filename() + " is " + PER_BOOT + "; it runs on the first boot only");
+                }
                 scripts.add(part);
             } else if (BOOTHOOK.equals(part.type())) {
                 boothooks.add(new Part(part.type(), part.filename(), stripFirstLine(part.body(), BOOTHOOK_HEADER)));
@@ -183,7 +221,7 @@ final class ComputeUserData {
         }
     }
 
-    private static void collect(Entity entity, int depth, List<Part> parts, List<String> skipped) {
+    private static void collect(Entity entity, int depth, List<Part> parts, List<String> skipped, Budget budget) {
         String contentType = entity.header("content-type");
         String type = mediaType(contentType);
         if (type.startsWith("multipart/")) {
@@ -198,7 +236,11 @@ final class ComputeUserData {
                             + " (multipart nested deeper than " + MAX_DEPTH + ")");
                     continue;
                 }
-                collect(child, depth + 1, parts, skipped);
+                try {
+                    collect(child, depth + 1, parts, skipped, budget);
+                } catch (IllegalArgumentException e) {
+                    skipped.add(name(child, parts.size() + skipped.size() + 1) + " (" + e.getMessage() + ")");
+                }
             }
             return;
         }
@@ -209,15 +251,19 @@ final class ComputeUserData {
         byte[] body = switch (encoding) {
             case "7bit", "8bit", "binary" -> raw;
             case "base64" -> base64(raw);
+            case "quoted-printable" -> quotedPrintable(raw);
             default -> null;
         };
         if (body == null) {
             skipped.add(filename + " (" + ("base64".equals(encoding) ? "base64 that does not decode" : encoding) + ")");
             return;
         }
-        boolean compressed = body.length > 1 && (body[0] & 0xff) == 0x1f && (body[1] & 0xff) == 0x8b;
+        boolean compressed = isGzip(body);
         try {
-            body = gunzip(body);
+            body = gunzip(body, budget.remaining);
+            if (compressed) {
+                budget.remaining -= body.length;
+            }
         } catch (IllegalArgumentException e) {
             skipped.add(filename + " (" + e.getMessage() + ")");
             return;
@@ -227,14 +273,60 @@ final class ComputeUserData {
                 skipped.add(filename + " (multipart nested deeper than " + MAX_DEPTH + ")");
                 return;
             }
-            collect(entity(new String(body, StandardCharsets.ISO_8859_1)), depth + 1, parts, skipped);
+            collect(entity(new String(body, StandardCharsets.ISO_8859_1)), depth + 1, parts, skipped, budget);
             return;
         }
         if (type.isEmpty() || "text/plain".equals(type) || "text/x-not-multipart".equals(type)
                 || GZIP_TYPES.contains(type)) {
             type = sniff(body);
         }
-        parts.add(new Part(type, filename, body));
+        String mergeType = null;
+        for (String header : MERGE_HEADERS) {
+            if (entity.header(header) != null && !entity.header(header).isBlank()) {
+                mergeType = entity.header(header);
+                break;
+            }
+        }
+        parts.add(new Part(type, filename, body, mergeType));
+    }
+
+    /**
+     * {@code raw} decoded as quoted-printable (RFC 2045): soft line breaks dropped, {@code =XX}
+     * turned into its byte, and any other {@code =} kept as it is, as Python's {@code quopri} does.
+     */
+    static byte[] quotedPrintable(byte[] raw) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length);
+        int i = 0;
+        while (i < raw.length) {
+            byte b = raw[i];
+            if (b != '=') {
+                out.write(b);
+                i++;
+                continue;
+            }
+            int end = i + 1;
+            while (end < raw.length && (raw[end] == ' ' || raw[end] == '\t')) {
+                end++;
+            }
+            if (end < raw.length && raw[end] == '\r' && end + 1 < raw.length && raw[end + 1] == '\n') {
+                i = end + 2;
+            } else if (end < raw.length && raw[end] == '\n') {
+                i = end + 1;
+            } else if (end == raw.length) {
+                i = end;
+            } else if (i + 2 < raw.length && hex(raw[i + 1]) >= 0 && hex(raw[i + 2]) >= 0) {
+                out.write(hex(raw[i + 1]) * 16 + hex(raw[i + 2]));
+                i += 3;
+            } else {
+                out.write(b);
+                i++;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static int hex(byte b) {
+        return Character.digit(b, 16);
     }
 
     private static byte[] base64(byte[] raw) {

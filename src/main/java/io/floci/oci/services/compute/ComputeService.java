@@ -2107,7 +2107,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (message == null) {
             String script = new String(payload, StandardCharsets.UTF_8);
             if (script.startsWith("#!")) {
-                manager.runUserData(instance, script);
+                manager.runUserData(instance, payload);
                 return;
             }
             if (script.startsWith(ComputeCloudConfig.HEADER) && !script.startsWith("#cloud-config-archive")) {
@@ -2149,7 +2149,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             LOG.warnv("Compute instance {0}: #cloud-config keys floci-oci does not apply: {1}", instance.getId(),
                     String.join(", ", applied.script().ignored()));
         }
-        manager.runUserData(instance, applied.script().text());
+        manager.runUserData(instance, applied.script().text().getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -2170,7 +2170,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             LOG.warnv("Compute instance {0}: #cloud-config keys floci-oci does not apply: {1}", instance.getId(),
                     String.join(", ", script.ignored()));
         }
-        manager.runUserData(instance, script.text());
+        manager.runUserData(instance, script.text().getBytes(StandardCharsets.UTF_8));
     }
 
     /** One power transition: {@code work} runs on the container, then the instance takes {@code done}. */
