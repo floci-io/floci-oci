@@ -58,6 +58,7 @@ import java.util.function.Supplier;
 public class ObjectStorageService implements CompartmentUsage, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ObjectStorageService.class);
+    private static final List<String> BUCKET_STORAGE_TIERS = List.of("Standard", "Archive");
 
     private static final String NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int NAMESPACE_LENGTH = 12;
@@ -259,6 +260,10 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         }
         if (compartmentId == null || compartmentId.isBlank()) {
             throw OciException.missingParameter("compartmentId is required");
+        }
+        if (storageTier != null && !BUCKET_STORAGE_TIERS.contains(storageTier)) {
+            throw new OciException("InvalidStorageTier", "Invalid storageTier '" + storageTier
+                    + "'. Supported values are: " + String.join(", ", BUCKET_STORAGE_TIERS), 400);
         }
         String initialVersioning = versioning == null ? ObjectVersions.DISABLED
                 : versioningValue(versioning, List.of(ObjectVersions.ENABLED, ObjectVersions.DISABLED));

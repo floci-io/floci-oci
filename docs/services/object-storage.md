@@ -59,6 +59,9 @@ oci os object get $E --namespace floci-local --bucket-name demo \
 - `CommitMultipartUpload` returns `opc-multipart-md5`: the Base64 MD5 of the committed parts' binary
   MD5 digests in part-number order, followed by `-` and the part count. `GetObject` and `HeadObject`
   return the same value for multipart objects, in place of `content-md5`.
+- `CreateBucket` takes `storageTier` `Standard` (the default) or `Archive`, spelled exactly so. Any
+  other value answers `400 InvalidStorageTier`. The tier is stored and returned; archival itself is
+  not emulated.
 - Deleting a bucket that still holds objects, previous versions or delete markers answers
   `409 BucketNotEmpty`.
 - Retention rules are not implemented yet.
