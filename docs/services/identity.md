@@ -102,7 +102,10 @@ oci iam compartment list --endpoint http://localhost:4599 --compartment-id "$TEN
   another region is `400 InvalidParameter` there. floci-oci answers `403 NotAllowed` first.
 - Customer Secret Keys (`/20160918/users/{userId}/customerSecretKeys`) are served for the
   [Amazon S3 Compatibility API](object-storage.md#amazon-s3-compatibility-api): create returns the
-  secret once, list returns summaries without it.
+  secret once, list and update return summaries without it. floci-oci stores the secret, in every
+  signature-verification mode, so SigV4 requests can be
+  [verified](object-storage.md#s3-compatibility-api-authentication) with it. A key created by an
+  older floci-oci has no stored secret: `known-keys` lets it through unverified, `strict` refuses it.
 - API signing keys (`/20160918/users/{userId}/apiKeys`): upload takes an RSA public key in PEM
   format and returns it ACTIVE, with `keyId` `<tenancy OCID>/<user OCID>/<fingerprint>`. The
   fingerprint is the MD5 of the DER public key, as `oci setup` computes it. A user holds at most
@@ -253,8 +256,10 @@ requests, the OCIR registry protocol and the Notifications subscription links) a
   Oracle's token issuer key is not available and floci-oci issues no session tokens, so the JWT's own
   signature is **not** verified and anyone can mint one naming any tenancy.
 
-**Not covered:** SigV4 on the Amazon S3 Compatibility API is never verified, because a Customer
-Secret Key's secret is returned once and not stored. OCIR `docker login` checks the password against
+SigV4 on the Amazon S3 Compatibility API follows the same mode, verified with the Customer Secret
+Key's stored secret: see [S3 Compatibility API authentication](object-storage.md#s3-compatibility-api-authentication).
+
+**Not covered:** the chunk and trailer signatures of streamed S3 uploads. OCIR `docker login` checks the password against
 the user's auth tokens in `strict` mode only, and takes any password otherwise. The Streaming Kafka
 endpoint asks for SASL/PLAIN and an auth token in `strict` mode only, and takes clients without
 SASL otherwise.

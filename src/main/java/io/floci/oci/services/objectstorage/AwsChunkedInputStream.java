@@ -12,7 +12,8 @@ import java.nio.charset.StandardCharsets;
  * {@code STREAMING-UNSIGNED-PAYLOAD-TRAILER} uploads (Object/Tasks/s3compatibleapi). Each chunk
  * header ({@code hex-size[;chunk-signature=...]}) is consumed and only chunk data comes out, up to
  * the final empty chunk, its trailer lines and the closing empty line. Chunk signatures and
- * trailing checksums are not checked, as no request signature is. Adapted from floci-aws.
+ * trailing checksums are not checked: SigV4Authenticator verifies only the seed signature over the
+ * headers. Adapted from floci-aws.
  */
 final class AwsChunkedInputStream extends InputStream {
 

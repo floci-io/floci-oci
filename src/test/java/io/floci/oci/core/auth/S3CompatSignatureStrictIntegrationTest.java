@@ -1,0 +1,231 @@
+package io.floci.oci.core.auth;
+
+import io.floci.oci.services.identity.CustomerSecretKeyService;
+import io.floci.oci.services.identity.LegacyCustomerSecretKeys;
+import io.floci.oci.testing.OciRequestSigner;
+import io.floci.oci.testing.S3RequestSigner;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.config.EncoderConfig;
+import io.restassured.config.RestAssuredConfig;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+
+import static io.floci.oci.core.auth.SignedRequests.TENANCY;
+import static io.floci.oci.core.auth.SignedRequests.signed;
+import static io.floci.oci.core.auth.SignedRequests.signedJson;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+/**
+ * SigV4 on the S3 Compatibility API under {@code signature-verification=strict} with
+ * {@code require-signature=true}: a Customer Secret Key created through a signed Identity call signs S3
+ * requests, and everything else is an S3 XML error. Shares its profile with
+ * {@link SignatureVerificationStrictIntegrationTest}.
+ */
+@QuarkusTest
+@TestProfile(SignatureVerificationStrictIntegrationTest.StrictProfile.class)
+class S3CompatSignatureStrictIntegrationTest {
+
+    static final String HOST = "floci-test.compat.objectstorage.us-ashburn-1.localhost.floci.io";
+    private static final RestAssuredConfig AS_SIGNED = RestAssuredConfig.config()
+            .encoderConfig(EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false));
+
+    @Inject
+    CustomerSecretKeyService customerSecretKeys;
+
+    private OciRequestSigner bootstrap;
+    private String userId;
+    private String accessKey;
+    private String secret;
+
+    @BeforeEach
+    void createCustomerSecretKey() {
+        bootstrap = SignatureVerificationStrictIntegrationTest.trustedAs("ocid1.user.oc1..anyone");
+        String createUser = "{\"compartmentId\":\"" + TENANCY + "\",\"name\":\"s3-strict-" + System.nanoTime()
+                + "\",\"description\":\"s3\"}";
+        userId = signedJson(bootstrap, "POST", "/20160918/users", createUser, createUser)
+            .when().post("/20160918/users")
+            .then().statusCode(200).extract().path("id");
+        String createKey = "{\"displayName\":\"s3\"}";
+        String keys = "/20160918/users/" + userId + "/customerSecretKeys";
+        Response created = signedJson(bootstrap, "POST", keys, createKey, createKey)
+            .when().post(keys)
+            .then().statusCode(200).extract().response();
+        accessKey = created.path("id");
+        secret = created.path("key");
+    }
+
+    static RequestSpecification s3(S3RequestSigner signer, String method, String pathAndQuery, byte[] body) {
+        RequestSpecification request = given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST);
+        for (Map.Entry<String, String> header : signer.headersFor(method, HOST, pathAndQuery, body).entrySet()) {
+            request.header(header.getKey(), header.getValue());
+        }
+        if (body != null) {
+            request.contentType("application/octet-stream").body(body);
+        }
+        return request;
+    }
+
+    private static String bucket() {
+        return "s3sig-" + System.nanoTime();
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private S3RequestSigner owner() {
+        return S3RequestSigner.signedAs(accessKey, secret);
+    }
+
+    @Test
+    void theRightSecretSignsBucketAndObjectCalls() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        s3(owner(), "PUT", "/" + bucket + "/dir/a.txt", bytes("hello")).when().put("/" + bucket + "/dir/a.txt")
+            .then().statusCode(200);
+        s3(owner(), "GET", "/" + bucket + "/dir/a.txt", null).when().get("/" + bucket + "/dir/a.txt")
+            .then().statusCode(200).body(equalTo("hello"));
+        s3(owner().inRegion("us-ashburn-1"), "GET", "/" + bucket + "?list-type=2&prefix=dir%2F", null)
+            .when().get("/" + bucket + "?list-type=2&prefix=dir%2F")
+            .then().statusCode(200).body(containsString("<Key>dir/a.txt</Key>"));
+    }
+
+    @Test
+    void theSignatureCoversTheRawPathAsSent() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        String encoded = "/" + bucket + "/a%20b%2Bc.txt";
+        s3(owner(), "PUT", encoded, bytes("raw")).when().put(encoded).then().statusCode(200);
+        s3(owner(), "GET", encoded, null).when().get(encoded).then().statusCode(200).body(equalTo("raw"));
+    }
+
+    @Test
+    void theSecretIsNeverListedOrReturnedByUpdate() {
+        String keys = "/20160918/users/" + userId + "/customerSecretKeys";
+        String listed = signed(bootstrap, "GET", keys).when().get(keys).then().statusCode(200).extract().asString();
+        assertFalse(listed.contains(secret));
+        String rename = "{\"displayName\":\"renamed\"}";
+        String updated = signedJson(bootstrap, "PUT", keys + "/" + accessKey, rename, rename)
+            .when().put(keys + "/" + accessKey)
+            .then().statusCode(200).extract().asString();
+        assertFalse(updated.contains(secret));
+    }
+
+    @Test
+    void aWrongSecretIsSignatureDoesNotMatch() {
+        Response response = s3(S3RequestSigner.signedAs(accessKey, "wrong"), "GET", "/", null)
+            .when().get("/")
+            .then()
+                .statusCode(403)
+                .contentType(containsString("application/xml"))
+                .body("Error.Code", equalTo("SignatureDoesNotMatch"))
+                .body("Error.Message", equalTo("The request signature we calculated does not match the "
+                        + "signature you provided. Check your key and signing method."))
+                .body("Error.Resource", equalTo("/"))
+                .extract().response();
+        String requestId = response.header("x-amz-request-id");
+        assertEquals("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>SignatureDoesNotMatch</Code>"
+                + "<Message>The request signature we calculated does not match the signature you provided. "
+                + "Check your key and signing method.</Message><Resource>/</Resource><RequestId>" + requestId
+                + "</RequestId></Error>", response.asString());
+    }
+
+    @Test
+    void anUnknownKeyIsInvalidAccessKeyId() {
+        s3(S3RequestSigner.signedAs("0000000000000000000000000000000000000000", "x"), "GET", "/", null)
+            .when().get("/")
+            .then()
+                .statusCode(403)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("InvalidAccessKeyId"));
+    }
+
+    @Test
+    void aLegacyKeyIsInvalidAccessKeyIdAndSaysToCreateANewOne() {
+        LegacyCustomerSecretKeys.forgetSecret(customerSecretKeys, userId, accessKey);
+
+        s3(owner(), "GET", "/", null)
+            .when().get("/")
+            .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("InvalidAccessKeyId"))
+                .body("Error.Message", containsString("Create a new Customer Secret Key"));
+    }
+
+    @Test
+    void aSkewedClockIsRequestTimeTooSkewed() {
+        s3(owner().signedAt(Instant.now().minus(Duration.ofMinutes(20))), "GET", "/", null)
+            .when().get("/")
+            .then().statusCode(403).body("Error.Code", equalTo("RequestTimeTooSkewed"));
+    }
+
+    @Test
+    void presignedUrlsVerifyAndExpire() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        s3(owner(), "PUT", "/" + bucket + "/k", bytes("presigned")).when().put("/" + bucket + "/k")
+            .then().statusCode(200);
+
+        String valid = owner().presignedQuery("GET", HOST, "/" + bucket + "/k", 300);
+        given().urlEncodingEnabled(false).header("Host", HOST).when().get(valid)
+            .then().statusCode(200).body(equalTo("presigned"));
+
+        String expired = owner().signedAt(Instant.now().minusSeconds(120)).presignedQuery("GET", HOST,
+                "/" + bucket + "/k", 60);
+        given().urlEncodingEnabled(false).header("Host", HOST).when().get(expired)
+            .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+
+        String forged = S3RequestSigner.signedAs(accessKey, "wrong").presignedQuery("GET", HOST, "/" + bucket + "/k", 300);
+        given().urlEncodingEnabled(false).header("Host", HOST).when().get(forged)
+            .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+    }
+
+    @Test
+    void aTamperedBodyIsXAmzContentSHA256MismatchAndNothingIsStored() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        S3RequestSigner declaresOther = owner().withContentSha256(S3RequestSigner.sha256Hex(bytes("original")));
+
+        s3(declaresOther, "PUT", "/" + bucket + "/k", bytes("tampered")).when().put("/" + bucket + "/k")
+            .then()
+                .statusCode(400)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("XAmzContentSHA256Mismatch"));
+        s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k")
+            .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+    }
+
+    @Test
+    void anUnsignedRequestIsAccessDenied() {
+        given().header("Host", HOST).when().get("/")
+            .then()
+                .statusCode(403)
+                .contentType(containsString("application/xml"))
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", equalTo("Access Denied"));
+    }
+
+    @Test
+    void nativeRoutesKeepTheirOciSignatureRules() {
+        String target = "/n/floci-test/b?compartmentId=" + TENANCY;
+        given().when().get(target)
+            .then().statusCode(401).body("code", equalTo("NotAuthenticated"));
+        Map<String, String> sigV4 = owner().headersFor("GET", "localhost", target, null);
+        given().urlEncodingEnabled(false).headers(sigV4).when().get(target)
+            .then().statusCode(401).body("code", equalTo("NotAuthenticated"));
+        signed(bootstrap, "GET", target).when().get(target).then().statusCode(200);
+    }
+}

@@ -1,12 +1,13 @@
 package io.floci.oci.core.auth;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContext;
+import io.floci.oci.core.common.S3ErrorResponse;
 import io.floci.oci.core.tenancy.TenancyRegistry;
 import jakarta.annotation.Priority;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -35,6 +36,11 @@ import java.util.regex.Pattern;
  * verified by {@link RequestAuthenticator} over the URI the client signed (this filter runs before
  * any URI rewrite), and a failure is 401 NotAuthenticated. A signature over {@code x-content-sha256}
  * has its body checked later, by {@link SignedBodyFilter}, on the worker thread.
+ *
+ * <p>On the Amazon S3 Compatibility API host a request is SigV4-signed instead, and
+ * {@link SigV4Authenticator} applies the same mode to it; its failures, and an unsigned request when
+ * {@code require-signature} is on or the mode is {@code strict}, are S3 XML errors. That host has no
+ * exempt paths, since every path on it is a bucket or an object.
  * Emulator-internal endpoints ({@code /health}, {@code /_floci/…}, the deprecated {@code /_floci-oci/…}) and Object Storage
  * pre-authenticated requests ({@code /p/…}) are always exempt.
  */
@@ -78,24 +84,19 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     @Inject
     jakarta.inject.Provider<RequestAuthenticator> authenticator;
 
-    /** Resolves S3 Compatibility API access keys; unresolvable when Identity serves none. */
     @Inject
-    Instance<AccessKeyResolver> accessKeys;
+    jakarta.inject.Provider<SigV4Authenticator> sigV4;
 
     @Override
     public void filter(ContainerRequestContext ctx) {
         EmulatorConfig config = configProvider.get();
-        boolean exempt = isExempt(ctx.getUriInfo().getPath());
+        // SigV4 credentials count only on the S3 Compatibility API host: a native route keeps its
+        // OCI signature requirement whatever S3-looking header or query it carries.
+        boolean s3Host = AccessKeyResolver.isS3CompatHost(ctx.getHeaderString(HttpHeaders.HOST));
+        boolean exempt = !s3Host && isExempt(ctx.getUriInfo().getPath());
 
         String authorization = ctx.getHeaderString(HttpHeaders.AUTHORIZATION);
         Optional<AuthContext> auth = OciSignatureParser.parse(authorization);
-        // SigV4 credentials count only on the S3 Compatibility API host: a native route keeps its
-        // OCI signature requirement whatever S3-looking header or query it carries.
-        Optional<String> s3AccessKey = AccessKeyResolver.isS3CompatHost(ctx.getHeaderString(HttpHeaders.HOST))
-                ? AccessKeyResolver.sigV4AccessKey(authorization)
-                        .or(() -> AccessKeyResolver.presignedAccessKey(
-                                ctx.getUriInfo().getQueryParameters().getFirst("X-Amz-Credential")))
-                : Optional.empty();
         if (auth.isPresent() && !exempt) {
             RequestAuthenticator.Authentication outcome = authenticate(ctx, auth.get(), authorization);
             if (outcome.isRejected()) {
@@ -111,8 +112,22 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                         ctx.getHeaderString(SignatureVerifier.BODY_HASH_HEADER));
             }
         }
-        if (auth.isEmpty() && s3AccessKey.isPresent() && accessKeys.isResolvable()) {
-            auth = accessKeys.get().resolve(s3AccessKey.get());
+        if (auth.isEmpty() && s3Host) {
+            SigV4Authenticator.Outcome outcome = sigV4.get().authenticate(s3Request(ctx));
+            String resource = ctx.getUriInfo().getRequestUri().getRawPath();
+            if (outcome.isRejected()) {
+                LOG.debugv("Rejected the SigV4 signature of {0} {1}: {2}", ctx.getMethod(), resource,
+                        outcome.rejection().code());
+                ctx.abortWith(S3ErrorResponse.of(outcome.rejection().status(), outcome.rejection().code(),
+                        outcome.rejection().message(), resource));
+                return;
+            }
+            if (outcome.anonymous() && (config.auth().requireSignature()
+                    || config.auth().signatureVerification() == SignatureVerificationMode.STRICT)) {
+                ctx.abortWith(S3ErrorResponse.of(403, "AccessDenied", "Access Denied", resource));
+                return;
+            }
+            auth = outcome.callerIfAny();
         }
 
         if (auth.isPresent()) {
@@ -123,9 +138,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
             // a later default-region change.
             tenancies.get().get(auth.get().tenancyId());
         } else {
-            // An S3 Compatibility API request is signed with SigV4; an access key no Customer
-            // Secret Key owns still reaches the default tenancy, since signatures are never checked.
-            if (!exempt && s3AccessKey.isEmpty() && config.auth().requireSignature()) {
+            // An S3 Compatibility API request that got this far passed SigV4Authenticator: an access
+            // key no Customer Secret Key owns reaches the default tenancy unless the mode is strict.
+            if (!exempt && !s3Host && config.auth().requireSignature()) {
                 ctx.abortWith(notAuthenticated("The required authorization signature is missing or invalid."));
                 return;
             }
@@ -149,6 +164,13 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         String requestTarget = uri.getRawPath() + (rawQuery == null || rawQuery.isEmpty() ? "" : "?" + rawQuery);
         return authenticator.get().authenticate(caller, authorization, ctx.getMethod(), requestTarget,
                 ctx::getHeaderString);
+    }
+
+    /** The S3 request as the client signed it: the raw path and query, before S3CompatHostFilter rewrites them. */
+    private static SigV4Authenticator.S3Request s3Request(ContainerRequestContext ctx) {
+        URI uri = ctx.getUriInfo().getRequestUri();
+        return new SigV4Authenticator.S3Request(ctx.getMethod(), uri.getRawPath(), uri.getRawQuery(),
+                ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().getFirst(name));
     }
 
     /**

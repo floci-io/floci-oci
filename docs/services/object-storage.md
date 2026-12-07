@@ -202,14 +202,16 @@ reaches the native API as before.
 | Multipart | CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, ListMultipartUploads |
 
 - Requests are signed with SigV4 and a Customer Secret Key (Identity
-  `/20160918/users/{userId}/customerSecretKeys`). The access key decides the tenancy and user;
-  an access key no key owns reaches the default tenancy. Signatures are never checked.
+  `/20160918/users/{userId}/customerSecretKeys`). The access key decides the tenancy and user.
+  See [S3 Compatibility API authentication](#s3-compatibility-api-authentication) for when the
+  signature is checked.
 - Buckets created over S3 land in the namespace's `defaultS3CompartmentId` (the root
   compartment), as on real OCI.
 - ETags are the hex MD5 S3 clients expect; a multipart object's is the hex MD5 of the part
   MD5s followed by `-<parts>`. `x-amz-meta-*` maps to `opc-meta-*`.
 - `aws-chunked` uploads (`STREAMING-*` payloads, with or without trailing checksums) are
-  decoded; chunk signatures and trailing checksums are not checked.
+  decoded. Only the seed signature over the headers is verified; chunk signatures and trailing
+  checksums are not checked yet.
 - Errors are S3 XML (`NoSuchBucket`, `NoSuchKey`, `BucketNotEmpty`, `NoSuchUpload`, ...).
 - PutObject honours `If-None-Match: *` and `If-Match`, compared with the hex MD5 ETag
   (`412 PreconditionFailed`). CompleteMultipartUpload needs every part's ETag and the parts in
@@ -234,6 +236,36 @@ reaches the native API as before.
 - Oracle's supported list does not name CopyObject or ListObjectsV2; floci-oci serves them
   because boto3, the AWS CLI and rclone use them. SSE-C and KMS headers, ACLs, policies and
   the virtual-host `vhcompat` endpoint are not implemented.
+
+### S3 Compatibility API authentication
+
+`floci-oci.auth.signature-verification` applies to SigV4 the way it applies to OCI signatures. There
+is no separate setting. A Customer Secret Key's secret is stored, in plaintext like the rest of the
+emulator's state, when the key is created, and is never returned again by list, get or update.
+
+| Mode | SigV4 request |
+|---|---|
+| `off` (default) | The access key only names the tenancy and user. An access key no key owns reaches the default tenancy. Nothing is verified. |
+| `known-keys` | A key with a stored secret must verify. An unknown key, and a key created before floci-oci stored secrets, pass unverified. |
+| `strict` | The key must exist and verify. A key created before secrets were stored is `403 InvalidAccessKeyId`, with a message saying to create a new key; the startup log counts such keys. |
+
+- Header-signed requests and presigned URLs (`X-Amz-Expires` from 1 to 604800 seconds) are both
+  verified. The canonical request uses the raw path as sent, the sorted re-encoded query, the
+  headers named in `SignedHeaders` (`host` must be one) and the `x-amz-content-sha256` value sent.
+- The credential scope's region is not compared with the Host: clients may sign with `us-east-1`.
+- A header-signed request more than 15 minutes from the emulator's clock is `403 RequestTimeTooSkewed`;
+  an expired presigned URL is `403 AccessDenied`.
+- A signature that does not verify is `403 SignatureDoesNotMatch`, an unknown key
+  `403 InvalidAccessKeyId`, a malformed header `400 AuthorizationHeaderMalformed`, and a malformed
+  presigned query `400 AuthorizationQueryParametersError`. The error XML carries `Code`, `Message`,
+  `Resource` and `RequestId` (also in `x-amz-request-id`), never `StringToSign` or `CanonicalRequest`.
+- When a verified request declares a hex `x-amz-content-sha256`, the body is hashed as it is read and
+  a mismatch is `400 XAmzContentSHA256Mismatch`, with nothing stored. `UNSIGNED-PAYLOAD` and the
+  `STREAMING-*` values skip that check.
+- With `require-signature: true`, or in `strict` mode, a request on the S3 host with no credentials
+  is `403 AccessDenied` in S3 XML.
+- Not verified yet: the per-chunk and trailer signatures of `STREAMING-*` uploads, and session tokens
+  (`X-Amz-Security-Token`), which OCI does not issue for this API.
 
 ```python
 import boto3

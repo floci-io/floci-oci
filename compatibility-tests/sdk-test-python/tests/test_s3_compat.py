@@ -2,10 +2,13 @@
 
 OCI serves the S3 API on <namespace>.compat.objectstorage.<region>.<domain>, path style. The
 suite connects to the emulator's usual endpoint and sets that Host on every request, because the
-compat network gives the emulator no such DNS name; floci-oci routes on the Host header alone.
+compat network gives the emulator no such DNS name; floci-oci routes on the Host header alone. The
+Host is set before botocore signs, so the SigV4 signature covers it and a verifying emulator
+(signature-verification known-keys or strict) accepts the request.
 """
 
 import time
+import urllib.request
 from urllib.parse import urlparse
 
 import boto3
@@ -47,13 +50,17 @@ def s3(access_key):
         aws_secret_access_key=access_key.key,
         config=Config(s3={"addressing_style": "path"}, signature_version="s3v4"),
     )
-    port = urlparse(ENDPOINT).port
 
     def compat_host(request, **kwargs):
-        request.headers["Host"] = f"{COMPAT_HOST}:{port}" if port else COMPAT_HOST
+        request.headers["Host"] = compat_host_header()
 
-    client.meta.events.register("before-send.s3.*", compat_host)
+    client.meta.events.register("before-sign.s3.*", compat_host)
     return client
+
+
+def compat_host_header():
+    port = urlparse(ENDPOINT).port
+    return f"{COMPAT_HOST}:{port}" if port else COMPAT_HOST
 
 
 def test_customer_secret_key_is_returned_once(identity, access_key):
@@ -79,6 +86,23 @@ def test_put_list_get_and_read_back_with_the_oci_sdk(s3, object_storage):
     assert native.headers["opc-meta-owner"] == "py"
 
     s3.delete_object(Bucket=bucket, Key="dir/a.txt")
+    s3.delete_bucket(Bucket=bucket)
+
+
+def test_presigned_get_url(s3):
+    bucket = unique("py-s3-presign")
+    s3.create_bucket(Bucket=bucket)
+    s3.put_object(Bucket=bucket, Key="shared.txt", Body=b"presigned")
+
+    url = s3.generate_presigned_url(
+        "get_object", Params={"Bucket": bucket, "Key": "shared.txt"}, ExpiresIn=300
+    )
+    request = urllib.request.Request(url, headers={"Host": compat_host_header()})
+    with urllib.request.urlopen(request) as response:
+        assert response.status == 200
+        assert response.read() == b"presigned"
+
+    s3.delete_object(Bucket=bucket, Key="shared.txt")
     s3.delete_bucket(Bucket=bucket)
 
 
