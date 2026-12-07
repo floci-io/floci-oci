@@ -1,7 +1,7 @@
 package io.floci.oci.services.nosql;
 
+import io.floci.oci.testing.AllServicesDisabledProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +11,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
-@TestProfile(NosqlDisabledRestIntegrationTest.DisabledNosqlProfile.class)
+@TestProfile(AllServicesDisabledProfile.class)
 class NosqlDisabledRestIntegrationTest {
 
     @Test
@@ -33,7 +33,8 @@ class NosqlDisabledRestIntegrationTest {
             .when().post("/20190828/query")
             .then()
                 .statusCode(503)
-                .body("code", equalTo("ServiceUnavailable"));
+                .body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service nosql is not enabled."));
     }
 
     @Test
@@ -44,13 +45,7 @@ class NosqlDisabledRestIntegrationTest {
             .when().post("/V2/nosql/data")
             .then()
                 .statusCode(503)
-                .body("code", equalTo("ServiceUnavailable"));
-    }
-
-    public static class DisabledNosqlProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.nosql.enabled", "false");
-        }
+                .body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service nosql is not enabled."));
     }
 }

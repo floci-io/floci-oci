@@ -1,18 +1,16 @@
 package io.floci.oci.services.compute;
 
+import io.floci.oci.testing.AllServicesDisabledProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
-@TestProfile(ComputeDisabledRestIntegrationTest.DisabledComputeProfile.class)
+@TestProfile(AllServicesDisabledProfile.class)
 class ComputeDisabledRestIntegrationTest {
 
     private static final String TENANCY =
@@ -33,27 +31,27 @@ class ComputeDisabledRestIntegrationTest {
     @Test
     void disabledComputeAlsoDisablesImagesBootVolumesAndTheMetadataService() {
         given().queryParam("compartmentId", "ocid1.tenancy.oc1..x").when().get("/20160918/images")
-            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service compute is not enabled."));
         given().when().get("/20160918/bootVolumes/ocid1.bootvolume.oc1.iad.x")
-            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service compute is not enabled."));
         given().when().get("/20160918/volumes/ocid1.volume.oc1.iad.x")
-            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service compute is not enabled."));
         given().queryParam("compartmentId", "ocid1.tenancy.oc1..x").when().get("/20160918/volumeAttachments")
-            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"));
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service compute is not enabled."));
         given().header("Authorization", "Bearer Oracle").when().get("/opc/v2/instance/")
-            .then().statusCode(503);
+            .then().statusCode(503).body("message", equalTo("Service compute is not enabled."));
     }
 
     @Test
-    void networkingStillAnswersOnTheSameApiVersion() {
+    void vcnsOnTheSameApiVersionAreRejectedAsNetworking() {
         given().queryParam("compartmentId", TENANCY).when().get("/20160918/vcns")
-            .then().statusCode(200);
-    }
-
-    public static class DisabledComputeProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.compute.enabled", "false");
-        }
+            .then()
+                .statusCode(503)
+                .body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service networking is not enabled."));
     }
 }

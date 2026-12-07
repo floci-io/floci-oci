@@ -140,7 +140,8 @@ contract; use a current FDK image (see `src/test/resources/fn-hello/`).
    `compartmentId` with `CompartmentValidator`
 6. Add the test trio: `<Svc>ServiceTest` (unit, package-private ctor),
    `<Svc>RestIntegrationTest` (`@QuarkusTest` + RestAssured),
-   `<Svc>DisabledRestIntegrationTest` (profile flips `enabled=false`, asserts 503)
+   `<Svc>DisabledRestIntegrationTest` (uses the shared `testing/AllServicesDisabledProfile`,
+   which gets the new `enabled=false` key; asserts 503 and the service's own message)
 7. Update documentation
 
 ## Build & Run
