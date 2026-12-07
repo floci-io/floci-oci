@@ -223,7 +223,8 @@ reaches the native API as before.
   `start-after` inside a folder skips that folder's common prefix.
 - A bucket subresource floci-oci does not serve (`?policy`, `?acl`, `?cors`, ...) answers
   `501 NotImplemented`; it never runs the plain bucket operation.
-- SigV4 credentials only count on the S3 host. Deleting an Identity user deletes its Customer
+- SigV4 credentials only count on the S3 host, and on the internal `/_s3compat/<namespace>` root it is
+  rewritten onto, which is held to the same signature rules. Deleting an Identity user deletes its Customer
   Secret Keys, and turning Object Storage off turns this API off too: an S3 host then answers 503
   and never reaches a native route. Customer Secret Key writes are accepted only in the home region.
 - Version IDs are the native ones. PutObject, GetObject, HeadObject, CopyObject and
@@ -252,6 +253,10 @@ emulator's state, when the key is created, and is never returned again by list, 
 - Header-signed requests and presigned URLs (`X-Amz-Expires` from 1 to 604800 seconds) are both
   verified. The canonical request uses the raw path as sent, the sorted re-encoded query, the
   headers named in `SignedHeaders` (`host` must be one) and the `x-amz-content-sha256` value sent.
+- Every `x-amz-*` header a verified request carries must be in `SignedHeaders`, or the request is
+  `403 AccessDenied` ("There were headers present in the request which were not signed"). A presigned
+  URL that repeats one of its `X-Amz-*` authentication parameters is
+  `400 AuthorizationQueryParametersError`.
 - The credential scope's region is not compared with the Host: clients may sign with `us-east-1`.
 - A header-signed request more than 15 minutes from the emulator's clock is `403 RequestTimeTooSkewed`;
   an expired presigned URL is `403 AccessDenied`.
@@ -259,11 +264,14 @@ emulator's state, when the key is created, and is never returned again by list, 
   `403 InvalidAccessKeyId`, a malformed header `400 AuthorizationHeaderMalformed`, and a malformed
   presigned query `400 AuthorizationQueryParametersError`. The error XML carries `Code`, `Message`,
   `Resource` and `RequestId` (also in `x-amz-request-id`), never `StringToSign` or `CanonicalRequest`.
-- When a verified request declares a hex `x-amz-content-sha256`, the body is hashed as it is read and
-  a mismatch is `400 XAmzContentSHA256Mismatch`, with nothing stored. `UNSIGNED-PAYLOAD` and the
-  `STREAMING-*` values skip that check.
+- When a verified request declares a hex payload digest (the `x-amz-content-sha256` header, or a
+  presigned URL's `X-Amz-Content-Sha256` parameter), the body is hashed and a mismatch is
+  `400 XAmzContentSHA256Mismatch`, with nothing stored. Operations that ignore the body, such as
+  CreateBucket, CreateMultipartUpload and CopyObject, still check it before writing.
+  `UNSIGNED-PAYLOAD` and the `STREAMING-*` values skip that check.
 - With `require-signature: true`, or in `strict` mode, a request on the S3 host with no credentials
-  is `403 AccessDenied` in S3 XML.
+  is `403 AccessDenied` in S3 XML. An `Authorization` header or presigned query that names no access
+  key counts as no credentials.
 - Not verified yet: the per-chunk and trailer signatures of `STREAMING-*` uploads, and session tokens
   (`X-Amz-Security-Token`), which OCI does not issue for this API.
 

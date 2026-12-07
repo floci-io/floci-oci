@@ -62,6 +62,19 @@ class SignatureRequiredIntegrationTest {
     }
 
     @Test
+    void credentialsThatNameNoAccessKeyAreRefusedOnTheS3CompatibilityHost() {
+        String host = "floci-test.compat.objectstorage.us-ashburn-1.localhost.floci.io";
+        given().header("Host", host).header("Authorization", "x")
+            .when().get("/")
+            .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().header("Host", host).queryParam("X-Amz-Algorithm", "foo")
+            .when().get("/")
+            .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().when().get("/_s3compat/floci-test")
+            .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
     void healthAnswersUnsigned() {
         given()
             .when().get("/health")

@@ -14,10 +14,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -38,7 +41,11 @@ import java.util.function.UnaryOperator;
  * {@code 400 AuthorizationQueryParametersError}, an unknown key {@code 403 InvalidAccessKeyId}, a
  * header-signed request more than fifteen minutes from the clock {@code 403 RequestTimeTooSkewed}, an
  * expired presigned URL {@code 403 AccessDenied}, and a signature that does not verify
- * {@code 403 SignatureDoesNotMatch}. The scope's region is not checked against the Host: OCI lets
+ * {@code 403 SignatureDoesNotMatch}. Every {@code x-amz-*} header the request carries must be among the
+ * signed headers, or a signature that verifies is still {@code 403 AccessDenied}, and a presigned query that
+ * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. Credentials
+ * that name no access key at all (an {@code Authorization} header in another scheme, a lone
+ * {@code X-Amz-Algorithm}) count as none in the modes that do not verify them. The scope's region is not checked against the Host: OCI lets
  * clients sign with {@code us-east-1}. Chunk and trailer signatures of {@code STREAMING-*} uploads are
  * not verified, only the seed signature over the headers. No message ever repeats a signature.
  */
@@ -59,6 +66,10 @@ public class SigV4Authenticator {
     private static final String MISSING_QUERY_PARAMETERS = "Query-string authentication version 4 requires the "
             + "X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and "
             + "X-Amz-Expires parameters.";
+    static final String HEADERS_NOT_SIGNED = "There were headers present in the request which were not signed";
+    private static final List<String> QUERY_AUTH_PARAMETERS = List.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", SigV4Canonicalizer.SIGNATURE_PARAMETER,
+            "X-Amz-Security-Token", "X-Amz-Content-Sha256");
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
@@ -95,9 +106,16 @@ public class SigV4Authenticator {
      * @param rawQuery       the raw query, or null
      * @param header         a header's first value by name, or null when it is absent
      * @param queryParameter a decoded query parameter's first value by name, or null when it is absent
+     * @param headerNames    the names of every header the request carries, in any case
      */
     public record S3Request(String method, String rawPath, String rawQuery, UnaryOperator<String> header,
-                            UnaryOperator<String> queryParameter) {
+                            UnaryOperator<String> queryParameter, Set<String> headerNames) {
+
+        /** A request whose header names are not listed, so no header counts as unsigned. */
+        public S3Request(String method, String rawPath, String rawQuery, UnaryOperator<String> header,
+                         UnaryOperator<String> queryParameter) {
+            this(method, rawPath, rawQuery, header, queryParameter, Set.of());
+        }
     }
 
     /** An S3 error the request is refused with. */
@@ -157,6 +175,11 @@ public class SigV4Authenticator {
         Optional<String> accessKey = presigned
                 ? AccessKeyResolver.presignedAccessKey(request.queryParameter().apply("X-Amz-Credential"))
                 : AccessKeyResolver.sigV4AccessKey(authorization);
+        if (accessKey.isEmpty() && mode != SignatureVerificationMode.STRICT) {
+            // Nothing names a key, so nothing could verify: the request is unsigned, and
+            // require-signature refuses it like any other.
+            return Outcome.none();
+        }
         Optional<ResolvedAccessKey> key = accessKey.flatMap(keys);
         AuthContext named = key.map(ResolvedAccessKey::caller).orElse(null);
         if (mode == SignatureVerificationMode.OFF) {
@@ -187,7 +210,46 @@ public class SigV4Authenticator {
                     request.method(), request.rawPath());
             return Outcome.rejected(403, "SignatureDoesNotMatch", SIGNATURE_DOES_NOT_MATCH);
         }
+        List<String> unsigned = unsignedAmzHeaders(request.headerNames(), signed.signedHeaders());
+        if (!unsigned.isEmpty()) {
+            LOG.debugv("Unsigned x-amz headers {0} on {1} {2}", unsigned, request.method(), request.rawPath());
+            return Outcome.rejected(403, "AccessDenied", HEADERS_NOT_SIGNED);
+        }
         return Outcome.accepted(key.get().caller().asVerified());
+    }
+
+    /** The {@code x-amz-*} headers present but not signed, lowercase and sorted. */
+    static List<String> unsignedAmzHeaders(Set<String> headerNames, String signedHeaders) {
+        Set<String> signed = new HashSet<>(List.of(signedHeaders.split(";")));
+        return headerNames.stream()
+                .map(name -> name.toLowerCase(Locale.ROOT))
+                .filter(name -> name.startsWith("x-amz-") && !signed.contains(name))
+                .distinct()
+                .sorted()
+                .toList();
+    }
+
+    /** The first authentication parameter the raw query carries more than once, or null. */
+    static String repeatedAuthParameter(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return null;
+        }
+        Set<String> seen = new HashSet<>();
+        for (String pair : rawQuery.split("&")) {
+            int equals = pair.indexOf('=');
+            String name;
+            try {
+                name = SigV4Canonicalizer.decode(equals >= 0 ? pair.substring(0, equals) : pair);
+            } catch (IllegalArgumentException e) {
+                // A name with a broken escape is not one of the ASCII authentication parameters.
+                LOG.debugv("Undecodable query parameter name {0}: {1}", pair, e.getMessage());
+                continue;
+            }
+            if (QUERY_AUTH_PARAMETERS.contains(name) && !seen.add(name)) {
+                return name;
+            }
+        }
+        return null;
     }
 
     private Outcome freshness(Signed signed) {
@@ -264,6 +326,10 @@ public class SigV4Authenticator {
     }
 
     private static Parsed parseQuery(S3Request request) {
+        String repeated = repeatedAuthParameter(request.rawQuery());
+        if (repeated != null) {
+            return malformed(MALFORMED_QUERY, repeated + " must appear only once.");
+        }
         UnaryOperator<String> query = request.queryParameter();
         String algorithm = query.apply("X-Amz-Algorithm");
         String credential = query.apply("X-Amz-Credential");

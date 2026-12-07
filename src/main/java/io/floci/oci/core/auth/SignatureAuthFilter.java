@@ -40,7 +40,9 @@ import java.util.regex.Pattern;
  * <p>On the Amazon S3 Compatibility API host a request is SigV4-signed instead, and
  * {@link SigV4Authenticator} applies the same mode to it; its failures, and an unsigned request when
  * {@code require-signature} is on or the mode is {@code strict}, are S3 XML errors. That host has no
- * exempt paths, since every path on it is a bucket or an object.
+ * exempt paths, since every path on it is a bucket or an object. The internal {@code /_s3compat} root that
+ * host is rewritten onto gets the same treatment when it is called directly, so no route into the S3
+ * resource escapes SigV4.
  * Emulator-internal endpoints ({@code /health}, {@code /_floci/…}, the deprecated {@code /_floci-oci/…}) and Object Storage
  * pre-authenticated requests ({@code /p/…}) are always exempt.
  */
@@ -59,6 +61,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
 
     /** The internal root a gateway hostname's requests are rewritten onto, without its leading slash. */
     public static final String API_GATEWAY_ROOT = "_apigw/";
+
+    /** The internal root S3 Compatibility API requests are rewritten onto, without its leading slash. */
+    static final String S3_COMPAT_ROOT = "_s3compat";
 
     /**
      * Notifications confirmation and unsubscribe links are opened unsigned, from an email client, a
@@ -90,10 +95,11 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext ctx) {
         EmulatorConfig config = configProvider.get();
-        // SigV4 credentials count only on the S3 Compatibility API host: a native route keeps its
-        // OCI signature requirement whatever S3-looking header or query it carries.
-        boolean s3Host = AccessKeyResolver.isS3CompatHost(ctx.getHeaderString(HttpHeaders.HOST));
-        boolean exempt = !s3Host && isExempt(ctx.getUriInfo().getPath());
+        // SigV4 credentials count only on the S3 Compatibility API, by its host or its internal root: a
+        // native route keeps its OCI signature requirement whatever S3-looking header or query it carries.
+        boolean s3Compat = AccessKeyResolver.isS3CompatHost(ctx.getHeaderString(HttpHeaders.HOST))
+                || isS3CompatRoot(ctx.getUriInfo().getPath());
+        boolean exempt = !s3Compat && isExempt(ctx.getUriInfo().getPath());
 
         String authorization = ctx.getHeaderString(HttpHeaders.AUTHORIZATION);
         Optional<AuthContext> auth = OciSignatureParser.parse(authorization);
@@ -112,7 +118,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                         ctx.getHeaderString(SignatureVerifier.BODY_HASH_HEADER));
             }
         }
-        if (auth.isEmpty() && s3Host) {
+        if (auth.isEmpty() && s3Compat) {
             SigV4Authenticator.Outcome outcome = sigV4.get().authenticate(s3Request(ctx));
             String resource = ctx.getUriInfo().getRequestUri().getRawPath();
             if (outcome.isRejected()) {
@@ -140,7 +146,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         } else {
             // An S3 Compatibility API request that got this far passed SigV4Authenticator: an access
             // key no Customer Secret Key owns reaches the default tenancy unless the mode is strict.
-            if (!exempt && !s3Host && config.auth().requireSignature()) {
+            if (!exempt && !s3Compat && config.auth().requireSignature()) {
                 ctx.abortWith(notAuthenticated("The required authorization signature is missing or invalid."));
                 return;
             }
@@ -170,7 +176,14 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
     private static SigV4Authenticator.S3Request s3Request(ContainerRequestContext ctx) {
         URI uri = ctx.getUriInfo().getRequestUri();
         return new SigV4Authenticator.S3Request(ctx.getMethod(), uri.getRawPath(), uri.getRawQuery(),
-                ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().getFirst(name));
+                ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().getFirst(name),
+                ctx.getHeaders().keySet());
+    }
+
+    /** Whether {@code path}, with its leading slash, is on the S3 resource's internal root. */
+    static boolean isS3CompatRoot(String path) {
+        String relative = path.startsWith("/") ? path.substring(1) : path;
+        return relative.equals(S3_COMPAT_ROOT) || relative.startsWith(S3_COMPAT_ROOT + "/");
     }
 
     /**

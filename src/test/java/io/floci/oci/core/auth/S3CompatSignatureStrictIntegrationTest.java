@@ -208,6 +208,91 @@ class S3CompatSignatureStrictIntegrationTest {
     }
 
     @Test
+    void anUnsignedXAmzHeaderIsAccessDeniedAndCannotTurnAnUploadIntoACopy() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        s3(owner(), "PUT", "/" + bucket + "/secret", bytes("secret")).when().put("/" + bucket + "/secret")
+            .then().statusCode(200);
+
+        s3(owner(), "PUT", "/" + bucket + "/k", bytes("upload"))
+                .header("x-amz-copy-source", "/" + bucket + "/secret")
+            .when().put("/" + bucket + "/k")
+            .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", equalTo("There were headers present in the request which were not signed"));
+        s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k")
+            .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+    }
+
+    @Test
+    void aRepeatedPresignedParameterIsRefused() {
+        String url = owner().presignedQuery("GET", HOST, "/", 60);
+        given().urlEncodingEnabled(false).header("Host", HOST).when().get(url + "&X-Amz-Expires=604800")
+            .then().statusCode(400).body("Error.Code", equalTo("AuthorizationQueryParametersError"));
+    }
+
+    @Test
+    void aPresignedUploadIsHeldToTheDigestInItsQuery() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        String url = owner().presignedQuery("PUT", HOST, "/" + bucket + "/k", 300,
+                S3RequestSigner.sha256Hex(bytes("original")));
+
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST)
+                .contentType("application/octet-stream").body(bytes("tampered"))
+            .when().put(url)
+            .then().statusCode(400).body("Error.Code", equalTo("XAmzContentSHA256Mismatch"));
+        s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k")
+            .then().statusCode(404);
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST)
+                .contentType("application/octet-stream").body(bytes("original"))
+            .when().put(url)
+            .then().statusCode(200);
+    }
+
+    @Test
+    void writesThatIgnoreTheBodyStillCheckItsDigest() {
+        String bucket = bucket();
+        S3RequestSigner declaresOther = owner().withContentSha256(S3RequestSigner.sha256Hex(bytes("original")));
+
+        s3(declaresOther, "PUT", "/" + bucket, bytes("<CreateBucketConfiguration/>")).when().put("/" + bucket)
+            .then().statusCode(400).body("Error.Code", equalTo("XAmzContentSHA256Mismatch"));
+        s3(owner(), "HEAD", "/" + bucket, null).when().head("/" + bucket).then().statusCode(404);
+
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        s3(owner(), "PUT", "/" + bucket + "/src", bytes("source")).when().put("/" + bucket + "/src")
+            .then().statusCode(200);
+        s3(declaresOther, "POST", "/" + bucket + "/k?uploads=", bytes("tampered")).when().post("/" + bucket + "/k?uploads=")
+            .then().statusCode(400).body("Error.Code", equalTo("XAmzContentSHA256Mismatch"));
+        s3(owner(), "GET", "/" + bucket + "?uploads=", null).when().get("/" + bucket + "?uploads=")
+            .then().statusCode(200).body(not(containsString("<Key>k</Key>")));
+
+        Map<String, String> copy = declaresOther.headersFor("PUT", HOST, "/" + bucket + "/copy", bytes("tampered"),
+                Map.of("x-amz-copy-source", "/" + bucket + "/src"));
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(copy)
+                .header("x-amz-copy-source", "/" + bucket + "/src")
+                .contentType("application/octet-stream").body(bytes("tampered"))
+            .when().put("/" + bucket + "/copy")
+            .then().statusCode(400).body("Error.Code", equalTo("XAmzContentSHA256Mismatch"));
+        s3(owner(), "GET", "/" + bucket + "/copy", null).when().get("/" + bucket + "/copy")
+            .then().statusCode(404);
+    }
+
+    @Test
+    void theInternalRootIsHeldToSigV4Too() {
+        given().when().get("/_s3compat/floci-test")
+            .then()
+                .statusCode(403)
+                .contentType(containsString("application/xml"))
+                .body("Error.Code", equalTo("AccessDenied"));
+        Map<String, String> forged = S3RequestSigner.signedAs(accessKey, "wrong")
+                .headersFor("GET", "localhost", "/_s3compat/floci-test", null);
+        given().urlEncodingEnabled(false).headers(forged).when().get("/_s3compat/floci-test")
+            .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+    }
+
+    @Test
     void anUnsignedRequestIsAccessDenied() {
         given().header("Host", HOST).when().get("/")
             .then()

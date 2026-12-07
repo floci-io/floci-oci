@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,7 +47,7 @@ class SigV4AuthenticatorTest {
         headers.put("Host", HOST);
         URI uri = URI.create(path);
         return new SigV4Authenticator.S3Request("PUT", uri.getRawPath(), uri.getRawQuery(), headers::get,
-                name -> null);
+                name -> null, headers.keySet());
     }
 
     private static SigV4Authenticator.S3Request presigned(String pathAndQuery) {
@@ -58,7 +59,19 @@ class SigV4AuthenticatorTest {
         }
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         headers.put("Host", HOST);
-        return new SigV4Authenticator.S3Request("GET", uri.getRawPath(), uri.getRawQuery(), headers::get, query::get);
+        return new SigV4Authenticator.S3Request("GET", uri.getRawPath(), uri.getRawQuery(), headers::get, query::get,
+                headers.keySet());
+    }
+
+    private static SigV4Authenticator.S3Request withHeader(SigV4Authenticator.S3Request request, String name,
+                                                            String value) {
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String present : request.headerNames()) {
+            headers.put(present, request.header().apply(present));
+        }
+        headers.put(name, value);
+        return new SigV4Authenticator.S3Request(request.method(), request.rawPath(), request.rawQuery(), headers::get,
+                request.queryParameter(), headers.keySet());
     }
 
     private static void assertRejected(SigV4Authenticator.Outcome outcome, int status, String code) {
@@ -85,6 +98,49 @@ class SigV4AuthenticatorTest {
             assertTrue(outcome.anonymous(), mode.name());
             assertFalse(outcome.isRejected(), mode.name());
         }
+    }
+
+    @Test
+    void credentialsThatNameNoKey_areAnonymousWhenTheModeDoesNotVerify() {
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        headers.put("Authorization", "x");
+        Map<String, String> query = Map.of("X-Amz-Algorithm", "foo");
+        for (SignatureVerificationMode mode : new SignatureVerificationMode[]{SignatureVerificationMode.OFF,
+                SignatureVerificationMode.KNOWN_KEYS}) {
+            assertTrue(authenticator(mode).authenticate(new SigV4Authenticator.S3Request("GET", "/b", null,
+                    headers::get, name -> null, headers.keySet())).anonymous(), mode.name());
+            assertTrue(authenticator(mode).authenticate(new SigV4Authenticator.S3Request("GET", "/b",
+                    "X-Amz-Algorithm=foo", name -> null, query::get, Set.of())).anonymous(), mode.name());
+        }
+        assertRejected(authenticator(SignatureVerificationMode.STRICT).authenticate(new SigV4Authenticator.S3Request(
+                "GET", "/b", null, headers::get, name -> null, headers.keySet())), 400, "AuthorizationHeaderMalformed");
+    }
+
+    @Test
+    void strict_refusesAnXAmzHeaderLeftOutOfTheSignature() {
+        SigV4Authenticator authenticator = authenticator(SignatureVerificationMode.STRICT);
+        SigV4Authenticator.S3Request signed = headerSigned(signer(KEY, SECRET), "/b/k", BODY);
+
+        SigV4Authenticator.Outcome copy = authenticator.authenticate(
+                withHeader(signed, "x-amz-copy-source", "/other/secret.txt"));
+        assertRejected(copy, 403, "AccessDenied");
+        assertEquals("There were headers present in the request which were not signed", copy.rejection().message());
+
+        assertRejected(authenticator.authenticate(withHeader(presigned(signer(KEY, SECRET)
+                .presignedQuery("GET", HOST, "/b/k", 300)), "x-amz-meta-a", "b")), 403, "AccessDenied");
+        assertFalse(authenticator.authenticate(withHeader(signed, "x-amzn-trace-id", "Root=1")).isRejected());
+        assertFalse(authenticator.authenticate(withHeader(signed, "Content-Type", "text/plain")).isRejected());
+    }
+
+    @Test
+    void strict_refusesARepeatedPresignedParameter() {
+        String url = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60);
+
+        assertRejected(authenticator(SignatureVerificationMode.STRICT).authenticate(presigned(url + "&X-Amz-Expires=604800")),
+                400, "AuthorizationQueryParametersError");
+        assertRejected(authenticator(SignatureVerificationMode.STRICT).authenticate(presigned(
+                url.replace("X-Amz-Expires=60", "X-Amz-Expires=604800&X-Amz-Expires=60"))),
+                400, "AuthorizationQueryParametersError");
     }
 
     @Test

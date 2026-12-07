@@ -182,7 +182,7 @@ public final class SigV4Canonicalizer {
         }
     }
 
-    private static String decode(String value) {
+    static String decode(String value) {
         return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 }

@@ -56,6 +56,14 @@ class S3CompatSignatureKnownKeysIntegrationTest {
     }
 
     @Test
+    void aWrongSecretOnTheInternalRootIsSignatureDoesNotMatchToo() {
+        Map<String, String> forged = S3RequestSigner.signedAs(accessKey, "wrong")
+                .headersFor("GET", "localhost", "/_s3compat/floci-test", null);
+        given().urlEncodingEnabled(false).headers(forged).when().get("/_s3compat/floci-test")
+            .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+    }
+
+    @Test
     void aLegacyKeyPassesUnverified() {
         LegacyCustomerSecretKeys.forgetSecret(customerSecretKeys, userId, accessKey);
 

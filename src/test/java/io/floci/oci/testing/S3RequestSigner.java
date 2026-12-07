@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -76,16 +77,29 @@ public final class S3RequestSigner {
      * and {@code x-amz-content-sha256}.
      */
     public Map<String, String> headersFor(String method, String host, String pathAndQuery, byte[] body) {
+        return headersFor(method, host, pathAndQuery, body, Map.of());
+    }
+
+    /**
+     * As {@link #headersFor(String, String, String, byte[])}, also signing {@code extra} (lowercase names),
+     * which the caller sends as they are.
+     */
+    public Map<String, String> headersFor(String method, String host, String pathAndQuery, byte[] body,
+                                          Map<String, String> extra) {
         URI uri = URI.create(pathAndQuery);
         Instant at = signedAt != null ? signedAt : Instant.now();
         String amzDate = AMZ_DATE.format(at);
         String scopeDate = amzDate.substring(0, 8);
         String contentSha256 = contentSha256Override != null ? contentSha256Override
                 : sha256Hex(body == null ? new byte[0] : body);
-        String signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-        String canonicalHeaders = "host:" + host + "\n"
-                + "x-amz-content-sha256:" + contentSha256 + "\n"
-                + "x-amz-date:" + amzDate + "\n";
+        Map<String, String> signed = new TreeMap<>(extra);
+        signed.put("host", host);
+        signed.put("x-amz-content-sha256", contentSha256);
+        signed.put("x-amz-date", amzDate);
+        String signedHeaders = String.join(";", signed.keySet());
+        String canonicalHeaders = signed.entrySet().stream()
+                .map(header -> header.getKey() + ":" + header.getValue().trim() + "\n")
+                .collect(Collectors.joining());
         String canonicalRequest = method + "\n"
                 + rawPath(uri) + "\n"
                 + canonicalQueryString(uri.getRawQuery()) + "\n"
@@ -109,6 +123,15 @@ public final class S3RequestSigner {
      * header, an unsigned payload, and the signature last. Send it with URL encoding off.
      */
     public String presignedQuery(String method, String host, String pathAndQuery, int expiresSeconds) {
+        return presignedQuery(method, host, pathAndQuery, expiresSeconds, null);
+    }
+
+    /**
+     * As {@link #presignedQuery(String, String, String, int)}, binding the body to {@code contentSha256}
+     * through an {@code X-Amz-Content-Sha256} parameter when it is not null.
+     */
+    public String presignedQuery(String method, String host, String pathAndQuery, int expiresSeconds,
+                                 String contentSha256) {
         URI uri = URI.create(pathAndQuery);
         Instant at = signedAt != null ? signedAt : Instant.now();
         String amzDate = AMZ_DATE.format(at);
@@ -121,6 +144,9 @@ public final class S3RequestSigner {
         params.put("X-Amz-Date", amzDate);
         params.put("X-Amz-Expires", Integer.toString(expiresSeconds));
         params.put("X-Amz-SignedHeaders", "host");
+        if (contentSha256 != null) {
+            params.put("X-Amz-Content-Sha256", contentSha256);
+        }
         String query = params.entrySet().stream()
                 .map(param -> uriEncode(param.getKey()) + "=" + uriEncode(param.getValue()))
                 .collect(Collectors.joining("&"));
@@ -133,7 +159,7 @@ public final class S3RequestSigner {
                 + "host:" + host + "\n"
                 + "\n"
                 + "host\n"
-                + "UNSIGNED-PAYLOAD";
+                + (contentSha256 != null ? contentSha256 : "UNSIGNED-PAYLOAD");
         String signature = sign(scopeDate, amzDate, credentialScope, canonicalRequest);
         return rawPath(uri) + "?" + query + "&X-Amz-Signature=" + signature;
     }
@@ -164,12 +190,17 @@ public final class S3RequestSigner {
                 continue;
             }
             int equals = pair.indexOf('=');
-            String name = URLDecoder.decode(equals >= 0 ? pair.substring(0, equals) : pair, StandardCharsets.UTF_8);
-            String value = URLDecoder.decode(equals >= 0 ? pair.substring(equals + 1) : "", StandardCharsets.UTF_8);
+            String name = decode(equals >= 0 ? pair.substring(0, equals) : pair);
+            String value = decode(equals >= 0 ? pair.substring(equals + 1) : "");
             pairs.add(new String[]{uriEncode(name), uriEncode(value)});
         }
         pairs.sort(Comparator.comparing((String[] p) -> p[0]).thenComparing(p -> p[1]));
         return pairs.stream().map(p -> p[0] + "=" + p[1]).collect(Collectors.joining("&"));
+    }
+
+    /** Percent-decodes one query component, keeping a literal {@code +} a plus as SigV4 does. */
+    private static String decode(String component) {
+        return URLDecoder.decode(component.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 
     static String uriEncode(String value) {
