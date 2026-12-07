@@ -91,8 +91,9 @@ certificate names the new compartment.
   `/var/log/cloud-init-output.log`, for at most `user-data-timeout-seconds` (600). The limit is
   enforced inside the guest with `timeout`: the script and every process in its group get `TERM`,
   then `KILL` 5 seconds later (exit `124` or `137` in the log). `#cloud-config` user data is
-  applied by floci-oci itself (see [Cloud-config](#cloud-config)). MIME multipart user data is not
-  applied (logged as a warning).
+  applied by floci-oci itself (see [Cloud-config](#cloud-config)), and so is MIME multipart user
+  data (see [MIME multipart](#mime-multipart)). Gzip compressed user data is inflated first (up
+  to 1 MiB), and a `#!` script inside it still runs byte for byte.
 - **The metadata service.** floci-oci serves `/opc/v1` and `/opc/v2` on its own port and tells
   callers apart by their source address, which must be the current address of a `RUNNING`
   instance's container. A stopped instance has no address there, since Docker hands it to the
@@ -214,6 +215,34 @@ reported in the log without stopping the next, as in cloud-init.
 Any other key (`hostname`, `fqdn`, `mounts`, `chpasswd`, `ntp`, `apt` sources, `yum_repos`,
 `power_state`, Jinja templates and the rest) is named in a warning and in the log, and not applied.
 User data that is not a YAML mapping is not run.
+
+### MIME multipart
+
+User data that is a MIME multipart message (what `cloud-init devel make-mime` and Terraform's
+`cloudinit_config` write) is split by floci-oci, which turns its parts into the same kind of root
+script. The part types, the gzip handling and the merge rule follow cloud-init's user data formats
+documentation, not the OCI SDKs, which only say that `user_data` is cloud-init input.
+
+- A part is typed by its `Content-Type`; a part with no type, or `text/plain`, is typed by its
+  first line (`#!`, `#cloud-config`, `#cloud-boothook`, `#include` and the rest). Base64 and
+  gzip compressed parts are decoded first, and a multipart nested up to three levels deep is
+  flattened in order.
+- Run: `text/x-shellscript` (and its `-per-boot`, `-per-instance` and `-per-once` forms, all run
+  once), `text/cloud-config` and `text/cloud-boothook` (its `#cloud-boothook` line dropped).
+- Skipped, and named in a warning: `text/x-include-url`, `text/x-include-once-url`,
+  `text/part-handler`, `text/jinja2`, `text/cloud-config-archive`, `text/upstart-job`, any other
+  type, parts sent `quoted-printable`, and `text/plain` parts whose first line names no type.
+- The `text/cloud-config` parts are merged in part order with cloud-init's default rule:
+  mappings merge key by key, and a later list or scalar replaces the earlier one. A part that
+  sets `merge_how` or `merge_type` gets a warning, and the default rule is used.
+- The script runs the boothooks first, then the cloud-config modules up to the deferred
+  `write_files`, then each shell part, then `runcmd` and `final_message`. Each shell part is
+  written to `/var/lib/cloud/instance/scripts/` under its `Content-Disposition` file name (or
+  `part-NNN`) and run on its own: one that fails is logged and the next still runs. Shell parts
+  run in part order, not sorted by file name as cloud-init does.
+- Part content reaches the guest byte for byte; only the line break before each boundary belongs
+  to the framing. A shell part written with CRLF line endings therefore keeps them, and its
+  `#!/bin/sh\r` line fails as a bad interpreter, as it would under cloud-init.
 
 ## Wire notes
 
@@ -379,5 +408,5 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   volumes above); on real OCI it does not.
 - Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
-  and pools, console connections and history, image import and export, MIME multipart user data, IPv6,
+  and pools, console connections and history, image import and export, IPv6,
   and a data path for secondary VNICs (see [Secondary VNICs](#secondary-vnics)).

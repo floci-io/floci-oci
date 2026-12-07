@@ -8,6 +8,7 @@ import org.yaml.snakeyaml.error.YAMLException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -21,7 +22,8 @@ import java.util.Set;
  * {@code timezone}, {@code package_update}, {@code package_upgrade}, {@code packages},
  * {@code write_files} with {@code defer: true}, {@code runcmd} and {@code final_message}. The field
  * names follow cloud-init's module documentation. Every other key is named in the output log as not
- * applied. As in cloud-init, a module that fails does not stop the ones after it.
+ * applied. As in cloud-init, a module that fails does not stop the ones after it. For MIME multipart
+ * user data (see {@link ComputeUserData}) the same script also carries the boothook and shell parts.
  */
 final class ComputeCloudConfig {
 
@@ -30,6 +32,8 @@ final class ComputeCloudConfig {
             "timezone", "package_update", "package_upgrade", "packages", "runcmd", "final_message");
     private static final String SUDOERS = "/etc/sudoers.d/90-cloud-init-users";
     private static final String MODULE_END = "FLOCI_CLOUD_CONFIG_MODULE_END";
+    private static final String BOOTHOOKS_DIR = "/var/lib/cloud/instance/boothooks";
+    private static final String SCRIPTS_DIR = "/var/lib/cloud/instance/scripts";
 
     /** The script and the top-level keys it leaves out. */
     record Script(String text, List<String> ignored) {
@@ -45,7 +49,21 @@ final class ComputeCloudConfig {
      * @throws IllegalArgumentException when the YAML is unreadable or not a mapping
      */
     static Script toScript(String userData, String defaultUser) {
-        Map<String, Object> config = parse(userData);
+        return toScript(parse(userData), List.of(), List.of(), defaultUser);
+    }
+
+    /**
+     * One script for a whole user data message: the {@code boothooks} first, then the modules of
+     * {@code config} through the deferred {@code write_files}, then the shell {@code scripts} in part
+     * order, each written to {@code /var/lib/cloud/instance/scripts/} under its part file name and run
+     * on its own (a failure is logged and the next part still runs), then {@code runcmd} and
+     * {@code final_message}. Part bodies travel base64 encoded, so they reach the guest byte for byte.
+     *
+     * @throws IllegalArgumentException when a module value has the wrong shape
+     */
+    static Script toScript(Map<String, Object> config, List<ComputeUserData.Part> boothooks,
+            List<ComputeUserData.Part> scripts, String defaultUser) {
+        String label = boothooks.isEmpty() && scripts.isEmpty() ? HEADER : "multipart user_data";
         List<String> ignored = new ArrayList<>();
         for (String key : config.keySet()) {
             if (!SUPPORTED.contains(key)) {
@@ -55,10 +73,11 @@ final class ComputeCloudConfig {
         List<String> lines = new ArrayList<>();
         lines.add("#!/bin/sh");
         lines.add("unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME");
-        lines.add("echo 'floci-oci: applying #cloud-config'");
+        lines.add("echo " + quote("floci-oci: applying " + label));
         if (!ignored.isEmpty()) {
             lines.add("echo " + quote("floci-oci: #cloud-config keys not applied: " + String.join(", ", ignored)));
         }
+        parts(lines, BOOTHOOKS_DIR, "boothook", boothooks);
         commands(lines, "bootcmd", config.get("bootcmd"));
         writeFiles(lines, config.get("write_files"), false);
         groups(lines, config.get("groups"));
@@ -73,16 +92,60 @@ final class ComputeCloudConfig {
         }
         packages(lines, config);
         writeFiles(lines, config.get("write_files"), true);
+        parts(lines, SCRIPTS_DIR, "part", scripts);
         commands(lines, "runcmd", config.get("runcmd"));
         if (config.get("final_message") instanceof String message) {
             lines.add("echo " + quote(message));
         }
-        lines.add("echo 'floci-oci: #cloud-config applied'");
+        lines.add("echo " + quote("floci-oci: " + label + " applied"));
         return new Script(String.join("\n", lines) + "\n", ignored);
     }
 
+    /**
+     * The cloud-config parts of one message merged in part order, as cloud-init's default merger
+     * does: mappings merge key by key, recursively, and a later list or scalar replaces the earlier one.
+     */
+    static Map<String, Object> merge(List<Map<String, Object>> configs) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        for (Map<String, Object> config : configs) {
+            mergeInto(merged, config);
+        }
+        return merged;
+    }
+
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> parse(String userData) {
+    private static void mergeInto(Map<String, Object> target, Map<?, ?> source) {
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            if (target.get(key) instanceof Map<?, ?> existing && entry.getValue() instanceof Map<?, ?> incoming) {
+                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) existing);
+                mergeInto(copy, incoming);
+                target.put(key, copy);
+            } else {
+                target.put(key, entry.getValue());
+            }
+        }
+    }
+
+    /**
+     * Each part written under {@code directory}, made executable and run as root with stdin from
+     * {@code /dev/null}. A body without {@code #!} runs with {@code sh}, as the shell does when exec
+     * refuses a file.
+     */
+    private static void parts(List<String> lines, String directory, String kind, List<ComputeUserData.Part> parts) {
+        for (ComputeUserData.Part part : parts) {
+            String path = directory + "/" + part.filename();
+            module(lines, kind + " " + part.filename(), List.of(
+                    "mkdir -p " + quote(directory),
+                    "printf '%s' " + quote(Base64.getEncoder().encodeToString(part.body())) + " | base64 -d > " + quote(path),
+                    "chmod 700 " + quote(path)));
+            lines.add(quote(path) + " </dev/null || echo " + quote("floci-oci: user_data " + kind + " "
+                    + part.filename() + " failed with exit") + " \"$?\"");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> parse(String userData) {
         Object loaded;
         try {
             loaded = new Yaml(new SafeConstructor(new LoaderOptions())).load(userData);

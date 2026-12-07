@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -304,6 +306,79 @@ class ComputeServiceTest {
         Map<String, Object> details = details();
         details.put("metadata", Map.of("user_data", Base64.getEncoder()
                 .encodeToString("#cloud-config\n- not\n- a mapping\n".getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        verify(manager, never()).runUserData(any(), anyString());
+    }
+
+    @Test
+    void multipartUserDataRunsOnceWithEveryPart() {
+        String body = String.join("\r\n",
+                "Content-Type: multipart/mixed; boundary=\"MIMEBOUNDARY\"",
+                "MIME-Version: 1.0",
+                "",
+                "--MIMEBOUNDARY",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo from-shell-part > /tmp/shell-marker",
+                "--MIMEBOUNDARY",
+                "Content-Type: text/cloud-config",
+                "",
+                "#cloud-config",
+                "runcmd:",
+                "  - echo from-cloud-config > /tmp/marker",
+                "--MIMEBOUNDARY--",
+                "");
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        ArgumentCaptor<String> script = ArgumentCaptor.forClass(String.class);
+        verify(manager, times(1)).runUserData(any(), script.capture());
+        String shell = Base64.getEncoder().encodeToString(
+                "#!/bin/sh\r\necho from-shell-part > /tmp/shell-marker".getBytes(StandardCharsets.UTF_8));
+        assertTrue(script.getValue().contains(shell), script.getValue());
+        assertTrue(script.getValue().contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
+    }
+
+    @Test
+    void gzippedScriptUserDataRunsUnchanged() throws Exception {
+        String script = "#!/bin/sh\necho zipped > /tmp/marker\n";
+        ByteArrayOutputStream zipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(zipped)) {
+            out.write(script.getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(zipped.toByteArray())));
+
+        real.launch(details);
+
+        verify(manager).runUserData(any(), eq(script));
+    }
+
+    @Test
+    void multipartUserDataWithOnlyUnsupportedPartsIsNotRun() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-include-url",
+                "",
+                "#include https://example.com/user-data",
+                "--XYZ",
+                "Content-Type: text/jinja2",
+                "",
+                "## template: jinja",
+                "--XYZ--",
+                "");
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
 
         real.launch(details);
 
@@ -603,12 +678,6 @@ class ComputeServiceTest {
         assertEquals(List.of("instance " + id), mock.resourcesUsing("ocid1.nsg.oc1.iad.x"));
         mock.terminate(id, null, null);
         assertEquals(List.of(), mock.resourcesUsing(SUBNET));
-    }
-
-    @Test
-    void userDataIsDecodedFromBase64() {
-        assertEquals("#!/bin/sh\n", ComputeService.decodeUserData("IyEvYmluL3NoCg=="));
-        assertEquals("#!/bin/sh", ComputeService.decodeUserData("#!/bin/sh"), "a value that is not base64 is kept");
     }
 
     // ── Secondary VNICs and compartment moves ─────────────────────────────────

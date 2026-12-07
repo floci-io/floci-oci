@@ -43,7 +43,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -2080,8 +2079,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
-     * Runs {@code metadata.user_data} once per instance. It is base64 (LaunchInstanceDetails); a
-     * {@code #!} script runs as root, {@code #cloud-config} through {@link ComputeCloudConfig}.
+     * Runs {@code metadata.user_data} once per instance. It is base64 (LaunchInstanceDetails), and
+     * may be gzip compressed; a {@code #!} script runs as root byte for byte, {@code #cloud-config}
+     * through {@link ComputeCloudConfig}, and a MIME multipart message (or a body of another
+     * cloud-init type) through {@link ComputeUserData}.
      */
     private void runUserData(String id) {
         StoredInstance instance;
@@ -2094,14 +2095,61 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             instance.setUserDataRan(true);
             instances.put(id, instance);
         }
-        String script = decodeUserData(instance.getMetadata().get("user_data"));
-        if (script.startsWith("#!")) {
-            manager.runUserData(instance, script);
-        } else if (script.startsWith(ComputeCloudConfig.HEADER)) {
-            runCloudConfig(instance, script);
-        } else {
-            LOG.warnv("Compute instance {0}: user_data is neither a #! script nor #cloud-config; it was not run", id);
+        byte[] payload;
+        ComputeUserData.Message message;
+        try {
+            payload = ComputeUserData.payload(instance.getMetadata().get("user_data"));
+            message = ComputeUserData.isMime(payload) ? ComputeUserData.read(payload) : null;
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("Compute instance {0}: {1}; user_data was not run", id, e.getMessage());
+            return;
         }
+        if (message == null) {
+            String script = new String(payload, StandardCharsets.UTF_8);
+            if (script.startsWith("#!")) {
+                manager.runUserData(instance, script);
+                return;
+            }
+            if (script.startsWith(ComputeCloudConfig.HEADER) && !script.startsWith("#cloud-config-archive")) {
+                runCloudConfig(instance, script);
+                return;
+            }
+            message = new ComputeUserData.Message(List.of(
+                    new ComputeUserData.Part(ComputeUserData.sniff(payload), "part-001", payload)), List.of());
+        }
+        runMessage(instance, message);
+    }
+
+    /**
+     * Applies a MIME multipart message (or one body of another cloud-init type) as one root script:
+     * boothooks, the merged cloud-config, then the shell parts in part order. Part types floci-oci
+     * does not run are named in a warning.
+     */
+    private void runMessage(StoredInstance instance, ComputeUserData.Message message) {
+        String defaultUser = platformImageOf(instance.getImageId()).map(ComputeCatalog.Image::defaultUser).orElse(null);
+        ComputeUserData.Applied applied;
+        try {
+            applied = ComputeUserData.apply(message, defaultUser);
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("Compute instance {0}: {1}; user_data was not applied", instance.getId(), e.getMessage());
+            return;
+        }
+        if (!applied.skipped().isEmpty()) {
+            LOG.warnv("Compute instance {0}: user_data parts floci-oci does not run: {1}", instance.getId(),
+                    String.join(", ", applied.skipped()));
+        }
+        for (String note : applied.notes()) {
+            LOG.warnv("Compute instance {0}: user_data {1}", instance.getId(), note);
+        }
+        if (applied.script() == null) {
+            LOG.warnv("Compute instance {0}: user_data has no part floci-oci runs; it was not run", instance.getId());
+            return;
+        }
+        if (!applied.script().ignored().isEmpty()) {
+            LOG.warnv("Compute instance {0}: #cloud-config keys floci-oci does not apply: {1}", instance.getId(),
+                    String.join(", ", applied.script().ignored()));
+        }
+        manager.runUserData(instance, applied.script().text());
     }
 
     /**
@@ -2123,14 +2171,6 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     String.join(", ", script.ignored()));
         }
         manager.runUserData(instance, script.text());
-    }
-
-    static String decodeUserData(String value) {
-        try {
-            return new String(Base64.getDecoder().decode(value.replaceAll("\\s", "")), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return value;
-        }
     }
 
     /** One power transition: {@code work} runs on the container, then the instance takes {@code done}. */

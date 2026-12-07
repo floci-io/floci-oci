@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -169,5 +170,72 @@ class ComputeCloudConfigTest {
         assertThrows(IllegalArgumentException.class,
                 () -> ComputeCloudConfig.toScript("#cloud-config\nruncmd: {a: b}\n", "opc"));
         assertEquals(List.of(), ComputeCloudConfig.toScript("#cloud-config\n", "opc").ignored());
+    }
+
+    @Test
+    void mergeCombinesMappingsAndLetsLaterListsAndScalarsReplace() {
+        Map<String, Object> merged = ComputeCloudConfig.merge(List.of(
+                ComputeCloudConfig.parse("runcmd: [a]\nfinal_message: one\napt: {sources: {x: 1}, proxy: p}\n"),
+                ComputeCloudConfig.parse("runcmd: [b]\napt: {sources: {y: 2}}\npackages: [git]\n")));
+
+        assertEquals(List.of("b"), merged.get("runcmd"));
+        assertEquals("one", merged.get("final_message"));
+        assertEquals(Map.of("sources", Map.of("x", 1, "y", 2), "proxy", "p"), merged.get("apt"));
+        assertEquals(List.of("git"), merged.get("packages"));
+        assertEquals(Map.of(), ComputeCloudConfig.merge(List.of()));
+    }
+
+    @Test
+    void aMultipartScriptRunsBoothooksThenModulesThenPartsThenRuncmd() {
+        Map<String, Object> config = ComputeCloudConfig.parse(String.join("\n",
+                "write_files:",
+                "  - path: /etc/early",
+                "    content: early",
+                "  - path: /etc/late",
+                "    content: late",
+                "    defer: true",
+                "runcmd:",
+                "  - echo runcmd",
+                "final_message: done",
+                ""));
+        ComputeUserData.Part boothook = new ComputeUserData.Part("text/cloud-boothook", "part-001",
+                "#!/bin/sh\necho boothook\n".getBytes(StandardCharsets.UTF_8));
+        ComputeUserData.Part shell = new ComputeUserData.Part("text/x-shellscript", "setup.sh",
+                "#!/bin/sh\necho shell\n".getBytes(StandardCharsets.UTF_8));
+
+        String script = ComputeCloudConfig.toScript(config, List.of(boothook), List.of(shell), "opc").text();
+
+        int hook = script.indexOf("/var/lib/cloud/instance/boothooks/part-001");
+        int early = script.indexOf("/etc/early");
+        int late = script.indexOf("/etc/late");
+        int part = script.indexOf("/var/lib/cloud/instance/scripts/setup.sh");
+        int runcmd = script.indexOf("sh -c 'echo runcmd'");
+        assertTrue(hook > 0 && hook < early && early < late && late < part && part < runcmd, script);
+        assertTrue(script.indexOf("echo 'done'") > runcmd);
+        assertTrue(script.contains("chmod 700 '/var/lib/cloud/instance/scripts/setup.sh'"));
+        assertTrue(script.endsWith("echo 'floci-oci: multipart user_data applied'\n"));
+    }
+
+    @Test
+    void theWrapperOutputIsTheSameAsTheOverloadWithNoParts() {
+        assertEquals(ComputeCloudConfig.toScript(CONFIG, "opc").text(),
+                ComputeCloudConfig.toScript(ComputeCloudConfig.parse(CONFIG), List.of(), List.of(), "opc").text());
+        assertTrue(script().contains("echo 'floci-oci: applying #cloud-config'"));
+    }
+
+    @Test
+    void aFailingPartIsReportedAndTheNextPartStillRuns(@TempDir Path dir) throws Exception {
+        Path marker = dir.resolve("marker");
+        ComputeUserData.Part failing = new ComputeUserData.Part("text/x-shellscript", "part-001",
+                "#!/bin/sh\nexit 7\n".getBytes(StandardCharsets.UTF_8));
+        ComputeUserData.Part next = new ComputeUserData.Part("text/x-shellscript", "part-002",
+                ("echo ran > " + marker + "\n").getBytes(StandardCharsets.UTF_8));
+        String script = ComputeCloudConfig.toScript(Map.of(), List.of(), List.of(failing, next), "opc").text()
+                .replace("/var/lib/cloud/instance/scripts", dir.toString());
+
+        String output = run(script);
+
+        assertTrue(output.contains("floci-oci: user_data part part-001 failed with exit 7"), output);
+        assertEquals("ran\n", Files.readString(marker), "a part without #! runs with sh: " + output);
     }
 }
