@@ -69,6 +69,23 @@ class ObjectStorageRestIntegrationTest {
     }
 
     @Test
+    void createBucket_nonStringOrBlankStorageTier_returns400AndCreatesNothing() {
+        for (Object tier : List.of(42, "", List.of("Archive"))) {
+            String bucket = uniqueBucket("tiertype");
+            given()
+                .contentType("application/json")
+                .body(Map.of("name", bucket, "compartmentId", compartment, "storageTier", tier))
+                .when().post("/n/" + NS + "/b")
+                .then().statusCode(400)
+                    .body("code", equalTo("InvalidStorageTier"));
+
+            given()
+                .when().get("/n/" + NS + "/b/" + bucket)
+                .then().statusCode(404);
+        }
+    }
+
+    @Test
     void createBucket_archiveStorageTier_isEchoed() {
         String bucket = uniqueBucket("archive");
         given()
