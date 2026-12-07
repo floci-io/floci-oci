@@ -142,11 +142,13 @@ public class ArtifactsController {
                                @QueryParam("version") String version,
                                @QueryParam("imageDigest") String imageDigest,
                                @QueryParam("isVersioned") Boolean isVersioned,
+                               @QueryParam("lifecycleState") String lifecycleState,
                                @QueryParam("limit") Integer limit,
                                @QueryParam("page") String page) {
         requireCompartment(compartmentId);
         List<Map<String, Object>> summaries = service.listImages(compartmentId, Boolean.TRUE.equals(inSubtree),
-                        repositoryId, repositoryName, displayName, imageId, version, imageDigest, isVersioned)
+                        repositoryId, repositoryName, displayName, imageId, version, imageDigest, isVersioned,
+                        lifecycleState)
                 .stream().map(ArtifactsController::imageSummaryJson).toList();
         OciPage.Page<Map<String, Object>> result = OciPage.paginate(summaries, limit, page);
         Map<String, Object> collection = new LinkedHashMap<>();
@@ -158,27 +160,36 @@ public class ArtifactsController {
     @GET
     @Path("/images/{imageId}")
     public Response getImage(@PathParam("imageId") String imageId) {
-        return Response.ok(service.getImage(imageId)).build();
+        return image(service.getImage(imageId));
     }
 
     @DELETE
     @Path("/images/{imageId}")
-    public Response deleteImage(@PathParam("imageId") String imageId) {
-        service.deleteImage(imageId);
+    public Response deleteImage(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch) {
+        service.deleteImage(imageId, ifMatch);
         return Response.noContent().build();
     }
 
-    /** The registry API cannot remove one tag from a manifest, so this action is not emulated. */
     @POST
     @Path("/images/{imageId}/actions/removeVersion")
-    public Response removeVersion(@PathParam("imageId") String imageId) {
-        throw OciException.notImplemented("RemoveContainerVersion is not implemented by floci-oci");
+    public Response removeVersion(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch,
+                                  Map<String, Object> body) {
+        String version = ArtifactsService.str(body, "version");
+        if (version == null) {
+            throw OciException.missingParameter("version is required");
+        }
+        return image(service.removeVersion(imageId, version, ifMatch));
     }
 
     @POST
     @Path("/images/{imageId}/actions/restore")
-    public Response restore(@PathParam("imageId") String imageId) {
-        throw OciException.notImplemented("RestoreContainerImage is not implemented by floci-oci");
+    public Response restore(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch,
+                            Map<String, Object> body) {
+        return image(service.restoreImage(imageId, ArtifactsService.str(body, "version"), ifMatch));
+    }
+
+    private static Response image(Map<String, Object> image) {
+        return Response.ok(image).header("etag", ArtifactsService.imageEtag(image)).build();
     }
 
     // ── Configuration ──────────────────────────────────────────────────────────

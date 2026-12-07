@@ -42,6 +42,7 @@ class ArtifactsRegistryReadTest {
 
     private final Map<String, String> tags = new LinkedHashMap<>();
     private final Map<String, Stored> manifests = new LinkedHashMap<>();
+    private final List<String> puts = new ArrayList<>();
     private volatile int deleteStatus = 202;
 
     private HttpServer server;
@@ -87,6 +88,17 @@ class ArtifactsRegistryReadTest {
             return;
         }
         String reference = path.substring(prefix.length());
+        if ("PUT".equals(method)) {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String type = exchange.getRequestHeaders().getFirst("Content-Type");
+            String pushed = manifests.entrySet().stream()
+                    .filter(e -> e.getValue().body().equals(body) && e.getValue().mediaType().equals(type))
+                    .map(Map.Entry::getKey).findFirst().orElseThrow();
+            puts.add(reference);
+            tags.put(reference, pushed);
+            reply(exchange, 201, null, pushed, "");
+            return;
+        }
         String digest = tags.getOrDefault(reference, reference);
         if ("DELETE".equals(method)) {
             if (deleteStatus / 100 == 2) {
@@ -139,7 +151,7 @@ class ArtifactsRegistryReadTest {
         if (tag != null) {
             tags.put(tag, digest);
         }
-        service.recordPush(r.getId(), digest);
+        service.recordPush(r.getId(), digest, tag == null ? digest : tag);
     }
 
     @Test
@@ -173,9 +185,12 @@ class ArtifactsRegistryReadTest {
         assertEquals(195L, service.stats(service.getRepository(r.getId())).layersSizeInBytes());
         assertFalse(images.get(0).containsKey("childDigests"));
 
-        service.deleteImage((String) images.get(0).get("id"));
+        service.deleteImage((String) images.get(0).get("id"), null);
+        assertEquals(3, manifests.size());
+        assertEquals("DELETED", service.images(service.getRepository(r.getId())).get(0).get("lifecycleState"));
+
+        service.deleteRepository(r.getId(), null);
         assertTrue(manifests.isEmpty());
-        assertTrue(service.images(service.getRepository(r.getId())).isEmpty());
     }
 
     private static String index(String... platformDigests) {
@@ -188,23 +203,200 @@ class ArtifactsRegistryReadTest {
     }
 
     @Test
-    void deletingAnIndexKeepsPlatformManifestsAnotherIndexShares() {
+    void deletingTheRepositoryRemovesTheManifestsOfDeletedAndSharedImages() {
         StoredContainerRepository r = repository();
         push(r, null, "sha256:amd64", new Stored(IMAGE_MANIFEST, imageManifest(100)));
         push(r, null, "sha256:arm64-old", new Stored(IMAGE_MANIFEST, imageManifest(90)));
         push(r, null, "sha256:arm64-new", new Stored(IMAGE_MANIFEST, imageManifest(91)));
         push(r, "v1", "sha256:index1", new Stored(IMAGE_INDEX, index("sha256:amd64", "sha256:arm64-old")));
         push(r, "v2", "sha256:index2", new Stored(IMAGE_INDEX, index("sha256:amd64", "sha256:arm64-new")));
+        service.deleteImage(image(r, "sha256:index1").get("id").toString(), null);
 
-        List<Map<String, Object>> images = service.images(service.getRepository(r.getId()));
-        Map<String, Object> v1 = images.stream().filter(i -> "sha256:index1".equals(i.get("digest"))).findFirst()
-                .orElseThrow();
-        service.deleteImage((String) v1.get("id"));
+        service.deleteRepository(r.getId(), null);
+        assertTrue(manifests.isEmpty());
+        assertTrue(service.findByName("app").isEmpty());
+    }
 
-        assertEquals(Set.of("sha256:amd64", "sha256:arm64-new", "sha256:index2"), manifests.keySet());
-        List<Map<String, Object>> left = service.images(service.getRepository(r.getId()));
-        assertEquals(List.of("sha256:index2"), left.stream().map(i -> i.get("digest")).toList());
-        assertEquals(191L, ((Number) left.get(0).get("layersSizeInBytes")).longValue());
+    private Map<String, Object> image(StoredContainerRepository r, String digest) {
+        return service.images(service.getRepository(r.getId())).stream()
+                .filter(i -> digest.equals(i.get("digest"))).findFirst().orElseThrow();
+    }
+
+    private List<Map<String, Object>> list(String lifecycleState) {
+        return service.listImages(COMPARTMENT, false, null, null, null, null, null, null, null, lifecycleState);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> versions(Map<String, Object> image) {
+        return ((List<Map<String, Object>>) image.get("versions")).stream()
+                .map(v -> (String) v.get("version")).toList();
+    }
+
+    @Test
+    void removeOneOfTwoVersionsKeepsTheOther() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        Map<String, Object> before = image(r, "sha256:one");
+        assertEquals(List.of("v1", "v2"), versions(before));
+
+        Map<String, Object> after = service.removeVersion((String) before.get("id"), "v2", null);
+        assertEquals(List.of("v1"), versions(after));
+        assertEquals("app:v1", after.get("displayName"));
+        assertEquals("AVAILABLE", after.get("lifecycleState"));
+        assertNotEquals(ArtifactsService.imageEtag(before), ArtifactsService.imageEtag(after));
+        assertEquals(ArtifactsService.imageEtag(after),
+                ArtifactsService.imageEtag(service.getImage((String) before.get("id"))));
+        assertTrue(tags.containsKey("v2"));
+        assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "v2"));
+        assertFalse(ArtifactsService.isHidden(service.getRepository(r.getId()), "v1"));
+    }
+
+    @Test
+    void removingTheLastVersionNamesTheImageAfterIt() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        Map<String, Object> after = service.removeVersion(id, "v1", null);
+        assertEquals(List.of(), versions(after));
+        assertEquals("app:v1@sha256:one", after.get("displayName"));
+        assertEquals("AVAILABLE", after.get("lifecycleState"));
+        assertEquals(1, list(null).size());
+        assertEquals(1, service.listImages(COMPARTMENT, false, null, null, null, null, null, null, false, null).size());
+    }
+
+    @Test
+    void removingAVersionTheImageDoesNotHaveIsNotFound() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        OciException e = assertThrows(OciException.class, () -> service.removeVersion(id, "nope", null));
+        assertEquals("NotAuthorizedOrNotFound", e.getCode());
+        assertEquals(404, e.getHttpStatus());
+    }
+
+    @Test
+    void ifMatchMismatchIsNoEtagMatch() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        Map<String, Object> image = image(r, "sha256:one");
+        String id = (String) image.get("id");
+
+        assertEquals(412, assertThrows(OciException.class, () -> service.removeVersion(id, "v1", "stale"))
+                .getHttpStatus());
+        assertEquals("NoEtagMatch", assertThrows(OciException.class, () -> service.deleteImage(id, "stale"))
+                .getCode());
+        service.deleteImage(id, ArtifactsService.imageEtag(image));
+        assertEquals(412, assertThrows(OciException.class, () -> service.restoreImage(id, null,
+                ArtifactsService.imageEtag(image))).getHttpStatus());
+    }
+
+    @Test
+    void deleteIsSoftAndOnlyListedByState() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(7)));
+        push(r, "v2", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(9)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        service.deleteImage(id, null);
+        Map<String, Object> deleted = service.getImage(id);
+        assertEquals("DELETED", deleted.get("lifecycleState"));
+        assertEquals(List.of(), versions(deleted));
+        assertEquals("app:v1@sha256:one", deleted.get("displayName"));
+        assertEquals(List.of("sha256:two"), list(null).stream().map(i -> i.get("digest")).toList());
+        assertEquals(List.of("sha256:one"), list("DELETED").stream().map(i -> i.get("digest")).toList());
+        assertEquals(List.of("sha256:two"), list("AVAILABLE").stream().map(i -> i.get("digest")).toList());
+        assertTrue(manifests.containsKey("sha256:one"));
+        assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "sha256:one"));
+        assertEquals(1, service.stats(service.getRepository(r.getId())).imageCount());
+        assertEquals(9L, service.stats(service.getRepository(r.getId())).layersSizeInBytes());
+    }
+
+    @Test
+    void restoreBringsBackTheTagsTheDeleteHid() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.removeVersion(id, "v2", null);
+        service.deleteImage(id, null);
+
+        Map<String, Object> restored = service.restoreImage(id, null, null);
+        assertEquals("AVAILABLE", restored.get("lifecycleState"));
+        assertEquals(List.of("v1"), versions(restored));
+        assertEquals(1, list(null).size());
+        assertTrue(puts.isEmpty());
+        assertFalse(ArtifactsService.isHidden(service.getRepository(r.getId()), "sha256:one"));
+    }
+
+    @Test
+    void restoreWithAVersionTagsTheManifestAgain() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        Map<String, Object> restored = service.restoreImage(id, "v3", null);
+        assertEquals(List.of("v3"), puts);
+        assertEquals("AVAILABLE", restored.get("lifecycleState"));
+        assertEquals(List.of("v1", "v3"), versions(restored));
+    }
+
+    @Test
+    void restoreWithAVersionInAnImmutableRepositoryIsConflict() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+        service.updateRepository(r.getId(), Map.of("isImmutable", true), null);
+
+        assertEquals("Conflict", assertThrows(OciException.class,
+                () -> service.restoreImage(id, "v3", null)).getCode());
+        assertTrue(puts.isEmpty());
+        assertEquals(List.of("v1"), versions(service.restoreImage(id, null, null)));
+    }
+
+    @Test
+    void restoreWithAnInvalidVersionIsInvalidParameter() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.restoreImage(id, "-bad", null)).getCode());
+        assertTrue(puts.isEmpty());
+    }
+
+    @Test
+    void restoringAnAvailableImageIsIncorrectState() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        OciException e = assertThrows(OciException.class, () -> service.restoreImage(id, null, null));
+        assertEquals("IncorrectState", e.getCode());
+        assertEquals(409, e.getHttpStatus());
+    }
+
+    @Test
+    void pushingAgainClearsTheHiddenTagAndTheTombstone() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.removeVersion(id, "v2", null);
+
+        service.recordPush(r.getId(), "sha256:one", "v2");
+        assertEquals(List.of("v1", "v2"), versions(service.getImage(id)));
+
+        service.deleteImage(id, null);
+        service.recordPush(r.getId(), "sha256:one", "v1");
+        Map<String, Object> image = service.getImage(id);
+        assertEquals("AVAILABLE", image.get("lifecycleState"));
+        assertEquals(List.of("v1"), versions(image));
     }
 
     @Test
@@ -249,7 +441,7 @@ class ArtifactsRegistryReadTest {
         StoredContainerRepository r = repository();
         service.deleteRepository(r.getId(), null);
 
-        service.recordPush(r.getId(), "sha256:late");
+        service.recordPush(r.getId(), "sha256:late", "v1");
         assertTrue(service.findByName("app").isEmpty());
     }
 }

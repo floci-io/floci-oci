@@ -31,6 +31,8 @@ public class StoredContainerRepository {
     private Map<String, String> freeformTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private List<String> pushedDigests = new ArrayList<>();
+    private Map<String, String> hiddenTags = new LinkedHashMap<>();
+    private Map<String, StoredDeletedImage> deletedImages = new LinkedHashMap<>();
 
     public StoredContainerRepository() {
     }
@@ -155,5 +157,27 @@ public class StoredContainerRepository {
 
     public void setPushedDigests(List<String> pushedDigests) {
         this.pushedDigests = pushedDigests == null ? new ArrayList<>() : pushedDigests;
+    }
+
+    /**
+     * Tags removed from an image (RemoveContainerVersion or a delete), to the digest they pointed at,
+     * oldest first. They stay in the registry, which cannot delete a tag, and are hidden from both
+     * planes until a push or a restore brings them back. Replaced, never changed in place.
+     */
+    public Map<String, String> getHiddenTags() {
+        return hiddenTags;
+    }
+
+    public void setHiddenTags(Map<String, String> hiddenTags) {
+        this.hiddenTags = hiddenTags == null ? new LinkedHashMap<>() : hiddenTags;
+    }
+
+    /** Deleted images by manifest digest, kept until the repository is deleted. Replaced, never changed in place. */
+    public Map<String, StoredDeletedImage> getDeletedImages() {
+        return deletedImages;
+    }
+
+    public void setDeletedImages(Map<String, StoredDeletedImage> deletedImages) {
+        this.deletedImages = deletedImages == null ? new LinkedHashMap<>() : deletedImages;
     }
 }

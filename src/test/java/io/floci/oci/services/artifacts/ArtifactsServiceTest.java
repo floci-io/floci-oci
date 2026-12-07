@@ -164,6 +164,35 @@ class ArtifactsServiceTest {
     }
 
     @Test
+    void mockModeImageActionsAreNotFound() {
+        String id = service.imageId(create("app"), "sha256:abc");
+        assertEquals(404, assertThrows(OciException.class, () -> service.removeVersion(id, "v1", null))
+                .getHttpStatus());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.restoreImage(id, null, null)).getCode());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.deleteImage(id, null)).getCode());
+    }
+
+    @Test
+    void removeVersionWithoutAVersionIsMissingParameter() {
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> service.removeVersion("ocid1.containerimage.oc1.iad.0.x", " ", null)).getCode());
+    }
+
+    @Test
+    void imageEtagIsDeterministicFromDigestStateAndVersions() {
+        Map<String, Object> image = Map.of("digest", "sha256:abc", "lifecycleState", "AVAILABLE",
+                "versions", List.of(Map.of("version", "v1")));
+        assertEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "AVAILABLE", "versions", List.of(Map.of("version", "v1")))));
+        assertNotEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "DELETED", "versions", List.of(Map.of("version", "v1")))));
+        assertNotEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "AVAILABLE", "versions", List.of())));
+    }
+
+    @Test
     void backendPathIsPrefixedByRegionAndNamespace() {
         assertEquals("iad/testns/project/app", service.backendRepository(create("project/app")));
     }

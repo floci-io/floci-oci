@@ -1,6 +1,7 @@
 package io.floci.oci.services.artifacts;
 
 import io.floci.oci.core.auth.SignatureAuthFilter;
+import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RequestContext;
@@ -23,6 +24,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -81,6 +87,7 @@ public class OcirRegistryResource {
     private final ArtifactsService service;
     private final RequestContext requestContext;
     private final OcirLogin login;
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     public OcirRegistryResource(ArtifactsService service, RequestContext requestContext, OcirLogin login) {
@@ -203,6 +210,12 @@ public class OcirRegistryResource {
             return registryError(403, "DENIED", "repository " + repositoryName + " is immutable");
         }
 
+        String reference = "manifests".equals(operation.kind()) ? decode(operation.suffix().substring(1)) : null;
+        if (reference != null && !write && ArtifactsService.isHidden(repo, reference)) {
+            return registryError(404, "MANIFEST_UNKNOWN", "manifest unknown: " + reference
+                    + " was removed from " + repositoryName);
+        }
+
         ArtifactsRegistryManager registry = service.registry();
         registry.ensureReady();
         String backendName = service.backendRepository(repo);
@@ -210,9 +223,10 @@ public class OcirRegistryResource {
         String query = backendQuery(method, operation, uri.getRequestUri().getRawQuery(), bearer);
         URI target = URI.create("http://" + registry.endpoint() + backendPath + (query == null ? "" : "?" + query));
         try {
-            Response response = forward(registry, method, target, headers, body, backendName, fullName);
+            Response response = forward(registry, method, target, headers, body, backendName, fullName,
+                    repo.getHiddenTags().keySet());
             if (manifestPut && response.getStatus() / 100 == 2) {
-                service.recordPush(repo.getId(), response.getHeaderString("Docker-Content-Digest"));
+                service.recordPush(repo.getId(), response.getHeaderString("Docker-Content-Digest"), reference);
             }
             return response;
         } catch (Exception e) {
@@ -289,7 +303,8 @@ public class OcirRegistryResource {
     }
 
     private Response forward(ArtifactsRegistryManager registry, String method, URI target, HttpHeaders headers,
-                             InputStream body, String backendName, String clientName) throws Exception {
+                             InputStream body, String backendName, String clientName, Set<String> hiddenTags)
+            throws Exception {
         HttpRequest.Builder outgoing = HttpRequest.newBuilder(target).timeout(BACKEND_TIMEOUT)
                 .method(method, bodyPublisher(headers, body));
         headers.getRequestHeaders().forEach((name, values) -> {
@@ -305,12 +320,43 @@ public class OcirRegistryResource {
         if (tagsList) {
             HttpResponse<String> backend = registry.httpClient().send(outgoing.build(),
                     HttpResponse.BodyHandlers.ofString());
-            return response(backend, backend.body().replace("\"" + backendName + "\"", "\"" + clientName + "\""),
-                    false, backendName, clientName);
+            return response(backend, tagList(backend, backendName, clientName, hiddenTags), false, backendName,
+                    clientName);
         }
         HttpResponse<InputStream> backend = registry.httpClient().send(outgoing.build(),
                 HttpResponse.BodyHandlers.ofInputStream());
         return response(backend, backend.body(), false, backendName, clientName);
+    }
+
+    /**
+     * The sidecar's tag list under the client's repository name, without the tags RemoveContainerVersion
+     * or DeleteContainerImage hid. An error body only has the repository name translated.
+     */
+    private String tagList(HttpResponse<String> backend, String backendName, String clientName,
+                           Set<String> hiddenTags) {
+        if (backend.statusCode() != 200) {
+            return backend.body().replace("\"" + backendName + "\"", "\"" + clientName + "\"");
+        }
+        try {
+            JsonNode root = mapper.readTree(backend.body());
+            if (!(root instanceof ObjectNode list)) {
+                return backend.body();
+            }
+            list.put("name", clientName);
+            if (list.get("tags") instanceof ArrayNode tags) {
+                ArrayNode visible = mapper.createArrayNode();
+                tags.forEach(tag -> {
+                    if (!hiddenTags.contains(tag.asString())) {
+                        visible.add(tag);
+                    }
+                });
+                list.set("tags", visible);
+            }
+            return mapper.writeValueAsString(list);
+        } catch (JacksonException e) {
+            LOG.warnv("The registry returned an unreadable tag list for {0}: {1}", clientName, e.getMessage());
+            return backend.body();
+        }
     }
 
     /** Streams the client's body through with the length it declared; a layer is never held in memory. */

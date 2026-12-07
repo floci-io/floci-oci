@@ -94,6 +94,31 @@ class ArtifactsRestIntegrationTest {
     }
 
     @Test
+    void removeVersionWithoutAVersionIsMissingParameter() {
+        given().contentType("application/json").body(Map.of())
+            .when().post("/20160918/container/images/ocid1.containerimage.oc1.iad.0.missing/actions/removeVersion")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"));
+    }
+
+    @Test
+    void imageActionsAreNotFoundInMockMode() {
+        String path = "/20160918/container/images/ocid1.containerimage.oc1.iad.0.missing";
+        given().contentType("application/json").body(Map.of("version", "v1"))
+            .when().post(path + "/actions/removeVersion")
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().contentType("application/json").body(Map.of())
+            .when().post(path + "/actions/restore")
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().queryParam("compartmentId", compartment).queryParam("lifecycleState", "DELETED")
+            .when().get("/20160918/container/images")
+            .then().statusCode(200).body("items", empty());
+    }
+
+    @Test
     void configurationRoundtrip() {
         given().queryParam("compartmentId", compartment)
             .when().get("/20160918/container/configuration")
