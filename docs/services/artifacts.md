@@ -49,9 +49,11 @@ stored in one shared `registry:2` sidecar container.
   sidecar. Deleting the repository deletes its manifests, but the sidecar runs no garbage
   collection, so layer disk space comes back only when the emulator state is reset. Pushing the same
   manifest again makes it `AVAILABLE`.
-- The hiding happens in floci-oci's registry endpoint. Workloads that pull straight from the
-  registry sidecar (OKE, Container Instances and Functions) can still pull a removed tag or a
-  deleted image's digest.
+- The hiding applies to workloads too. A container instance whose image is a removed tag or a
+  deleted image fails (`FAILED`, with the reason in `lifecycleDetails`), and invoking such a
+  function answers `500` naming the image, as a failed pull would. OKE nodes are the exception:
+  their containerd pulls straight from the registry sidecar through a mirror, so a pod can still
+  pull a removed tag or a deleted image's digest.
 - A `DELETED` image can be restored for 48 hours. After that it is permanently removed, as in
   OCI: GetContainerImage and RestoreContainerImage answer `404 NotAuthorizedOrNotFound` and
   `lifecycleState=DELETED` listings leave it out.

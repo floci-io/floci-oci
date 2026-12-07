@@ -2,9 +2,11 @@ package io.floci.oci.services.artifacts;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.ContainerImageResolver.ImageUnavailableException;
 import io.floci.oci.core.common.ContainerImageResolver.RegistryMirror;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
+import io.floci.oci.services.artifacts.model.StoredDeletedImage;
 import io.floci.oci.services.objectstorage.ObjectStorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -244,6 +246,42 @@ class ArtifactsServiceTest {
         assertEquals("localhost:5201/phx/testns/app@sha256:abc",
                 real.pullable("us-phoenix-1.ocir.io/testns/app@sha256:abc"));
         verify(registry, times(2)).ensureReady();
+    }
+
+    @Test
+    void workloadPullsOfARemovedTagOrADeletedImageAreRefused() {
+        ArtifactsRegistryManager registry = mock(ArtifactsRegistryManager.class);
+        when(registry.hostPort()).thenReturn(5201);
+        when(config.services().artifacts().mock()).thenReturn(false);
+        InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
+        ArtifactsService real = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage,
+                registry);
+        StoredContainerRepository repository = repository("repo", "2026-01-01T00:00:00Z");
+        repository.setDisplayName("project/app");
+        repository.getHiddenTags().put("v1", "sha256:aaa");
+        repository.getHiddenTags().put("latest", "sha256:bbb");
+        repository.getDeletedImages().put("sha256:bbb",
+                new StoredDeletedImage("2026-01-01T00:00:00Z", List.of("latest"), "latest", List.of()));
+        repositories.put("repo", repository);
+
+        for (String image : List.of("iad.ocir.io/testns/project/app:v1", "iad.ocir.io/testns/project/app",
+                "iad.ocir.io/testns/project/app@sha256:bbb")) {
+            ImageUnavailableException e = assertThrows(ImageUnavailableException.class,
+                    () -> real.pullable(image), image);
+            assertTrue(e.getMessage().contains("was removed from project/app"), e.getMessage());
+        }
+        assertEquals("localhost:5201/iad/testns/project/app:v2", real.pullable("iad.ocir.io/testns/project/app:v2"));
+        assertEquals("localhost:5201/iad/testns/project/app@sha256:aaa",
+                real.pullable("iad.ocir.io/testns/project/app@sha256:aaa"));
+        assertEquals("localhost:5201/iad/testns/other:v1", real.pullable("iad.ocir.io/testns/other:v1"));
+        verify(registry, times(3)).ensureReady();
+
+        repository.getHiddenTags().clear();
+        repository.getDeletedImages().clear();
+        repositories.put("repo", repository);
+        assertEquals("localhost:5201/iad/testns/project/app:v1", real.pullable("iad.ocir.io/testns/project/app:v1"));
+        assertEquals("localhost:5201/iad/testns/project/app@sha256:bbb",
+                real.pullable("iad.ocir.io/testns/project/app@sha256:bbb"));
     }
 
     @Test

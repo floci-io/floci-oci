@@ -961,11 +961,46 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 || tenancyOfNamespace(path.substring(0, namespaceEnd)).isEmpty()) {
             return image;
         }
+        String tenancy = tenancyOfNamespace(path.substring(0, namespaceEnd)).get();
+        requireVisible(image, tenancy, region.get(), path.substring(namespaceEnd + 1));
         registry.ensureReady();
         String pullable = "localhost:" + registry.hostPort() + "/"
                 + Regions.code(region.get()).toLowerCase(Locale.ROOT) + "/" + path;
         LOG.debugv("OCIR image {0} is pulled as {1}", image, pullable);
         return pullable;
+    }
+
+    /**
+     * Refuses an image whose repository hides the reference (a removed tag, or a deleted image's
+     * digest or tags), the same rule the registry endpoint applies, so a workload pulling straight
+     * from the sidecar fails as a pull through OCIR would. {@code repositoryAndReference} is the part
+     * after the namespace: {@code repo[:tag]} or {@code repo@digest}, with {@code latest} as the
+     * default tag. An unknown repository is left to the pull itself.
+     */
+    private void requireVisible(String image, String tenancy, String region, String repositoryAndReference) {
+        String repositoryName;
+        String reference;
+        int at = repositoryAndReference.indexOf('@');
+        int colon = repositoryAndReference.lastIndexOf(':');
+        if (at >= 0) {
+            repositoryName = repositoryAndReference.substring(0, at);
+            reference = repositoryAndReference.substring(at + 1);
+        } else if (colon > repositoryAndReference.lastIndexOf('/')) {
+            repositoryName = repositoryAndReference.substring(0, colon);
+            reference = repositoryAndReference.substring(colon + 1);
+        } else {
+            repositoryName = repositoryAndReference;
+            reference = "latest";
+        }
+        String partition = TenancyAwareStorageBackend.regionalPartition(tenancy, region);
+        Optional<StoredContainerRepository> repository = TenancyAwareStorageBackend
+                .entriesByPartition(repositories, partition).getOrDefault(partition, Map.of()).values().stream()
+                .filter(r -> repositoryName.equals(r.getDisplayName()))
+                .findFirst();
+        if (repository.isPresent() && isHidden(repository.get(), reference)) {
+            throw new ImageUnavailableException("Image " + image + " cannot be pulled: manifest unknown, "
+                    + reference + " was removed from " + repositoryName);
+        }
     }
 
     /**
