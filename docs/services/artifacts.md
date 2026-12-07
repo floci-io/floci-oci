@@ -38,20 +38,28 @@ stored in one shared `registry:2` sidecar container.
   whose images could not be deleted is kept.
 - RemoveContainerVersion untags one version of an image. The registry API cannot delete a tag,
   so the tag stays in the registry sidecar but is hidden: it is gone from the image's `versions`,
-  from `/v2/.../tags/list`, and a manifest request by that tag answers `404 MANIFEST_UNKNOWN`.
+  from `/v2/.../tags/list` (whose `n` and `last` paging counts only visible tags), and a manifest
+  request by that tag answers `404 MANIFEST_UNKNOWN`.
   Pushing the tag again brings it back. A version the image does not have is
   `404 NotAuthorizedOrNotFound`.
 - DeleteContainerImage is a soft delete. The image becomes `DELETED` and its tags are hidden the
   same way, and a manifest request by its digest answers `404 MANIFEST_UNKNOWN`. GetContainerImage
   still returns it; ListContainerImages leaves it out unless asked for `lifecycleState=DELETED`,
   and repository image counts and sizes leave it out. Its manifest, layers and tags stay in the
-  sidecar until the repository is deleted (or the emulator state is reset), so disk is reclaimed
-  only then. Pushing the same manifest again makes it `AVAILABLE`.
+  sidecar. Deleting the repository deletes its manifests, but the sidecar runs no garbage
+  collection, so layer disk space comes back only when the emulator state is reset. Pushing the same
+  manifest again makes it `AVAILABLE`.
+- The hiding happens in floci-oci's registry endpoint. Workloads that pull straight from the
+  registry sidecar (OKE, Container Instances and Functions) can still pull a removed tag or a
+  deleted image's digest.
+- A `DELETED` image can be restored for 48 hours. After that it is permanently removed, as in
+  OCI: GetContainerImage and RestoreContainerImage answer `404 NotAuthorizedOrNotFound` and
+  `lifecycleState=DELETED` listings leave it out.
 - RestoreContainerImage brings a `DELETED` image back as `AVAILABLE` with the tags the delete hid,
   as long as they were not pushed elsewhere since; with `version`, the manifest is also tagged as
   that version in the registry. Restoring an image that is not `DELETED` is `409 IncorrectState`.
 - GetContainerImage, RemoveContainerVersion and RestoreContainerImage return an `etag` derived from
-  the image's digest, state and versions; DeleteContainerImage, RemoveContainerVersion and
+  the image's digest, state and versions, and for a `DELETED` image the time it was deleted; DeleteContainerImage, RemoveContainerVersion and
   RestoreContainerImage honor `if-match` (`412 NoEtagMatch`).
 
 ## Pushing and pulling

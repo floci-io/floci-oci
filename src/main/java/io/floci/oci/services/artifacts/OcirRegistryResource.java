@@ -305,14 +305,17 @@ public class OcirRegistryResource {
     private Response forward(ArtifactsRegistryManager registry, String method, URI target, HttpHeaders headers,
                              InputStream body, String backendName, String clientName, Set<String> hiddenTags)
             throws Exception {
-        HttpRequest.Builder outgoing = HttpRequest.newBuilder(target).timeout(BACKEND_TIMEOUT)
+        boolean tagsList = target.getPath().endsWith("/tags/list");
+        // The sidecar would page before hidden tags are taken out, so with hidden tags the page is cut here.
+        TagPaging paging = tagsList && !hiddenTags.isEmpty() ? TagPaging.of(target.getRawQuery()) : null;
+        URI sent = paging == null ? target : withoutQueryParameters(target, Set.of("n", "last"));
+        HttpRequest.Builder outgoing = HttpRequest.newBuilder(sent).timeout(BACKEND_TIMEOUT)
                 .method(method, bodyPublisher(headers, body));
         headers.getRequestHeaders().forEach((name, values) -> {
             if (!HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
                 values.forEach(value -> outgoing.header(name, value));
             }
         });
-        boolean tagsList = target.getPath().endsWith("/tags/list");
         if ("HEAD".equals(method)) {
             return response(registry.httpClient().send(outgoing.build(), HttpResponse.BodyHandlers.discarding()),
                     null, true, backendName, clientName);
@@ -320,8 +323,7 @@ public class OcirRegistryResource {
         if (tagsList) {
             HttpResponse<String> backend = registry.httpClient().send(outgoing.build(),
                     HttpResponse.BodyHandlers.ofString());
-            return response(backend, tagList(backend, backendName, clientName, hiddenTags), false, backendName,
-                    clientName);
+            return tagListResponse(backend, backendName, clientName, hiddenTags, paging);
         }
         HttpResponse<InputStream> backend = registry.httpClient().send(outgoing.build(),
                 HttpResponse.BodyHandlers.ofInputStream());
@@ -330,33 +332,114 @@ public class OcirRegistryResource {
 
     /**
      * The sidecar's tag list under the client's repository name, without the tags RemoveContainerVersion
-     * or DeleteContainerImage hid. An error body only has the repository name translated.
+     * or DeleteContainerImage hid. With {@code paging}, the sidecar was asked for every tag and the
+     * page of visible tags is cut here, in lexical order, with a {@code Link} to the next page when more
+     * remain. An error body only has the repository name translated.
      */
-    private String tagList(HttpResponse<String> backend, String backendName, String clientName,
-                           Set<String> hiddenTags) {
+    private Response tagListResponse(HttpResponse<String> backend, String backendName, String clientName,
+                                     Set<String> hiddenTags, TagPaging paging) {
         if (backend.statusCode() != 200) {
-            return backend.body().replace("\"" + backendName + "\"", "\"" + clientName + "\"");
+            return response(backend, backend.body().replace("\"" + backendName + "\"", "\"" + clientName + "\""),
+                    false, backendName, clientName);
         }
         try {
             JsonNode root = mapper.readTree(backend.body());
             if (!(root instanceof ObjectNode list)) {
-                return backend.body();
+                return response(backend, backend.body(), false, backendName, clientName);
             }
             list.put("name", clientName);
+            TagPage page = new TagPage(List.of(), null);
             if (list.get("tags") instanceof ArrayNode tags) {
+                List<String> all = new ArrayList<>();
+                tags.forEach(tag -> all.add(tag.asString()));
+                page = pageTags(all, hiddenTags, paging);
                 ArrayNode visible = mapper.createArrayNode();
-                tags.forEach(tag -> {
-                    if (!hiddenTags.contains(tag.asString())) {
-                        visible.add(tag);
-                    }
-                });
+                page.tags().forEach(visible::add);
                 list.set("tags", visible);
             }
-            return mapper.writeValueAsString(list);
+            Response.ResponseBuilder built = Response.fromResponse(
+                    response(backend, mapper.writeValueAsString(list), false, backendName, clientName));
+            if (paging != null) {
+                built.header("Link", null);
+                if (page.next() != null) {
+                    built.header("Link", "</v2/" + clientName + "/tags/list?n=" + paging.pageSize() + "&last="
+                            + encode(page.next()) + ">; rel=\"next\"");
+                }
+            }
+            return built.build();
         } catch (JacksonException e) {
             LOG.warnv("The registry returned an unreadable tag list for {0}: {1}", clientName, e.getMessage());
-            return backend.body();
+            return response(backend, backend.body(), false, backendName, clientName);
         }
+    }
+
+    /** One page of a tag list: its visible tags, and the last of them when more visible tags follow. */
+    record TagPage(List<String> tags, String next) {
+    }
+
+    /**
+     * {@code tags} without {@code hidden}, in lexical order: those after {@code paging.last()}, cut to
+     * the first {@code paging.pageSize()} when one is given. Without paging, the visible tags as listed.
+     */
+    static TagPage pageTags(List<String> tags, Set<String> hidden, TagPaging paging) {
+        List<String> visible = tags.stream().filter(tag -> !hidden.contains(tag)).toList();
+        if (paging == null) {
+            return new TagPage(visible, null);
+        }
+        visible = visible.stream()
+                .filter(tag -> paging.last() == null || tag.compareTo(paging.last()) > 0)
+                .sorted()
+                .toList();
+        if (paging.pageSize() == null || visible.size() <= paging.pageSize()) {
+            return new TagPage(visible, null);
+        }
+        List<String> page = visible.subList(0, paging.pageSize());
+        return new TagPage(page, page.get(page.size() - 1));
+    }
+
+    /**
+     * A tag list's {@code n} (when a positive number) and {@code last} query parameters, as the
+     * Registry HTTP API V2 reads them: the first of each counts.
+     */
+    record TagPaging(Integer pageSize, String last) {
+
+        /** The paging {@code rawQuery} asks for, or null when it asks for none. */
+        static TagPaging of(String rawQuery) {
+            if (rawQuery == null) {
+                return null;
+            }
+            String n = null;
+            String last = null;
+            for (String pair : rawQuery.split("&")) {
+                if (n == null && pair.startsWith("n=")) {
+                    n = decode(pair.substring(2));
+                } else if (last == null && pair.startsWith("last=")) {
+                    last = decode(pair.substring(5));
+                }
+            }
+            Integer pageSize = null;
+            if (n != null) {
+                try {
+                    pageSize = Integer.parseInt(n) > 0 ? Integer.parseInt(n) : null;
+                } catch (NumberFormatException e) {
+                    LOG.debugv("Tag list page size {0} is not a number; it is ignored", n);
+                }
+            }
+            return pageSize == null && last == null ? null : new TagPaging(pageSize, last);
+        }
+    }
+
+    private static URI withoutQueryParameters(URI target, Set<String> names) {
+        List<String> kept = new ArrayList<>();
+        for (String pair : target.getRawQuery().split("&")) {
+            int equals = pair.indexOf('=');
+            if (!names.contains(equals < 0 ? pair : pair.substring(0, equals))) {
+                kept.add(pair);
+            }
+        }
+        String uri = target.toString();
+        String base = uri.substring(0, uri.indexOf('?'));
+        return URI.create(kept.isEmpty() ? base : base + "?" + String.join("&", kept));
     }
 
     /** Streams the client's body through with the length it declared; a layer is never held in memory. */
@@ -394,6 +477,10 @@ public class OcirRegistryResource {
                 values.forEach(value -> response.header(name, clientLocation(value, backendName, clientName)));
                 return;
             }
+            if ("link".equals(lower)) {
+                values.forEach(value -> response.header(name, clientLink(value, backendName, clientName)));
+                return;
+            }
             values.forEach(value -> response.header(name, value));
         });
         return response.build();
@@ -409,6 +496,11 @@ public class OcirRegistryResource {
         }
         String backendPrefix = "/v2/" + backendName + "/";
         return path.startsWith(backendPrefix) ? "/v2/" + clientName + "/" + path.substring(backendPrefix.length()) : path;
+    }
+
+    /** A paging {@code Link} header with the sidecar's repository path replaced by the client's. */
+    static String clientLink(String link, String backendName, String clientName) {
+        return link.replace("</v2/" + backendName + "/", "</v2/" + clientName + "/");
     }
 
     private static Response challenge(String host, UriInfo uri) {

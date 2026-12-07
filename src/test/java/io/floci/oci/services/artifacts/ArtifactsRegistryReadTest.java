@@ -6,6 +6,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
+import io.floci.oci.services.artifacts.model.StoredDeletedImage;
 import io.floci.oci.services.objectstorage.ObjectStorageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,8 +45,10 @@ class ArtifactsRegistryReadTest {
     private final Map<String, String> tags = new LinkedHashMap<>();
     private final Map<String, Stored> manifests = new LinkedHashMap<>();
     private final List<String> puts = new ArrayList<>();
+    private final List<String> reads = new ArrayList<>();
     private volatile int deleteStatus = 202;
 
+    private final InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
     private HttpServer server;
     private ArtifactsService service;
 
@@ -65,8 +69,7 @@ class ArtifactsRegistryReadTest {
         when(registry.isStarted()).thenReturn(true);
         when(registry.endpoint()).thenReturn("127.0.0.1:" + server.getAddress().getPort());
         when(registry.httpClient()).thenReturn(HttpClient.newHttpClient());
-        service = new ArtifactsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, objectStorage,
-                registry);
+        service = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage, registry);
     }
 
     @AfterEach
@@ -100,6 +103,9 @@ class ArtifactsRegistryReadTest {
             return;
         }
         String digest = tags.getOrDefault(reference, reference);
+        if ("GET".equals(method) || "HEAD".equals(method)) {
+            reads.add(digest);
+        }
         if ("DELETE".equals(method)) {
             if (deleteStatus / 100 == 2) {
                 manifests.remove(digest);
@@ -244,9 +250,9 @@ class ArtifactsRegistryReadTest {
         assertEquals(List.of("v1"), versions(after));
         assertEquals("app:v1", after.get("displayName"));
         assertEquals("AVAILABLE", after.get("lifecycleState"));
-        assertNotEquals(ArtifactsService.imageEtag(before), ArtifactsService.imageEtag(after));
-        assertEquals(ArtifactsService.imageEtag(after),
-                ArtifactsService.imageEtag(service.getImage((String) before.get("id"))));
+        assertNotEquals(service.imageEtag(before), service.imageEtag(after));
+        assertEquals(service.imageEtag(after),
+                service.imageEtag(service.getImage((String) before.get("id"))));
         assertTrue(tags.containsKey("v2"));
         assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "v2"));
         assertFalse(ArtifactsService.isHidden(service.getRepository(r.getId()), "v1"));
@@ -288,9 +294,9 @@ class ArtifactsRegistryReadTest {
                 .getHttpStatus());
         assertEquals("NoEtagMatch", assertThrows(OciException.class, () -> service.deleteImage(id, "stale"))
                 .getCode());
-        service.deleteImage(id, ArtifactsService.imageEtag(image));
+        service.deleteImage(id, service.imageEtag(image));
         assertEquals(412, assertThrows(OciException.class, () -> service.restoreImage(id, null,
-                ArtifactsService.imageEtag(image))).getHttpStatus());
+                service.imageEtag(image))).getHttpStatus());
     }
 
     @Test
@@ -368,6 +374,78 @@ class ArtifactsRegistryReadTest {
         assertEquals("InvalidParameter", assertThrows(OciException.class,
                 () -> service.restoreImage(id, "-bad", null)).getCode());
         assertTrue(puts.isEmpty());
+    }
+
+    @Test
+    void anEtagFromAnEarlierDeletionDoesNotMatchALaterOne() throws InterruptedException {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+        String firstDeletion = service.imageEtag(service.getImage(id));
+        service.restoreImage(id, null, null);
+        service.removeVersion(id, "v1", null);
+        Thread.sleep(2);
+        service.deleteImage(id, null);
+
+        assertNotEquals(firstDeletion, service.imageEtag(service.getImage(id)));
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> service.restoreImage(id, null, firstDeletion)).getCode());
+        assertEquals("AVAILABLE", service.restoreImage(id, null, service.imageEtag(service.getImage(id)))
+                .get("lifecycleState"));
+    }
+
+    @Test
+    void anUntaggedImageKeepsItsLastVersionWhenTheTagMovesToAnotherImage() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.removeVersion(id, "v1", null);
+        push(r, "v1", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+
+        assertEquals("app:v1@sha256:one", service.getImage(id).get("displayName"));
+        assertEquals("app:v1", image(r, "sha256:two").get("displayName"));
+    }
+
+    @Test
+    void listingsLeftWithoutDeletedImagesDoNotReadTheirManifests() {
+        StoredContainerRepository r = repository();
+        push(r, null, "sha256:amd64", new Stored(IMAGE_MANIFEST, imageManifest(100)));
+        push(r, "v1", "sha256:index", new Stored(IMAGE_INDEX, index("sha256:amd64")));
+        push(r, "v2", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(9)));
+        service.deleteImage(image(r, "sha256:index").get("id").toString(), null);
+        reads.clear();
+
+        assertEquals(List.of("sha256:two"), list(null).stream().map(i -> i.get("digest")).toList());
+        assertEquals(1, service.stats(service.getRepository(r.getId())).imageCount());
+        assertFalse(reads.contains("sha256:index"), reads.toString());
+        assertFalse(reads.contains("sha256:amd64"), reads.toString());
+        assertEquals(List.of("sha256:index"), list("DELETED").stream().map(i -> i.get("digest")).toList());
+    }
+
+    @Test
+    void aDeletedImageIsGoneOnceTheRestoreWindowHasPassed() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+        StoredContainerRepository stored = service.getRepository(r.getId());
+        StoredDeletedImage tombstone = stored.getDeletedImages().get("sha256:one");
+        Map<String, StoredDeletedImage> deleted = new LinkedHashMap<>();
+        deleted.put("sha256:one", new StoredDeletedImage(
+                Instant.now().minus(ArtifactsService.RESTORE_WINDOW).minusSeconds(1).toString(),
+                tombstone.getVersions(), tombstone.getLastVersion(), tombstone.getChildDigests()));
+        stored.setDeletedImages(deleted);
+        repositories.put(stored.getId(), stored);
+
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class, () -> service.getImage(id)).getCode());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.restoreImage(id, null, null)).getCode());
+        assertTrue(list("DELETED").isEmpty());
+        assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "sha256:one"));
+
+        service.deleteRepository(r.getId(), null);
+        assertTrue(manifests.isEmpty());
     }
 
     @Test

@@ -80,6 +80,11 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     /** Docker Distribution's tag grammar, which a restored version must follow. */
     private static final Pattern TAG = Pattern.compile("^[\\w][\\w.-]{0,127}$");
     private static final String DELETED = "DELETED";
+    /**
+     * How long a deleted image can be restored: "for up to 48 hours after you deleted it. After that
+     * time, the image is permanently removed" (Container Registry, Deleting an Image).
+     */
+    static final Duration RESTORE_WINDOW = Duration.ofHours(48);
     private static final String CONFIGURATION_KEY = "configuration";
     private static final long GIGABYTE = 1024L * 1024L * 1024L;
     private static final String OCIR_DOMAIN = EmbeddedDnsServer.DEFAULT_SUFFIX;
@@ -260,7 +265,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     public synchronized void deleteRepository(String repositoryId, String ifMatch) {
         StoredContainerRepository r = getRepository(repositoryId);
         Etags.checkIfMatch(ifMatch, r.getEtag());
-        for (ImageEntry image : imageEntries(r)) {
+        for (ImageEntry image : imageEntries(r, Scope.EVERYTHING)) {
             deleteImageManifests(r, image);
         }
         repositories.delete(repositoryId);
@@ -371,7 +376,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             if (repositoryName != null && !repositoryName.equals(r.getDisplayName())) {
                 continue;
             }
-            images.addAll(images(r));
+            images.addAll(images(r, DELETED.equals(lifecycleState) ? Scope.RESTORABLE : Scope.AVAILABLE));
         }
         return images.stream()
                 .filter(i -> displayName == null || displayName.equals(i.get("displayName")))
@@ -391,10 +396,18 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
 
     /**
      * The image's etag, derived from what RemoveContainerVersion, DeleteContainerImage and
-     * RestoreContainerImage change, so it needs no stored record and moves exactly when they do.
+     * RestoreContainerImage change, so it moves exactly when they do. A DELETED image's etag also
+     * carries the time of that deletion, so a token from an earlier deletion of the same digest does
+     * not match a later one.
      */
-    public static String imageEtag(Map<String, Object> image) {
-        String state = image.get("digest") + "|" + image.get("lifecycleState") + "|"
+    public String imageEtag(Map<String, Object> image) {
+        String digest = (String) image.get("digest");
+        String timeDeleted = Optional.ofNullable((String) image.get("repositoryId"))
+                .flatMap(repositories::get)
+                .map(r -> r.getDeletedImages().get(digest))
+                .map(StoredDeletedImage::getTimeDeleted)
+                .orElse("");
+        String state = digest + "|" + image.get("lifecycleState") + "|" + timeDeleted + "|"
                 + String.join(",", versionNames(image));
         return HexFormat.of().formatHex(sha256(state), 0, 16);
     }
@@ -415,9 +428,10 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         List<String> versions = versionNames(wire);
         String lastVersion = (String) wire.get("version");
         if (lastVersion == null) {
-            lastVersion = lastHiddenTag(found.repository().getHiddenTags(), digest);
+            lastVersion = found.repository().getLastVersions().get(digest);
         }
-        StoredDeletedImage tombstone = new StoredDeletedImage(Instant.now().toString(), versions, lastVersion);
+        StoredDeletedImage tombstone = new StoredDeletedImage(Instant.now().toString(), versions, lastVersion,
+                found.image().childDigests());
         update(found.repository().getId(), r -> {
             Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
             for (String version : versions) {
@@ -453,6 +467,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             hidden.remove(version);
             hidden.put(version, digest);
             r.setHiddenTags(hidden);
+            Map<String, String> lastVersions = new LinkedHashMap<>(r.getLastVersions());
+            lastVersions.put(digest, version);
+            r.setLastVersions(lastVersions);
         });
         LOG.infov("removeContainerVersion {0} from {1}", version, imageId);
         return reread(found.repository().getId(), imageId);
@@ -523,7 +540,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
 
     private Located locate(String imageId) {
         for (StoredContainerRepository r : repositories.scan(k -> true)) {
-            for (ImageEntry image : imageEntries(r)) {
+            for (ImageEntry image : imageEntries(r, Scope.RESTORABLE)) {
                 if (imageId.equals(image.wire().get("id"))) {
                     return new Located(r, image);
                 }
@@ -534,7 +551,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     }
 
     private Map<String, Object> reread(String repositoryId, String imageId) {
-        return imageEntries(getRepository(repositoryId)).stream()
+        return imageEntries(getRepository(repositoryId), Scope.RESTORABLE).stream()
                 .map(ImageEntry::wire)
                 .filter(i -> imageId.equals(i.get("id")))
                 .findFirst()
@@ -546,17 +563,6 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         StoredContainerRepository r = getRepository(repositoryId);
         change.accept(r);
         repositories.put(repositoryId, r);
-    }
-
-    /** The tag most recently hidden from {@code digest}, or null. */
-    private static String lastHiddenTag(Map<String, String> hidden, String digest) {
-        String last = null;
-        for (Map.Entry<String, String> entry : hidden.entrySet()) {
-            if (digest.equals(entry.getValue())) {
-                last = entry.getKey();
-            }
-        }
-        return last;
     }
 
     /**
@@ -587,15 +593,39 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * index are part of that index, not images of their own. Empty in mock mode, and while the
      * registry has not been started for a repository that has never had a push.
      */
+    /** Every image of the repository that still exists, DELETED ones within the restore window included. */
     List<Map<String, Object>> images(StoredContainerRepository r) {
-        return imageEntries(r).stream().map(ImageEntry::wire).toList();
+        return images(r, Scope.RESTORABLE);
+    }
+
+    private List<Map<String, Object>> images(StoredContainerRepository r, Scope scope) {
+        return imageEntries(r, scope).stream().map(ImageEntry::wire).toList();
+    }
+
+    /**
+     * Which images a read takes in. A DELETED image can be restored for {@link #RESTORE_WINDOW} and is
+     * then permanently removed: it is no longer an image, though its manifest stays in the registry
+     * until the repository is deleted.
+     */
+    private enum Scope {
+        /** Images that are not DELETED; DELETED manifests are not even read. */
+        AVAILABLE,
+        /** DELETED images too, while they can still be restored. */
+        RESTORABLE,
+        /** Every manifest the repository still holds, for deleting the repository. */
+        EVERYTHING
     }
 
     /** An image's wire shape, with the platform manifest digests an index deletes along with it. */
     private record ImageEntry(String digest, Map<String, Object> wire, List<String> childDigests) {
     }
 
-    private List<ImageEntry> imageEntries(StoredContainerRepository r) {
+    /**
+     * The repository's images read from the registry, as far as {@code scope} reaches. The manifests
+     * of DELETED images it leaves out, and of their platform manifests, are not read at all, so a
+     * listing does not pay for the repository's deletion history.
+     */
+    private List<ImageEntry> imageEntries(StoredContainerRepository r, Scope scope) {
         if (mock() || registry == null) {
             return List.of();
         }
@@ -604,6 +634,18 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         Set<String> knownDigests = new LinkedHashSet<>(r.getPushedDigests());
         knownDigests.addAll(hidden.values());
         knownDigests.addAll(deleted.keySet());
+        Instant restorableSince = Instant.now().minus(RESTORE_WINDOW);
+        for (Map.Entry<String, StoredDeletedImage> tombstone : deleted.entrySet()) {
+            boolean leftOut = switch (scope) {
+                case AVAILABLE -> true;
+                case RESTORABLE -> !restorable(tombstone.getValue(), restorableSince);
+                case EVERYTHING -> false;
+            };
+            if (leftOut) {
+                knownDigests.remove(tombstone.getKey());
+                tombstone.getValue().getChildDigests().forEach(knownDigests::remove);
+            }
+        }
         if (!registry.isStarted()) {
             if (knownDigests.isEmpty()) {
                 return List.of();
@@ -654,7 +696,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 wire.put("lifecycleState", DELETED);
             }
             if (wire.get("version") == null) {
-                wire.put("displayName", r.getDisplayName() + ":" + lastKnownVersion(hidden, tombstone, digest)
+                wire.put("displayName", r.getDisplayName() + ":" + lastKnownVersion(r, tombstone, digest)
                         + "@" + digest);
             }
             entries.add(new ImageEntry(digest, wire, manifests.get(digest).childDigests()));
@@ -662,16 +704,21 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         return entries;
     }
 
+    private static boolean restorable(StoredDeletedImage tombstone, Instant restorableSince) {
+        return tombstone.getTimeDeleted() == null
+                || !Instant.parse(tombstone.getTimeDeleted()).isBefore(restorableSince);
+    }
+
     /**
      * The version an untagged image's displayName carries: the one it had when deleted, else the tag
      * last removed from it, else {@code unknown} (ContainerImage.displayName in oci-go-sdk/artifacts).
      */
-    private static String lastKnownVersion(Map<String, String> hidden, StoredDeletedImage tombstone,
+    private static String lastKnownVersion(StoredContainerRepository r, StoredDeletedImage tombstone,
                                            String digest) {
         if (tombstone != null && tombstone.getLastVersion() != null) {
             return tombstone.getLastVersion();
         }
-        return Objects.requireNonNullElse(lastHiddenTag(hidden, digest), "unknown");
+        return Objects.requireNonNullElse(r.getLastVersions().get(digest), "unknown");
     }
 
     private Map<String, Object> newImage(StoredContainerRepository r, Manifest manifest) {
@@ -702,9 +749,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * all zero before anything was pushed.
      */
     public RepositoryStats stats(StoredContainerRepository r) {
-        List<Map<String, Object>> images = images(r).stream()
-                .filter(i -> !DELETED.equals(i.get("lifecycleState")))
-                .toList();
+        List<Map<String, Object>> images = images(r, Scope.AVAILABLE);
         long layers = 0;
         long bytes = 0;
         for (Map<String, Object> image : images) {

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -181,14 +182,44 @@ class ArtifactsServiceTest {
     }
 
     @Test
+    void tagPagesCountOnlyVisibleTags() {
+        List<String> tags = List.of("d", "b", "a", "c");
+        assertEquals(new OcirRegistryResource.TagPage(List.of("a", "c"), "c"),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(2, null)));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("d"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(2, "c")));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("c", "d"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(null, "a")));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("d", "a", "c"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), null));
+        assertEquals(new OcirRegistryResource.TagPage(List.of(), null),
+                OcirRegistryResource.pageTags(List.of("b"), Set.of("b"), new OcirRegistryResource.TagPaging(1, null)));
+    }
+
+    @Test
+    void tagListPagingReadsAPositiveSizeAndLast() {
+        assertEquals(new OcirRegistryResource.TagPaging(2, "x"), OcirRegistryResource.TagPaging.of("last=x&n=2"));
+        assertEquals(new OcirRegistryResource.TagPaging(null, "x"), OcirRegistryResource.TagPaging.of("n=0&last=x"));
+        assertNull(OcirRegistryResource.TagPaging.of("n=abc"));
+        assertNull(OcirRegistryResource.TagPaging.of("other=1"));
+        assertNull(OcirRegistryResource.TagPaging.of(null));
+    }
+
+    @Test
+    void tagListLinkUsesTheClientRepository() {
+        assertEquals("</v2/ns/app/tags/list?last=v1&n=1>; rel=\"next\"", OcirRegistryResource.clientLink(
+                "</v2/iad/ns/app/tags/list?last=v1&n=1>; rel=\"next\"", "iad/ns/app", "ns/app"));
+    }
+
+    @Test
     void imageEtagIsDeterministicFromDigestStateAndVersions() {
         Map<String, Object> image = Map.of("digest", "sha256:abc", "lifecycleState", "AVAILABLE",
                 "versions", List.of(Map.of("version", "v1")));
-        assertEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+        assertEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
                 "lifecycleState", "AVAILABLE", "versions", List.of(Map.of("version", "v1")))));
-        assertNotEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+        assertNotEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
                 "lifecycleState", "DELETED", "versions", List.of(Map.of("version", "v1")))));
-        assertNotEquals(ArtifactsService.imageEtag(image), ArtifactsService.imageEtag(Map.of("digest", "sha256:abc",
+        assertNotEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
                 "lifecycleState", "AVAILABLE", "versions", List.of())));
     }
 

@@ -185,11 +185,15 @@ public class ArtifactsController {
     @Path("/images/{imageId}/actions/restore")
     public Response restore(@PathParam("imageId") String imageId, @HeaderParam("if-match") String ifMatch,
                             Map<String, Object> body) {
-        return image(service.restoreImage(imageId, ArtifactsService.str(body, "version"), ifMatch));
+        Object version = body == null ? null : body.get("version");
+        if (version != null && !(version instanceof String text && !text.isBlank())) {
+            throw OciException.invalidParameter("version must be a non-empty string");
+        }
+        return image(service.restoreImage(imageId, (String) version, ifMatch));
     }
 
-    private static Response image(Map<String, Object> image) {
-        return Response.ok(image).header("etag", ArtifactsService.imageEtag(image)).build();
+    private Response image(Map<String, Object> image) {
+        return Response.ok(image).header("etag", service.imageEtag(image)).build();
     }
 
     // ── Configuration ──────────────────────────────────────────────────────────

@@ -15,14 +15,17 @@ public class StoredDeletedImage {
     private String timeDeleted;
     private List<String> versions = new ArrayList<>();
     private String lastVersion;
+    private List<String> childDigests = new ArrayList<>();
 
     public StoredDeletedImage() {
     }
 
-    public StoredDeletedImage(String timeDeleted, List<String> versions, String lastVersion) {
+    public StoredDeletedImage(String timeDeleted, List<String> versions, String lastVersion,
+                              List<String> childDigests) {
         this.timeDeleted = timeDeleted;
         setVersions(versions);
         this.lastVersion = lastVersion;
+        setChildDigests(childDigests);
     }
 
     public String getTimeDeleted() {
@@ -48,5 +51,17 @@ public class StoredDeletedImage {
 
     public void setLastVersion(String lastVersion) {
         this.lastVersion = lastVersion;
+    }
+
+    /**
+     * The platform manifests of a deleted image index, so listings that leave DELETED images out need
+     * not read the index to know which manifests belong to it.
+     */
+    public List<String> getChildDigests() {
+        return childDigests;
+    }
+
+    public void setChildDigests(List<String> childDigests) {
+        this.childDigests = childDigests == null ? new ArrayList<>() : new ArrayList<>(childDigests);
     }
 }

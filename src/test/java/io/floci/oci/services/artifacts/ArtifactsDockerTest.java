@@ -172,6 +172,8 @@ class ArtifactsDockerTest {
 
         registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
             .then().statusCode(200).body("tags", contains("v1"));
+        registry().queryParam("n", 1).when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
+            .then().statusCode(200).body("tags", contains("v1")).header("Link", nullValue());
         registry().accept(MANIFEST_TYPE).when().get(manifestPath("v2"))
             .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
         registry().accept(MANIFEST_TYPE).when().get(manifestPath("v1"))
@@ -220,6 +222,12 @@ class ArtifactsDockerTest {
         }
         registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
             .then().statusCode(200).body("tags", containsInAnyOrder("v1", "v3"));
+        String tagsPath = "/v2/" + namespace + "/" + REPOSITORY + "/tags/list";
+        registry().queryParam("n", 1).when().get(tagsPath)
+            .then().statusCode(200).body("tags", contains("v1"))
+                .header("Link", equalTo("<" + tagsPath + "?n=1&last=v1>; rel=\"next\""));
+        registry().queryParam("n", 1).queryParam("last", "v1").when().get(tagsPath)
+            .then().statusCode(200).body("tags", contains("v3")).header("Link", nullValue());
     }
 
     @Test

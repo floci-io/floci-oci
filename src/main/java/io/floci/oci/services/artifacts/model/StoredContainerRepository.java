@@ -33,6 +33,7 @@ public class StoredContainerRepository {
     private List<String> pushedDigests = new ArrayList<>();
     private Map<String, String> hiddenTags = new LinkedHashMap<>();
     private Map<String, StoredDeletedImage> deletedImages = new LinkedHashMap<>();
+    private Map<String, String> lastVersions = new LinkedHashMap<>();
 
     public StoredContainerRepository() {
     }
@@ -179,5 +180,17 @@ public class StoredContainerRepository {
 
     public void setDeletedImages(Map<String, StoredDeletedImage> deletedImages) {
         this.deletedImages = deletedImages == null ? new LinkedHashMap<>() : deletedImages;
+    }
+
+    /**
+     * The version last removed from each image, by manifest digest: the last known version an untagged
+     * image's displayName carries. Replaced, never changed in place.
+     */
+    public Map<String, String> getLastVersions() {
+        return lastVersions;
+    }
+
+    public void setLastVersions(Map<String, String> lastVersions) {
+        this.lastVersions = lastVersions == null ? new LinkedHashMap<>() : lastVersions;
     }
 }
