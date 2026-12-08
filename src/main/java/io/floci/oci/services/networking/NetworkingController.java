@@ -286,6 +286,18 @@ public class NetworkingController {
         return Response.ok(privateIpWire(ip)).header("etag", ip.getEtag()).build();
     }
 
+    /**
+     * PrivateIpVnicDetach: 200 with the PrivateIp and its {@code etag}
+     * (private_ip_vnic_detach_request_response.go). The request has no body, so any content type is accepted.
+     */
+    @POST
+    @Path("/privateIps/{privateIpId}/actions/detach")
+    @Consumes(MediaType.WILDCARD)
+    public Response detachPrivateIp(@PathParam("privateIpId") String id, @HeaderParam("if-match") String ifMatch) {
+        StoredNetworkResource ip = service.detachPrivateIp(id, ifMatch);
+        return Response.ok(privateIpWire(ip)).header("etag", ip.getEtag()).build();
+    }
+
     /** DeletePrivateIp: 204 (the SDKs declare no body; the status code is inferred). */
     @DELETE
     @Path("/privateIps/{privateIpId}")
@@ -335,7 +347,9 @@ public class NetworkingController {
         json.put("ipAddress", a.get("ipAddress"));
         json.put("isPrimary", a.get("isPrimary"));
         json.put("subnetId", a.get("subnetId"));
-        json.put("vnicId", a.get("vnicId"));
+        if (a.get("vnicId") != null) {
+            json.put("vnicId", a.get("vnicId"));
+        }
         json.put("ipState", a.get("ipState"));
         json.put("lifetime", a.get("lifetime"));
         json.put("timeCreated", ip.getTimeCreated());

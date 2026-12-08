@@ -120,8 +120,18 @@ class NetworkingPrivateIpTest {
                 () -> service.createPrivateIp(Map.of("vnicId", "ocid1.vnic.oc1.iad.nope"))).getCode());
         assertEquals("Conflict", assertThrows(OciException.class, () -> secondary(vnicId, "10.0.0.2")).getCode());
         assertEquals("InvalidParameter", assertThrows(OciException.class, () -> secondary(vnicId, "10.9.0.5")).getCode());
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.createPrivateIp(Map.of("vnicId", vnicId, "lifetime", "PERMANENT"))).getCode());
         assertEquals("MethodNotImplemented", assertThrows(OciException.class,
-                () -> service.createPrivateIp(Map.of("vnicId", vnicId, "lifetime", "RESERVED"))).getCode());
+                () -> service.createPrivateIp(Map.of("vnicId", vnicId, "routeTableId", "ocid1.routetable.oc1.iad.x")))
+                .getCode());
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> service.createPrivateIp(Map.of("lifetime", "RESERVED"))).getCode());
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> service.createPrivateIp(Map.of("subnetId", subnetId))).getCode());
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.createPrivateIp(Map.of("subnetId", "ocid1.subnet.oc1.iad.nope", "lifetime", "RESERVED")))
+                .getCode());
         assertEquals("MissingParameter", assertThrows(OciException.class,
                 () -> service.listPrivateIps(null, null, null, null, null, null)).getCode());
         for (int i = 0; i < NetworkingService.MAX_SECONDARY_PRIVATE_IPS; i++) {
@@ -194,6 +204,121 @@ class NetworkingPrivateIpTest {
                 () -> service.getPrivateIp(second.getId())).getCode());
         assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
                 () -> service.getPrivateIp(primaryId)).getCode());
+    }
+
+    @Test
+    void aReservedPrivateIpIsHeldOnItsSubnetAssignedDetachedAndDeleted() {
+        String vnicId = vnic(subnetId, null, true);
+        StoredNetworkResource reserved = service.createPrivateIp(Map.of("subnetId", subnetId, "lifetime", "RESERVED",
+                "displayName", "keep"));
+
+        assertEquals("AVAILABLE", reserved.getAttributes().get("ipState"));
+        assertEquals("RESERVED", reserved.getAttributes().get("lifetime"));
+        assertNull(reserved.getAttributes().get("vnicId"));
+        assertEquals(COMPARTMENT, reserved.getCompartmentId());
+        assertEquals("10.0.0.3", reserved.getAttributes().get("ipAddress"));
+        assertEquals(List.of("10.0.0.2", "10.0.0.3"), addresses(service.listPrivateIps(null, subnetId, null, null,
+                null, null)));
+        assertEquals(List.of("10.0.0.3"), addresses(service.listPrivateIps(null, subnetId, null, null, "AVAILABLE",
+                "RESERVED")));
+        assertEquals(List.of("10.0.0.2"), addresses(service.listPrivateIps(null, null, vnicId, null, null, null)));
+        // A VNIC attached later does not take the reserved address.
+        assertEquals("10.0.0.4", service.get(NetworkKind.VNIC, vnic(subnetId, null, true)).getAttributes()
+                .get("privateIp"));
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.updatePrivateIp(reserved.getId(), Map.of("lifetime", "EPHEMERAL"), null)).getCode());
+
+        StoredNetworkResource assigned = service.updatePrivateIp(reserved.getId(), Map.of("vnicId", vnicId,
+                "lifetime", "RESERVED"), reserved.getEtag());
+        assertEquals("ASSIGNED", assigned.getAttributes().get("ipState"));
+        assertEquals(vnicId, assigned.getAttributes().get("vnicId"));
+        assertEquals(List.of("10.0.0.2", "10.0.0.3"), addresses(service.listPrivateIps(null, null, vnicId, null,
+                null, null)));
+
+        assertEquals("NoEtagMatch", assertThrows(OciException.class,
+                () -> service.detachPrivateIp(reserved.getId(), reserved.getEtag())).getCode());
+        StoredNetworkResource detached = service.detachPrivateIp(reserved.getId(), assigned.getEtag());
+        assertEquals("AVAILABLE", detached.getAttributes().get("ipState"));
+        assertNull(detached.getAttributes().get("vnicId"));
+        assertNotEquals(assigned.getEtag(), detached.getEtag());
+        assertEquals(detached.getEtag(), service.detachPrivateIp(reserved.getId(), null).getEtag());
+
+        service.deletePrivateIp(reserved.getId(), null);
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.getPrivateIp(reserved.getId())).getCode());
+    }
+
+    @Test
+    void aReservedPrivateIpCreatedOnAVnicOutlivesTheVnicButNotTheSubnetDelete() {
+        String vnicId = vnic(subnetId, null, true);
+        StoredNetworkResource ephemeral = secondary(vnicId, null);
+        StoredNetworkResource reserved = service.createPrivateIp(Map.of("vnicId", vnicId, "lifetime", "RESERVED"));
+        assertEquals("ASSIGNED", reserved.getAttributes().get("ipState"));
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.detachPrivateIp(ephemeral.getId(), null)).getCode());
+
+        service.detachVnic(vnicId);
+
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.getPrivateIp(ephemeral.getId())).getCode());
+        StoredNetworkResource kept = service.getPrivateIp(reserved.getId());
+        assertEquals("AVAILABLE", kept.getAttributes().get("ipState"));
+        assertNull(kept.getAttributes().get("vnicId"));
+        assertEquals("Conflict", assertThrows(OciException.class,
+                () -> service.delete(NetworkKind.SUBNET, subnetId, null)).getCode());
+        service.deletePrivateIp(reserved.getId(), null);
+        service.delete(NetworkKind.SUBNET, subnetId, null);
+    }
+
+    @Test
+    void anAddressWithLeadingZerosIsStoredCanonicallyAndConflictsWithItsPlainSpelling() {
+        String vnicId = vnic(subnetId, null, true);
+        StoredNetworkResource reserved = service.createPrivateIp(Map.of("subnetId", subnetId, "lifetime", "RESERVED",
+                "ipAddress", "10.0.0.010"));
+
+        assertEquals("10.0.0.10", reserved.getAttributes().get("ipAddress"));
+        assertEquals("Conflict", assertThrows(OciException.class, () -> secondary(vnicId, "10.0.0.10")).getCode());
+        assertEquals("Conflict", assertThrows(OciException.class, () -> service.createPrivateIp(Map.of(
+                "subnetId", subnetId, "lifetime", "RESERVED", "ipAddress", "10.0.0.10"))).getCode());
+    }
+
+    @Test
+    void aReservedPrivateIpTakesTheCompartmentOfWhatHoldsIt() {
+        String tenancy = "ocid1.tenancy.oc1..privateiptest";
+        String other = "ocid1.compartment.oc1..privateipother";
+        String moved = "ocid1.compartment.oc1..privateipmoved";
+        String vnicId = service.attachVnic(new NetworkReferences.VnicRequest(INSTANCE, other, "Floc:US-ASHBURN-AD-1",
+                subnetId, "eth0", "web", List.of(), null, null, true, false, null, null));
+        StoredNetworkResource reserved = service.createPrivateIp(Map.of("subnetId", subnetId, "lifetime", "RESERVED"));
+        assertEquals(COMPARTMENT, reserved.getCompartmentId());
+
+        StoredNetworkResource assigned = service.updatePrivateIp(reserved.getId(), Map.of("vnicId", vnicId), null);
+        assertEquals(other, assigned.getCompartmentId());
+        assertEquals(COMPARTMENT, service.detachPrivateIp(reserved.getId(), null).getCompartmentId());
+
+        service.updatePrivateIp(reserved.getId(), Map.of("vnicId", vnicId), null);
+        service.detachVnic(vnicId);
+        assertEquals(COMPARTMENT, service.getPrivateIp(reserved.getId()).getCompartmentId());
+        assertTrue(service.resourcesIn(tenancy, other).isEmpty());
+
+        service.changeCompartment(NetworkKind.SUBNET, subnetId, moved, null);
+        assertEquals(moved, service.getPrivateIp(reserved.getId()).getCompartmentId());
+        assertFalse(service.resourcesIn(tenancy, COMPARTMENT).stream().anyMatch(r -> r.contains(reserved.getId())));
+    }
+
+    @Test
+    void aVnicTakesItsSixtyFourthSecondaryPrivateIpButNotASixtyFifth() {
+        String vnicId = vnic(subnetId, null, true);
+        for (int i = 0; i < 63; i++) {
+            secondary(vnicId, null);
+        }
+        StoredNetworkResource reserved = service.createPrivateIp(Map.of("subnetId", subnetId, "lifetime", "RESERVED"));
+        service.updatePrivateIp(reserved.getId(), Map.of("vnicId", vnicId), null);
+        StoredNetworkResource spare = service.createPrivateIp(Map.of("subnetId", subnetId, "lifetime", "RESERVED"));
+
+        assertEquals("LimitExceeded", assertThrows(OciException.class,
+                () -> service.updatePrivateIp(spare.getId(), Map.of("vnicId", vnicId), null)).getCode());
+        assertEquals("LimitExceeded", assertThrows(OciException.class, () -> secondary(vnicId, null)).getCode());
     }
 
     private static List<Object> addresses(List<StoredNetworkResource> ips) {
