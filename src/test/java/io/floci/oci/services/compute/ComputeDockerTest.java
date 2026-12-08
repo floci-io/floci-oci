@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -53,6 +54,7 @@ class ComputeDockerTest {
     private Path key;
     private String instanceId;
     private String vnicId;
+    private Boolean dockerDesktop;
     private String volumeId;
     private String attachmentId;
 
@@ -136,6 +138,7 @@ class ComputeDockerTest {
     @Test
     @Order(3)
     void theMetadataServiceAnswersTheInstance() throws Exception {
+        assumeMetadataKnowsTheGuestByAddress();
         String direct = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
                 "http://host.docker.internal:" + RestAssured.port + "/opc/v2/instance/id");
         assertEquals(instanceId, direct.trim(), "the metadata service knows its caller by address");
@@ -161,6 +164,7 @@ class ComputeDockerTest {
     @Test
     @Order(5)
     void anSdkInsideTheInstanceAuthenticatesAsAnInstancePrincipal() throws Exception {
+        assumeMetadataKnowsTheGuestByAddress();
         String base = "http://host.docker.internal:" + RestAssured.port;
         String cert = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
                 base + "/opc/v2/identity/cert.pem");
@@ -184,6 +188,7 @@ class ComputeDockerTest {
     @Test
     @Order(6)
     void aSecondaryVnicAndAShapeChangeLeaveTheGuestRunning() throws Exception {
+        assumeMetadataKnowsTheGuestByAddress();
         String before = container();
         docker("exec", before, "sh", "-c", "nohup sleep 3600 >/dev/null 2>&1 & echo $! > /tmp/floci-sleeper");
         String secondSubnet = TestNetworks.subnet(compartment, network.vcnId(), "10.0.7.0/24");
@@ -275,6 +280,7 @@ class ComputeDockerTest {
     @Test
     @Order(10)
     void anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount() throws Exception {
+        assumeMetadataKnowsTheGuestByAddress();
         volumeId = given().contentType("application/json")
                 .body(Map.of("compartmentId", compartment, "availabilityDomain", AD, "displayName", "docker-data",
                         "sizeInGBs", 50))
@@ -293,6 +299,7 @@ class ComputeDockerTest {
     @Test
     @Order(11)
     void detachUnmountsTheVolume() throws Exception {
+        assumeTrue(attachmentId != null, "needs the volume attached by anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount, which did not run");
         given().when().delete("/20160918/volumeAttachments/" + attachmentId).then().statusCode(204);
         awaitAttachment("DETACHED", 600);
         String listed = docker("exec", container(), "sh", "-c", "cat /mnt/oraclevdb/data 2>&1 || echo gone");
@@ -302,6 +309,7 @@ class ComputeDockerTest {
     @Test
     @Order(12)
     void aPreservedBootVolumeRelaunchesWithItsFilesAndTheVolumeReattaches() throws Exception {
+        assumeTrue(attachmentId != null, "needs the volume attached by anAttachedVolumeIsMountedAndTheBootFilesystemSurvivesTheRemount, which did not run");
         String bootVolumeId = given().queryParam("availabilityDomain", AD).queryParam("compartmentId", compartment)
                 .queryParam("instanceId", instanceId)
             .when().get("/20160918/bootVolumeAttachments").then().statusCode(200).extract().path("[0].bootVolumeId");
@@ -528,6 +536,15 @@ class ComputeDockerTest {
             return Files.readString(dir.resolve("id_ed25519.pub")).trim();
         }
         return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHf1oCi6xaRyEY4sgbTVdgDkPVYvpOOUW4Ne4QGbVD5l floci-test";
+    }
+
+    private void assumeMetadataKnowsTheGuestByAddress() throws Exception {
+        if (dockerDesktop == null) {
+            dockerDesktop = docker("info", "--format", "{{.OperatingSystem}}").contains("Docker Desktop");
+        }
+        assumeFalse(dockerDesktop,
+                "the metadata service sees every guest as one address when floci-oci runs on a Docker Desktop host"
+                        + " (docs/services/compute.md); run floci-oci in a container to cover it");
     }
 
     private static boolean commandExists(String command) {
