@@ -96,6 +96,23 @@ class SignatureRequiredIntegrationTest {
     }
 
     @Test
+    void anUnsignedPreflightToAnotherTenancysNamespaceIsAnsweredToo() {
+        given().header("Origin", "http://app.example").header("Access-Control-Request-Method", "PUT")
+            .when().options("/n/anothertenancyns/b/bucket/o/key")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", equalTo("http://app.example"));
+    }
+
+    @Test
+    void aPreflightWithAnEmptyAuthorizationHeaderIsVerified() {
+        given().header("Origin", "http://app.example").header("Access-Control-Request-Method", "POST")
+                .header("Authorization", "")
+            .when().options("/20160918/compartments")
+            .then().statusCode(401).body("code", equalTo("NotAuthenticated"));
+    }
+
+    @Test
     void anOptionsThatIsNotAPreflightStillNeedsASignature() {
         given().header("Origin", "http://app.example")
             .when().options("/20160918/compartments")

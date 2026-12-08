@@ -187,14 +187,14 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
      * Whether this is an unsigned CORS preflight: {@code OPTIONS} with {@code Origin} and
      * {@code Access-Control-Request-Method} and no {@code Authorization} header. Browsers never send
      * credentials on a preflight, and one for a presigned URL reuses the query signed for the follow-up
-     * request, so that query is not verified against {@code OPTIONS}. A preflight that does carry an
-     * {@code Authorization} header is verified like any other request.
+     * request, so that query is not verified against {@code OPTIONS}. A preflight that carries an
+     * {@code Authorization} header, even an empty one, is verified like any other request.
      */
-    static boolean isCorsPreflight(ContainerRequestContext ctx) {
+    public static boolean isCorsPreflight(ContainerRequestContext ctx) {
         return "OPTIONS".equalsIgnoreCase(ctx.getMethod())
                 && hasText(ctx.getHeaderString("Origin"))
                 && hasText(ctx.getHeaderString("Access-Control-Request-Method"))
-                && !hasText(ctx.getHeaderString(HttpHeaders.AUTHORIZATION));
+                && ctx.getHeaderString(HttpHeaders.AUTHORIZATION) == null;
     }
 
     private static boolean hasText(String value) {

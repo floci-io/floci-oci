@@ -1,6 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.auth.SignatureAuthFilter;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.OciException;
 import jakarta.annotation.Priority;
@@ -19,7 +20,9 @@ import java.util.regex.Pattern;
 /**
  * Applies {@link ObjectStorageService#requireNamespace} to every {@code /n/{namespaceName}/…}
  * request in one place, after {@code SignatureAuthFilter} has set the calling tenancy.
- * Pre-authenticated requests ({@code /p/…}) carry no signature and are not checked here.
+ * Pre-authenticated requests ({@code /p/…}) carry no signature and are not checked here, and neither is an
+ * unsigned CORS preflight: it names no tenancy, so {@code GlobalCorsFilter} answers it and the signed
+ * follow-up request is checked.
  */
 @Provider
 @PreMatching
@@ -38,7 +41,7 @@ public class NamespaceFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
-        if (!configProvider.get().services().objectstorage().enabled()) {
+        if (!configProvider.get().services().objectstorage().enabled() || SignatureAuthFilter.isCorsPreflight(ctx)) {
             return;
         }
         Matcher matcher = NAMESPACE_PATH.matcher(ctx.getUriInfo().getPath());
