@@ -13,6 +13,11 @@ floci-oci supports four storage modes, selected globally with
 Persistent state is written under `floci-oci.storage.persistent-path` (default `./data`,
 `/app/data` in the Docker image — mount a volume to keep it).
 
+When a store cannot write its file (a full disk, a read-only volume), the request answers
+`500 InternalServerError` in the usual OCI error shape, with an `opc-request-id`. The file path and the
+cause are logged, never returned. OCI SDKs retry a 500, so a persistent failure shows up as a few
+retries before the client gives up.
+
 ## Per-service overrides
 
 ```yaml
