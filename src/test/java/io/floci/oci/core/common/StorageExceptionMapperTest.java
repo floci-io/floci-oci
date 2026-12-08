@@ -6,6 +6,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,5 +28,18 @@ class StorageExceptionMapperTest {
         assertEquals("Internal server error.", body.message());
         assertFalse(body.message().contains("/data"));
         assertFalse(body.message().contains("space"));
+    }
+
+    @Test
+    void onTheRegistryProtocolAStorageFailureIsADistributionError() {
+        Response response = StorageExceptionMapper.render("/v2/ns/repo/manifests/latest");
+
+        assertEquals(500, response.getStatus());
+        assertEquals(Map.of("errors", List.of(Map.of("code", "UNKNOWN", "message", "Internal server error."))),
+                response.getEntity());
+        assertEquals("InternalServerError",
+                ((OciErrorResponse) StorageExceptionMapper.render("/20160918/policies").getEntity()).code());
+        assertEquals("InternalServerError",
+                ((OciErrorResponse) StorageExceptionMapper.render("/v2x").getEntity()).code());
     }
 }

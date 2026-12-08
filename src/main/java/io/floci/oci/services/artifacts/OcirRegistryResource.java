@@ -1,5 +1,6 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.storage.StorageException;
 import io.floci.oci.core.auth.SignatureAuthFilter;
 import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.MediaTypes;
@@ -250,6 +251,8 @@ public class OcirRegistryResource {
             }
             return forward(registry, method, target, headers, body, backendName, fullName,
                     repo.getHiddenTags().keySet());
+        } catch (StorageException e) {
+            throw e;
         } catch (Exception e) {
             LOG.warnv("OCIR request to {0} failed: {1}", target, e.getMessage());
             return registryError(502, "UNAVAILABLE", "the registry is unavailable: " + e.getMessage());

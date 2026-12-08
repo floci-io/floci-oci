@@ -13,10 +13,13 @@ floci-oci supports four storage modes, selected globally with
 Persistent state is written under `floci-oci.storage.persistent-path` (default `./data`,
 `/app/data` in the Docker image — mount a volume to keep it).
 
-When a store cannot write its file (a full disk, a read-only volume), the request answers
-`500 InternalServerError` in the usual OCI error shape, with an `opc-request-id`. The file path and the
-cause are logged, never returned. OCI SDKs retry a 500, so a persistent failure shows up as a few
-retries before the client gives up.
+When a store cannot write its file during a request (a full disk, a read-only volume), the request
+answers `500 InternalServerError` in the usual OCI error shape, with an `opc-request-id`; on the OCIR
+registry protocol (`/v2/*`) it is a registry error with the code `UNKNOWN`. The file path and the cause
+are logged, never returned. This covers writes made while the request runs: a write that happens
+after the response, such as the periodic flush in `hybrid` mode, cannot change a response already sent.
+Whether a client retries the 500 depends on its SDK and retry policy (the OCI SDKs' default policies
+retry it).
 
 ## Per-service overrides
 
