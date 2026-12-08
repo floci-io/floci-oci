@@ -48,7 +48,14 @@ stored in one shared `registry:2` sidecar container.
   and repository image counts and sizes leave it out. Its manifest, layers and tags stay in the
   sidecar. Deleting the repository deletes its manifests, but the sidecar runs no garbage
   collection, so layer disk space comes back only when the emulator state is reset. Pushing the same
-  manifest again makes it `AVAILABLE`.
+  manifest again makes it `AVAILABLE`, with the pushed tag and the tags the delete hid, as a restore
+  would.
+- While an image is `DELETED`, the registry keeps what a restore needs. A manifest `DELETE` by its
+  digest, its hidden tags or the platform manifests of a deleted image index answers
+  `404 MANIFEST_UNKNOWN`, and an image index that refers to a deleted image is refused with
+  `400 MANIFEST_BLOB_UNKNOWN`, as the registry refuses an index whose manifest is missing. Restore
+  the image, or push it again, first. Manifest pushes and deletes take turns with the image
+  actions, so an action never acts on a push that is still being recorded.
 - The hiding applies to workloads too. A container instance whose image is a removed tag or a
   deleted image fails (`FAILED`, with the reason in `lifecycleDetails`), and invoking such a
   function answers `500` naming the image, as a failed pull would. OKE nodes are the exception:

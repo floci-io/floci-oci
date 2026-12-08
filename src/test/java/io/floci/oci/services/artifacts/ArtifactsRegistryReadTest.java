@@ -11,6 +11,7 @@ import io.floci.oci.services.objectstorage.ObjectStorageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -21,7 +22,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -474,7 +482,130 @@ class ArtifactsRegistryReadTest {
         service.recordPush(r.getId(), "sha256:one", "v1");
         Map<String, Object> image = service.getImage(id);
         assertEquals("AVAILABLE", image.get("lifecycleState"));
-        assertEquals(List.of("v1"), versions(image));
+        assertEquals(List.of("v1", "v2"), versions(image));
+        assertTrue(service.getRepository(r.getId()).getHiddenTags().isEmpty());
+    }
+
+    @Test
+    void pushingADeletedImageAgainLeavesTagsRemovedBeforeTheDeleteHidden() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v3", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.removeVersion(id, "v3", null);
+        service.deleteImage(id, null);
+
+        service.recordPush(r.getId(), "sha256:one", "v1");
+        assertEquals(List.of("v1", "v2"), versions(service.getImage(id)));
+        assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "v3"));
+    }
+
+    @Test
+    void removeVersionAndRestoreAnswerWithoutReadingTheRegistryAgain() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        reads.clear();
+        service.getImage(id);
+        int lookup = reads.size();
+
+        reads.clear();
+        Map<String, Object> removed = service.removeVersion(id, "v2", null);
+        assertEquals(lookup, reads.size());
+        assertEquals(withoutLayers(service.getImage(id)), withoutLayers(removed));
+
+        service.deleteImage(id, null);
+        reads.clear();
+        service.getImage(id);
+        lookup = reads.size();
+        reads.clear();
+        Map<String, Object> restored = service.restoreImage(id, "v9", null);
+        assertEquals(lookup + 1, reads.size(), "one read of the manifest to tag it as v9");
+        assertEquals(List.of("v1", "v9"), versions(restored));
+        assertEquals(withoutLayers(service.getImage(id)), withoutLayers(restored));
+        assertEquals(service.imageEtag(service.getImage(id)), service.imageEtag(restored));
+    }
+
+    /** Layer times are the time of the read, so two reads of one image differ only there. */
+    private static Map<String, Object> withoutLayers(Map<String, Object> image) {
+        Map<String, Object> copy = new LinkedHashMap<>(image);
+        copy.remove("layers");
+        return copy;
+    }
+
+    @Test
+    void removingTheLastVersionAnswersAsAReadWould() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        Map<String, Object> removed = service.removeVersion(id, "v1", null);
+        assertEquals(withoutLayers(service.getImage(id)), withoutLayers(removed));
+        assertNull(removed.get("version"));
+    }
+
+    @Test
+    void anIndexReferringToADeletedImageIsRefusedAndTheImageStaysRestorable() {
+        StoredContainerRepository r = repository();
+        push(r, "amd64", "sha256:amd64", new Stored(IMAGE_MANIFEST, imageManifest(100)));
+        String id = (String) image(r, "sha256:amd64").get("id");
+        service.deleteImage(id, null);
+        String index = "{\"schemaVersion\":2,\"mediaType\":\"" + IMAGE_INDEX + "\",\"manifests\":["
+                + "{\"mediaType\":\"" + IMAGE_MANIFEST + "\",\"digest\":\"sha256:amd64\",\"size\":1}]}";
+
+        assertEquals(Optional.of("sha256:amd64"), ArtifactsService.deletedReference(
+                service.getRepository(r.getId()), JsonMapper.builder().build()
+                        .readTree(index)));
+
+        push(r, "v1", "sha256:index", new Stored(IMAGE_INDEX, index));
+        assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+        assertEquals("AVAILABLE", service.restoreImage(id, null, null).get("lifecycleState"));
+    }
+
+    @Test
+    void aDeletedIndexKeepsItsPlatformManifestsFromRegistryDeletes() {
+        StoredContainerRepository r = repository();
+        push(r, null, "sha256:amd64", new Stored(IMAGE_MANIFEST, imageManifest(100)));
+        String index = "{\"schemaVersion\":2,\"mediaType\":\"" + IMAGE_INDEX + "\",\"manifests\":["
+                + "{\"mediaType\":\"" + IMAGE_MANIFEST + "\",\"digest\":\"sha256:amd64\",\"size\":1}]}";
+        push(r, "v1", "sha256:index", new Stored(IMAGE_INDEX, index));
+        StoredContainerRepository before = service.getRepository(r.getId());
+        assertFalse(ArtifactsService.isRetainedForRestore(before, "sha256:amd64"));
+
+        service.deleteImage((String) image(r, "sha256:index").get("id"), null);
+        StoredContainerRepository after = service.getRepository(r.getId());
+        assertTrue(ArtifactsService.isRetainedForRestore(after, "sha256:index"));
+        assertTrue(ArtifactsService.isRetainedForRestore(after, "sha256:amd64"));
+        assertTrue(ArtifactsService.isRetainedForRestore(after, "v1"));
+    }
+
+    @Test
+    void imageActionsWaitForAManifestWriteInProgress() throws Exception {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Object> write = pool.submit(() -> service.manifestWrite(r.getId(), current -> {
+                writing.countDown();
+                release.await();
+                return null;
+            }));
+            writing.await();
+            Future<?> delete = pool.submit(() -> service.deleteImage(id, null));
+            assertThrows(TimeoutException.class,
+                    () -> delete.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            write.get(5, TimeUnit.SECONDS);
+            delete.get(5, TimeUnit.SECONDS);
+            assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

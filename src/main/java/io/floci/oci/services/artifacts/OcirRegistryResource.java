@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -222,16 +223,47 @@ public class OcirRegistryResource {
         String backendPath = "/v2/" + backendName + "/" + operation.kind() + operation.suffix();
         String query = backendQuery(method, operation, uri.getRequestUri().getRawQuery(), bearer);
         URI target = URI.create("http://" + registry.endpoint() + backendPath + (query == null ? "" : "?" + query));
+        boolean manifestDelete = "DELETE".equals(method) && reference != null;
         try {
-            Response response = forward(registry, method, target, headers, body, backendName, fullName,
-                    repo.getHiddenTags().keySet());
-            if (manifestPut && response.getStatus() / 100 == 2) {
-                service.recordPush(repo.getId(), response.getHeaderString("Docker-Content-Digest"), reference);
+            if (manifestPut || manifestDelete) {
+                byte[] manifest = manifestPut && body != null ? body.readAllBytes() : null;
+                return service.manifestWrite(repo.getId(), current -> {
+                    StoredContainerRepository now = current.orElse(repo);
+                    if (manifestDelete && ArtifactsService.isRetainedForRestore(now, reference)) {
+                        return registryError(404, "MANIFEST_UNKNOWN", "manifest unknown: " + reference
+                                + " was removed from " + repositoryName);
+                    }
+                    Optional<String> deleted = manifest == null ? Optional.empty() : deletedReference(now, manifest);
+                    if (deleted.isPresent()) {
+                        return registryError(400, "MANIFEST_BLOB_UNKNOWN", "blob unknown to registry: "
+                                + deleted.get() + " was deleted from " + repositoryName);
+                    }
+                    Response response = forward(registry, method, target, headers,
+                            manifest == null ? body : new ByteArrayInputStream(manifest), backendName, fullName,
+                            now.getHiddenTags().keySet());
+                    if (manifestPut && response.getStatus() / 100 == 2) {
+                        service.recordPush(repo.getId(), response.getHeaderString("Docker-Content-Digest"),
+                                reference);
+                    }
+                    return response;
+                });
             }
-            return response;
+            return forward(registry, method, target, headers, body, backendName, fullName,
+                    repo.getHiddenTags().keySet());
         } catch (Exception e) {
             LOG.warnv("OCIR request to {0} failed: {1}", target, e.getMessage());
             return registryError(502, "UNAVAILABLE", "the registry is unavailable: " + e.getMessage());
+        }
+    }
+
+    /** {@link ArtifactsService#deletedReference} for a pushed manifest; one that is not JSON is left to the registry. */
+    private Optional<String> deletedReference(StoredContainerRepository r, byte[] manifest) {
+        try {
+            return ArtifactsService.deletedReference(r, mapper.readTree(manifest));
+        } catch (JacksonException e) {
+            LOG.debugv("Pushed manifest for {0} is not JSON; the registry answers it: {1}", r.getDisplayName(),
+                    e.getMessage());
+            return Optional.empty();
         }
     }
 

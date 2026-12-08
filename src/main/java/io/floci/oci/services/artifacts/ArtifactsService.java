@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -288,7 +289,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * Called by the data plane after a manifest push to {@code reference}, a tag or a digest. The
      * repository is read again here, under the lock, because the push ran outside it: a repository
      * deleted meanwhile stays deleted. A pushed tag is visible again and a pushed digest is no longer
-     * deleted.
+     * deleted, with the tags its deletion hid that still point at it, as a restore would bring back.
      */
     synchronized void recordPush(String repositoryId, String digest, String reference) {
         Optional<StoredContainerRepository> current = repositories.get(repositoryId);
@@ -304,15 +305,18 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             pushed.add(digest);
             r.setPushedDigests(pushed);
         }
-        if (reference != null && isTag(reference) && r.getHiddenTags().containsKey(reference)) {
-            Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
+        Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
+        if (reference != null && isTag(reference)) {
             hidden.remove(reference);
-            r.setHiddenTags(hidden);
         }
         if (digest != null && r.getDeletedImages().containsKey(digest)) {
             Map<String, StoredDeletedImage> deleted = new LinkedHashMap<>(r.getDeletedImages());
-            deleted.remove(digest);
+            StoredDeletedImage tombstone = deleted.remove(digest);
+            tombstone.getVersions().forEach(tag -> hidden.remove(tag, digest));
             r.setDeletedImages(deleted);
+        }
+        if (!hidden.equals(r.getHiddenTags())) {
+            r.setHiddenTags(hidden);
         }
         r.setTimeLastPushed(Instant.now().toString());
         repositories.put(r.getId(), r);
@@ -322,6 +326,45 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     static boolean isHidden(StoredContainerRepository r, String reference) {
         return isTag(reference) ? r.getHiddenTags().containsKey(reference)
                 : r.getDeletedImages().containsKey(reference);
+    }
+
+    /**
+     * Whether a data-plane manifest DELETE must answer {@code reference} as unknown: what reads hide,
+     * and the platform manifests of a deleted image index, which RestoreContainerImage needs.
+     */
+    static boolean isRetainedForRestore(StoredContainerRepository r, String reference) {
+        return isHidden(r, reference) || r.getDeletedImages().values().stream()
+                .anyMatch(tombstone -> tombstone.getChildDigests().contains(reference));
+    }
+
+    /**
+     * The first manifest an image index (or manifest list) refers to that is a deleted image's: a pull
+     * of that platform would find no manifest, so the registry refuses the index as it refuses one
+     * whose manifest is missing.
+     */
+    static Optional<String> deletedReference(StoredContainerRepository r, JsonNode manifest) {
+        for (JsonNode child : manifest.path("manifests")) {
+            String digest = child.path("digest").asString(null);
+            if (digest != null && r.getDeletedImages().containsKey(digest)) {
+                return Optional.of(digest);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Runs a data-plane manifest write, a PUT with its {@link #recordPush} or a DELETE, under the lock
+     * the image actions take, so neither sees the other halfway: a delete cannot find a pushed manifest
+     * whose push is then recorded over it. {@code write} gets the repository as it stands now, absent
+     * when it was deleted meanwhile.
+     */
+    synchronized <T> T manifestWrite(String repositoryId, ManifestWrite<T> write) throws Exception {
+        return write.apply(repositories.get(repositoryId));
+    }
+
+    @FunctionalInterface
+    interface ManifestWrite<T> {
+        T apply(Optional<StoredContainerRepository> current) throws Exception;
     }
 
     /** A manifest reference is a digest when it carries an algorithm prefix, which a tag cannot. */
@@ -462,7 +505,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                             + imageId);
         }
         String digest = found.image().digest();
-        update(found.repository().getId(), r -> {
+        StoredContainerRepository updated = update(found.repository().getId(), r -> {
             Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
             hidden.remove(version);
             hidden.put(version, digest);
@@ -472,7 +515,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             r.setLastVersions(lastVersions);
         });
         LOG.infov("removeContainerVersion {0} from {1}", version, imageId);
-        return reread(found.repository().getId(), imageId);
+        List<String> remaining = new ArrayList<>(versionNames(found.image().wire()));
+        remaining.remove(version);
+        return withVersions(updated, found.image(), remaining);
     }
 
     /**
@@ -500,16 +545,20 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         if (version != null) {
             tagManifest(found.repository(), digest, version);
         }
-        update(found.repository().getId(), r -> {
+        Set<String> restoredVersions = new TreeSet<>();
+        StoredContainerRepository updated = update(found.repository().getId(), r -> {
             StoredDeletedImage tombstone = r.getDeletedImages().get(digest);
             Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
             if (tombstone != null) {
                 for (String tag : tombstone.getVersions()) {
-                    hidden.remove(tag, digest);
+                    if (hidden.remove(tag, digest)) {
+                        restoredVersions.add(tag);
+                    }
                 }
             }
             if (version != null) {
                 hidden.remove(version);
+                restoredVersions.add(version);
             }
             r.setHiddenTags(hidden);
             Map<String, StoredDeletedImage> deleted = new LinkedHashMap<>(r.getDeletedImages());
@@ -517,7 +566,45 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             r.setDeletedImages(deleted);
         });
         LOG.infov("restoreContainerImage {0} ({1})", imageId, digest);
-        return reread(found.repository().getId(), imageId);
+        return withVersions(updated, found.image(), List.copyOf(restoredVersions));
+    }
+
+    /**
+     * {@code image} as an action left it, built from what the action read and changed rather than
+     * read from the registry again: the change is already stored, and a failed read now would report
+     * it as not made. {@code versions} are the tags now visible on it, in the registry's lexical order.
+     */
+    private static Map<String, Object> withVersions(StoredContainerRepository r, ImageEntry image,
+                                                    List<String> versions) {
+        Map<String, Object> wire = new LinkedHashMap<>(image.wire());
+        Map<String, Map<String, Object>> known = new LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> before = (List<Map<String, Object>>) image.wire().get("versions");
+        before.forEach(v -> known.put((String) v.get("version"), v));
+        List<Map<String, Object>> after = new ArrayList<>();
+        for (String tag : versions) {
+            after.add(known.containsKey(tag) ? known.get(tag) : versionEntry(r, tag));
+        }
+        wire.put("versions", after);
+        String digest = image.digest();
+        StoredDeletedImage tombstone = r.getDeletedImages().get(digest);
+        wire.put("lifecycleState", tombstone == null ? "AVAILABLE" : DELETED);
+        if (versions.isEmpty()) {
+            wire.put("version", null);
+            wire.put("displayName", r.getDisplayName() + ":" + lastKnownVersion(r, tombstone, digest) + "@" + digest);
+        } else {
+            wire.put("version", versions.get(0));
+            wire.put("displayName", r.getDisplayName() + ":" + versions.get(0));
+        }
+        return wire;
+    }
+
+    private static Map<String, Object> versionEntry(StoredContainerRepository r, String tag) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("createdBy", r.getCreatedBy());
+        v.put("timeCreated", Objects.requireNonNullElse(r.getTimeLastPushed(), r.getTimeCreated()));
+        v.put("version", tag);
+        return v;
     }
 
     /** Points tag {@code version} at manifest {@code digest} by putting the manifest again under the tag. */
@@ -550,19 +637,11 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 "Authorization failed or requested resource not found: image " + imageId);
     }
 
-    private Map<String, Object> reread(String repositoryId, String imageId) {
-        return imageEntries(getRepository(repositoryId), Scope.RESTORABLE).stream()
-                .map(ImageEntry::wire)
-                .filter(i -> imageId.equals(i.get("id")))
-                .findFirst()
-                .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
-                        "Authorization failed or requested resource not found: image " + imageId));
-    }
-
-    private void update(String repositoryId, Consumer<StoredContainerRepository> change) {
+    private StoredContainerRepository update(String repositoryId, Consumer<StoredContainerRepository> change) {
         StoredContainerRepository r = getRepository(repositoryId);
         change.accept(r);
         repositories.put(repositoryId, r);
+        return r;
     }
 
     /**
@@ -667,11 +746,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             Map<String, Object> image = byDigest.computeIfAbsent(manifest.get().digest(), d -> newImage(r, manifest.get()));
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> versions = (List<Map<String, Object>>) image.get("versions");
-            Map<String, Object> v = new LinkedHashMap<>();
-            v.put("createdBy", r.getCreatedBy());
-            v.put("timeCreated", Objects.requireNonNullElse(r.getTimeLastPushed(), r.getTimeCreated()));
-            v.put("version", tag);
-            versions.add(v);
+            versions.add(versionEntry(r, tag));
             if (image.get("version") == null) {
                 image.put("version", tag);
                 image.put("displayName", r.getDisplayName() + ":" + tag);
@@ -687,7 +762,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             });
         }
         for (Manifest manifest : manifests.values()) {
-            manifest.childDigests().forEach(byDigest::remove);
+            manifest.childDigests().stream().filter(child -> !deleted.containsKey(child)).forEach(byDigest::remove);
         }
         List<ImageEntry> entries = new ArrayList<>();
         byDigest.forEach((digest, wire) -> {
