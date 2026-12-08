@@ -16,7 +16,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_MAX_REQUEST_SIZE` | `2048` | Max request body size in MB |
 | `FLOCI_OCI_STORAGE_MODE` | `memory` | `memory`, `persistent`, `hybrid`, or `wal` |
 | `FLOCI_OCI_STORAGE_PERSISTENT_PATH` | `./data` | Where persisted state is written |
-| `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE` | `false` | Reject unsigned requests with 401. `/health`, `/_floci/*`, the deprecated `/_floci-oci/*`, pre-authenticated requests (`/p/*`) and the OCIR registry protocol (`/v2/*` and its token endpoint) are always exempt |
+| `FLOCI_OCI_AUTH_REQUIRE_SIGNATURE` | `false` | Reject unsigned requests with 401. `/health`, `/_floci/*`, the deprecated `/_floci-oci/*`, pre-authenticated requests (`/p/*`) and the OCIR registry protocol (`/v2/*` and its token endpoint) are always exempt, and so is an unsigned CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) |
 | `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION` | `off` | Verify OCI request signatures: `off` (keyId parsed only), `known-keys` (security tokens and uploaded or trusted API keys must verify; unknown API keys pass unverified) or `strict` (every API key must be known and verify, and OCIR `docker login` takes an Identity auth token as its password). Failures are `401 NotAuthenticated`. See [Request signing](../services/identity.md#request-signing) |
 | `FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS` | – | Comma-separated PEM files (public, or unencrypted private) whose key verifies any keyId with that key's fingerprint, whatever tenancy and user it names. Bootstraps the first `UploadApiKey` in `strict` mode. An unreadable file stops startup |
 | `FLOCI_OCI_TLS_ENABLED` | `false` | Serve HTTPS + HTTP on the same port |

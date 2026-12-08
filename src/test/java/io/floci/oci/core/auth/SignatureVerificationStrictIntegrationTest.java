@@ -153,7 +153,8 @@ class SignatureVerificationStrictIntegrationTest {
             return Map.of(
                     "floci-oci.auth.signature-verification", "strict",
                     "floci-oci.auth.require-signature", "true",
-                    "floci-oci.auth.trusted-public-keys", TRUSTED_PUBLIC.toString());
+                    "floci-oci.auth.trusted-public-keys", TRUSTED_PUBLIC.toString(),
+                    "floci-oci.security.extra-cors-allowed-origins", "http://app.example");
         }
     }
 }
