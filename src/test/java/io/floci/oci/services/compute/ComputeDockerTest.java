@@ -400,6 +400,65 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(70)
+    void multipartUserDataIsApplied() throws Exception {
+        // Terraform's cloudinit_config (Go mime/multipart) frames parts with CRLF but writes each
+        // part's content as given, so the scripts keep LF line endings.
+        String body = String.join("\r\n",
+                "Content-Type: multipart/mixed; boundary=\"MIMEBOUNDARY\"",
+                "MIME-Version: 1.0",
+                "",
+                "--MIMEBOUNDARY",
+                "Content-Disposition: attachment; filename=\"setup.sh\"",
+                "Content-Transfer-Encoding: 7bit",
+                "Content-Type: text/x-shellscript",
+                "Mime-Version: 1.0",
+                "",
+                "#!/bin/sh\necho from-shell-part > /tmp/shell-part-marker\n",
+                "--MIMEBOUNDARY",
+                "Content-Transfer-Encoding: 7bit",
+                "Content-Type: text/cloud-config",
+                "Mime-Version: 1.0",
+                "",
+                "#cloud-config\nruncmd:\n  - echo from-multipart-runcmd > /tmp/multipart-runcmd-marker\n",
+                "--MIMEBOUNDARY--",
+                "");
+        String imageId = given().queryParam("compartmentId", compartment)
+                .queryParam("operatingSystem", "Oracle Linux").queryParam("operatingSystemVersion", "9")
+            .when().get("/20160918/images").then().statusCode(200).extract().path("[0].id");
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker-multipart");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+        instanceId = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+
+        String markers = "";
+        for (int i = 0; i < 120 && !markers.contains("from-multipart-runcmd"); i++) {
+            markers = docker("exec", container(), "sh", "-c",
+                    "cat /tmp/shell-part-marker /tmp/multipart-runcmd-marker 2>/dev/null");
+            if (!markers.contains("from-multipart-runcmd")) {
+                Thread.sleep(2000);
+            }
+        }
+        assertTrue(markers.contains("from-shell-part"), "the shell part ran: " + markers);
+        assertTrue(markers.contains("from-multipart-runcmd"), "the cloud-config part's runcmd ran: " + markers);
+        assertTrue(docker("exec", container(), "sh", "-c", "test -x /var/lib/cloud/instance/scripts/setup.sh && echo executable")
+                .contains("executable"), "the part keeps its Content-Disposition file name");
+        assertTrue(docker("exec", container(), "cat", "/var/log/cloud-init-output.log")
+                .contains("floci-oci: multipart user_data applied"));
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+    }
+
+    @Test
     @Order(100)
     void cleanUp() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {

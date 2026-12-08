@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,8 +33,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -275,7 +278,7 @@ class ComputeServiceTest {
         order.verify(manager).start(any(), eq(ComputeCatalog.IMAGES.get(0)), anyMap(), anyList());
         order.verify(network).setVnicPrivateIp(VNIC, "172.18.0.9");
         order.verify(manager).provision(any(), eq("opc"), eq("ssh-ed25519 AAAA test"));
-        order.verify(manager).runUserData(any(), eq(script));
+        order.verify(manager).runUserData(any(), aryEq(script.getBytes(StandardCharsets.UTF_8)));
         assertEquals("172.18.0.9", instance.getPrivateIp());
         assertEquals(Optional.of(instance.getId()), real.instanceAt("172.18.0.9").map(StoredInstance::getId));
 
@@ -293,10 +296,11 @@ class ComputeServiceTest {
 
         real.launch(details);
 
-        ArgumentCaptor<String> script = ArgumentCaptor.forClass(String.class);
-        verify(manager).runUserData(any(), script.capture());
-        assertTrue(script.getValue().startsWith("#!/bin/sh\n"));
-        assertTrue(script.getValue().contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
+        ArgumentCaptor<byte[]> captured = ArgumentCaptor.forClass(byte[].class);
+        verify(manager).runUserData(any(), captured.capture());
+        String script = new String(captured.getValue(), StandardCharsets.UTF_8);
+        assertTrue(script.startsWith("#!/bin/sh\n"));
+        assertTrue(script.contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
     }
 
     @Test
@@ -307,7 +311,81 @@ class ComputeServiceTest {
 
         real.launch(details);
 
-        verify(manager, never()).runUserData(any(), anyString());
+        verify(manager, never()).runUserData(any(), any(byte[].class));
+    }
+
+    @Test
+    void multipartUserDataRunsOnceWithEveryPart() {
+        String body = String.join("\r\n",
+                "Content-Type: multipart/mixed; boundary=\"MIMEBOUNDARY\"",
+                "MIME-Version: 1.0",
+                "",
+                "--MIMEBOUNDARY",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo from-shell-part > /tmp/shell-marker",
+                "--MIMEBOUNDARY",
+                "Content-Type: text/cloud-config",
+                "",
+                "#cloud-config",
+                "runcmd:",
+                "  - echo from-cloud-config > /tmp/marker",
+                "--MIMEBOUNDARY--",
+                "");
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        ArgumentCaptor<byte[]> captured = ArgumentCaptor.forClass(byte[].class);
+        verify(manager, times(1)).runUserData(any(), captured.capture());
+        String script = new String(captured.getValue(), StandardCharsets.UTF_8);
+        String shell = Base64.getEncoder().encodeToString(
+                "#!/bin/sh\r\necho from-shell-part > /tmp/shell-marker".getBytes(StandardCharsets.UTF_8));
+        assertTrue(script.contains(shell), script);
+        assertTrue(script.contains("sh -c 'echo from-cloud-config > /tmp/marker'"));
+    }
+
+    @Test
+    void gzippedScriptUserDataRunsUnchanged() throws Exception {
+        String script = "#!/bin/sh\necho zipped > /tmp/marker\n";
+        ByteArrayOutputStream zipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(zipped)) {
+            out.write(script.getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(zipped.toByteArray())));
+
+        real.launch(details);
+
+        verify(manager).runUserData(any(), aryEq(script.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void multipartUserDataWithOnlyUnsupportedPartsIsNotRun() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-include-url",
+                "",
+                "#include https://example.com/user-data",
+                "--XYZ",
+                "Content-Type: text/jinja2",
+                "",
+                "## template: jinja",
+                "--XYZ--",
+                "");
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+
+        real.launch(details);
+
+        verify(manager, never()).runUserData(any(), any(byte[].class));
     }
 
     @Test
@@ -512,7 +590,7 @@ class ComputeServiceTest {
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptInterrupted = new CountDownLatch(1);
-            when(manager.runUserData(any(), anyString())).thenAnswer(call -> {
+            when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
                 scriptStarted.countDown();
                 try {
                     new CountDownLatch(1).await(30, TimeUnit.SECONDS);
@@ -540,7 +618,7 @@ class ComputeServiceTest {
             String workRequestId = async.terminate(id, null, null);
             awaitState(async, id, "TERMINATED");
             assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
-            verify(manager, times(1)).runUserData(any(), anyString());
+            verify(manager, times(1)).runUserData(any(), any(byte[].class));
         } finally {
             pool.shutdownNow();
         }
@@ -555,7 +633,7 @@ class ComputeServiceTest {
                     ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptEnded = new CountDownLatch(1);
-            when(manager.runUserData(any(), anyString())).thenAnswer(call -> {
+            when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
                 scriptStarted.countDown();
                 try {
                     new CountDownLatch(1).await(30, TimeUnit.SECONDS);
@@ -603,12 +681,6 @@ class ComputeServiceTest {
         assertEquals(List.of("instance " + id), mock.resourcesUsing("ocid1.nsg.oc1.iad.x"));
         mock.terminate(id, null, null);
         assertEquals(List.of(), mock.resourcesUsing(SUBNET));
-    }
-
-    @Test
-    void userDataIsDecodedFromBase64() {
-        assertEquals("#!/bin/sh\n", ComputeService.decodeUserData("IyEvYmluL3NoCg=="));
-        assertEquals("#!/bin/sh", ComputeService.decodeUserData("#!/bin/sh"), "a value that is not base64 is kept");
     }
 
     // ── Secondary VNICs and compartment moves ─────────────────────────────────

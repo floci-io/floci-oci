@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -166,8 +167,127 @@ class ComputeCloudConfigTest {
     void unreadableConfigIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> ComputeCloudConfig.toScript("#cloud-config\n- a\n- b\n", "opc"));
         assertThrows(IllegalArgumentException.class, () -> ComputeCloudConfig.toScript("#cloud-config\nkey: [unclosed\n", "opc"));
-        assertThrows(IllegalArgumentException.class,
-                () -> ComputeCloudConfig.toScript("#cloud-config\nruncmd: {a: b}\n", "opc"));
         assertEquals(List.of(), ComputeCloudConfig.toScript("#cloud-config\n", "opc").ignored());
+    }
+
+    @Test
+    void aModuleOfTheWrongShapeIsLeftOutAndTheOthersStillApply(@TempDir Path dir) throws Exception {
+        Path written = dir.resolve("written");
+        ComputeCloudConfig.Script script = ComputeCloudConfig.toScript(String.join("\n",
+                "#cloud-config",
+                "runcmd: {a: b}",
+                "write_files:",
+                "  - path: " + written,
+                "    content: still",
+                ""), "opc");
+
+        assertEquals(List.of("runcmd (#cloud-config runcmd must be a list)"), script.ignored());
+        String output = run(script.text());
+        assertTrue(output.contains("floci-oci: #cloud-config runcmd must be a list; runcmd was not applied"), output);
+        assertEquals("still", Files.readString(written));
+    }
+
+    @Test
+    void mergeLetsALaterPartReplaceATopLevelKeyWhole() {
+        Map<String, Object> merged = ComputeCloudConfig.merge(List.of(
+                ComputeCloudConfig.parse("runcmd: [a]\nfinal_message: one\napt: {sources: {x: 1}, proxy: p}\n"),
+                ComputeCloudConfig.parse("runcmd: [b]\napt: {sources: {y: 2}}\npackages: [git]\n")));
+
+        assertEquals(List.of("b"), merged.get("runcmd"));
+        assertEquals("one", merged.get("final_message"));
+        assertEquals(Map.of("sources", Map.of("y", 2)), merged.get("apt"),
+                "dict(replace) takes the later mapping whole, as cloud-init's default part merger does");
+        assertEquals(List.of("git"), merged.get("packages"));
+        assertEquals(Map.of(), ComputeCloudConfig.merge(List.of()));
+    }
+
+    @Test
+    void aMultipartScriptRunsBoothooksThenModulesThenPartsThenRuncmd() {
+        Map<String, Object> config = ComputeCloudConfig.parse(String.join("\n",
+                "write_files:",
+                "  - path: /etc/early",
+                "    content: early",
+                "  - path: /etc/late",
+                "    content: late",
+                "    defer: true",
+                "runcmd:",
+                "  - echo runcmd",
+                "final_message: done",
+                ""));
+        ComputeUserData.Part boothook = new ComputeUserData.Part("text/cloud-boothook", "part-001",
+                "#!/bin/sh\necho boothook\n".getBytes(StandardCharsets.UTF_8));
+        ComputeUserData.Part shell = new ComputeUserData.Part("text/x-shellscript", "setup.sh",
+                "#!/bin/sh\necho shell\n".getBytes(StandardCharsets.UTF_8));
+
+        String script = ComputeCloudConfig.toScript(config, List.of(boothook), List.of(shell), "opc").text();
+
+        int hook = script.indexOf("/var/lib/cloud/instance/boothooks/part-001");
+        int early = script.indexOf("/etc/early");
+        int late = script.indexOf("/etc/late");
+        int part = script.indexOf("/var/lib/cloud/instance/scripts/setup.sh");
+        int runcmd = script.indexOf("sh -c 'echo runcmd'");
+        assertTrue(hook > 0 && hook < early && early < late && late < part && part < runcmd, script);
+        assertTrue(script.indexOf("echo 'done'") > runcmd);
+        assertTrue(script.contains("chmod 700 '/var/lib/cloud/instance/scripts/setup.sh'"));
+        assertTrue(script.endsWith("echo 'floci-oci: multipart user_data applied'\n"));
+    }
+
+    @Test
+    void theWrapperOutputIsTheSameAsTheOverloadWithNoParts() {
+        assertEquals(ComputeCloudConfig.toScript(CONFIG, "opc").text(),
+                ComputeCloudConfig.toScript(ComputeCloudConfig.parse(CONFIG), List.of(), List.of(), "opc").text());
+        assertTrue(script().contains("echo 'floci-oci: applying #cloud-config'"));
+    }
+
+    @Test
+    void aFailingPartIsReportedAndTheNextPartStillRuns(@TempDir Path dir) throws Exception {
+        Path marker = dir.resolve("marker");
+        ComputeUserData.Part failing = new ComputeUserData.Part("text/x-shellscript", "part-001",
+                "#!/bin/sh\nexit 7\n".getBytes(StandardCharsets.UTF_8));
+        ComputeUserData.Part next = new ComputeUserData.Part("text/x-shellscript", "part-002",
+                ("echo ran > " + marker + "\n").getBytes(StandardCharsets.UTF_8));
+        String script = ComputeCloudConfig.toScript(Map.of(), List.of(), List.of(failing, next), "opc").text()
+                .replace("/var/lib/cloud/instance/scripts", dir.toString());
+
+        String output = run(script);
+
+        assertTrue(output.contains("floci-oci: user_data part part-001 failed with exit 7"), output);
+        assertEquals("ran\n", Files.readString(marker), "a part without #! runs with sh: " + output);
+    }
+
+    @Test
+    void aPartReplacesASymbolicLinkAtItsPathInsteadOfWritingThroughIt(@TempDir Path dir) throws Exception {
+        Path target = dir.resolve("target");
+        Files.writeString(target, "keep");
+        Path scripts = Files.createDirectory(dir.resolve("scripts"));
+        Files.createSymbolicLink(scripts.resolve("part-001"), target);
+        Path marker = dir.resolve("marker");
+        ComputeUserData.Part part = new ComputeUserData.Part("text/x-shellscript", "part-001",
+                ("#!/bin/sh\necho ran > " + marker + "\n").getBytes(StandardCharsets.UTF_8));
+        String script = ComputeCloudConfig.toScript(Map.of(), List.of(), List.of(part), "opc").text()
+                .replace("/var/lib/cloud/instance/scripts", scripts.toString());
+
+        String output = run(script);
+
+        assertEquals("keep", Files.readString(target), output);
+        assertFalse(Files.isSymbolicLink(scripts.resolve("part-001")), output);
+        assertEquals("ran\n", Files.readString(marker), output);
+    }
+
+    @Test
+    void aPartThatCannotBeWrittenDoesNotRun(@TempDir Path dir) throws Exception {
+        Path scripts = Files.createDirectory(dir.resolve("scripts"));
+        Files.createDirectory(scripts.resolve("part-001"));
+        Path marker = dir.resolve("marker");
+        ComputeUserData.Part part = new ComputeUserData.Part("text/x-shellscript", "part-001",
+                ("#!/bin/sh\necho ran > " + marker + "\n").getBytes(StandardCharsets.UTF_8));
+        String script = ComputeCloudConfig.toScript(Map.of(), List.of(), List.of(part), "opc").text()
+                .replace("/var/lib/cloud/instance/scripts", scripts.toString());
+
+        String output = run(script);
+
+        assertTrue(output.contains("floci-oci: user_data part part-001 could not be written; exit"), output);
+        assertFalse(output.contains("failed with exit"), output);
+        assertFalse(Files.exists(marker), output);
     }
 }
