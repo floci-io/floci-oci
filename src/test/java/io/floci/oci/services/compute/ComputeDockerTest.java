@@ -54,6 +54,7 @@ class ComputeDockerTest {
     private Path key;
     private String instanceId;
     private String vnicId;
+    private Boolean dockerDesktop;
     private String volumeId;
     private String attachmentId;
 
@@ -538,11 +539,12 @@ class ComputeDockerTest {
     }
 
     private void assumeMetadataKnowsTheGuestByAddress() throws Exception {
-        String answer = docker("exec", container(), "curl", "-s", "-H", "Authorization: Bearer Oracle",
-                "http://host.docker.internal:" + RestAssured.port + "/opc/v2/instance/id");
-        assumeFalse(answer.contains("No compute instance has the address"),
+        if (dockerDesktop == null) {
+            dockerDesktop = docker("info", "--format", "{{.OperatingSystem}}").contains("Docker Desktop");
+        }
+        assumeFalse(dockerDesktop,
                 "the metadata service sees every guest as one address when floci-oci runs on a Docker Desktop host"
-                        + " (docs/services/compute.md); run floci-oci in a container to cover it: " + answer.trim());
+                        + " (docs/services/compute.md); run floci-oci in a container to cover it");
     }
 
     private static boolean commandExists(String command) {
