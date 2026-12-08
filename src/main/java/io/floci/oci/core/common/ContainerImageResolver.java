@@ -10,6 +10,12 @@ import java.util.Optional;
  */
 public interface ContainerImageResolver {
 
+    /**
+     * The reference the Docker daemon should pull for {@code image}.
+     *
+     * @throws ImageUnavailableException when the resolver owns the image but its registry would not
+     *         serve it, as a real pull of a removed tag or a deleted image fails
+     */
     String pullable(String image);
 
     /**
@@ -23,5 +29,13 @@ public interface ContainerImageResolver {
     }
 
     record RegistryMirror(List<String> hosts, String endpoint, String pathPrefix) {
+    }
+
+    /** An image reference its registry answers as unknown; the workload fails as on a failed pull. */
+    final class ImageUnavailableException extends RuntimeException {
+
+        public ImageUnavailableException(String message) {
+            super(message);
+        }
     }
 }

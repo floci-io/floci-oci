@@ -9,7 +9,7 @@ stored in one shared `registry:2` sidecar container.
 | Area | Operations |
 |---|---|
 | Repositories | CreateContainerRepository, GetContainerRepository, ListContainerRepositories, UpdateContainerRepository, DeleteContainerRepository, ChangeContainerRepositoryCompartment |
-| Images | ListContainerImages, GetContainerImage, DeleteContainerImage |
+| Images | ListContainerImages, GetContainerImage, DeleteContainerImage, RemoveContainerVersion, RestoreContainerImage |
 | Configuration | GetContainerConfiguration, UpdateContainerConfiguration |
 | Data plane | `docker login`, `docker push`, `docker pull`, and every repository operation of the Registry HTTP API V2 (`/v2/<namespace>/<repository>/manifests`, `blobs`, `tags`) |
 
@@ -28,15 +28,48 @@ stored in one shared `registry:2` sidecar container.
   was pushed. An image is one manifest digest; its tags are its `versions`. Image OCIDs are
   derived from the repository and the digest, so they stay the same across restarts.
 - An image whose tag moved to a newer push stays listed, untagged, as
-  `<repository>:unknown@<digest>`, until it is deleted.
+  `<repository>:unknown@<digest>`, until it is deleted. An image whose versions were all removed
+  is named after the last one instead, `<repository>:<version>@<digest>`.
 - A multi-platform image (an OCI image index or Docker manifest list) is one image. Its layers
   and `layersSizeInBytes` are those of its platform manifests, which are not listed on their
-  own and are deleted with it.
+  own and are deleted with it when the repository is deleted.
 - When the registry cannot be reached or answers with an error, image reads and deletes fail
   with `503 ExternalServerUnreachable` or `503 ExternalServerInvalidResponse`, and a repository
   whose images could not be deleted is kept.
-- RemoveContainerVersion and RestoreContainerImage answer `501 MethodNotImplemented`:
-  the registry API cannot remove one tag from a manifest.
+- RemoveContainerVersion untags one version of an image. The registry API cannot delete a tag,
+  so the tag stays in the registry sidecar but is hidden: it is gone from the image's `versions`,
+  from `/v2/.../tags/list` (whose `n` and `last` paging counts only visible tags), and a manifest
+  request by that tag answers `404 MANIFEST_UNKNOWN`.
+  Pushing the tag again brings it back. A version the image does not have is
+  `404 NotAuthorizedOrNotFound`.
+- DeleteContainerImage is a soft delete. The image becomes `DELETED` and its tags are hidden the
+  same way, and a manifest request by its digest answers `404 MANIFEST_UNKNOWN`. GetContainerImage
+  still returns it; ListContainerImages leaves it out unless asked for `lifecycleState=DELETED`,
+  and repository image counts and sizes leave it out. Its manifest, layers and tags stay in the
+  sidecar. Deleting the repository deletes its manifests, but the sidecar runs no garbage
+  collection, so layer disk space comes back only when the emulator state is reset. Pushing the same
+  manifest again makes it `AVAILABLE`, with the pushed tag and the tags the delete hid, as a restore
+  would.
+- While an image is `DELETED`, the registry keeps what a restore needs. A manifest `DELETE` by its
+  digest, its hidden tags or the platform manifests of a deleted image index answers
+  `404 MANIFEST_UNKNOWN`, and an image index that refers to a deleted image is refused with
+  `400 MANIFEST_BLOB_UNKNOWN`, as the registry refuses an index whose manifest is missing. Restore
+  the image, or push it again, first. Manifest pushes and deletes take turns with the image
+  actions, so an action never acts on a push that is still being recorded.
+- The hiding applies to workloads too. A container instance whose image is a removed tag or a
+  deleted image fails (`FAILED`, with the reason in `lifecycleDetails`), and invoking such a
+  function answers `500` naming the image, as a failed pull would. OKE nodes are the exception:
+  their containerd pulls straight from the registry sidecar through a mirror, so a pod can still
+  pull a removed tag or a deleted image's digest.
+- A `DELETED` image can be restored for 48 hours. After that it is permanently removed, as in
+  OCI: GetContainerImage and RestoreContainerImage answer `404 NotAuthorizedOrNotFound` and
+  `lifecycleState=DELETED` listings leave it out.
+- RestoreContainerImage brings a `DELETED` image back as `AVAILABLE` with the tags the delete hid,
+  as long as they were not pushed elsewhere since; with `version`, the manifest is also tagged as
+  that version in the registry. Restoring an image that is not `DELETED` is `409 IncorrectState`.
+- GetContainerImage, RemoveContainerVersion and RestoreContainerImage return an `etag` derived from
+  the image's digest, state and versions, and for a `DELETED` image the time it was deleted; DeleteContainerImage, RemoveContainerVersion and
+  RestoreContainerImage honor `if-match` (`412 NoEtagMatch`).
 
 ## Pushing and pulling
 
@@ -60,7 +93,8 @@ docker push iad.ocir.localhost.floci.io:4599/floci-local/project/app:v1
 - A push into a repository that does not exist is refused with `NAME_UNKNOWN`, unless the
   tenancy's container configuration has `isRepositoryCreatedOnFirstPush: true`. Then a
   private repository is created in the root compartment.
-- An immutable repository refuses manifest pushes with `DENIED`.
+- An immutable repository refuses manifest pushes with `DENIED`, and a RestoreContainerImage there
+  that names a `version` with `409 Conflict` (a restore without one still works).
 - A cross-repository blob mount (`POST .../blobs/uploads/?mount=<digest>&from=<namespace>/<repository>`)
   is performed when the login may read `from`'s namespace, which in `strict` mode means the same
   tenancy as the destination. Otherwise the mount is ignored and a plain upload session is opened

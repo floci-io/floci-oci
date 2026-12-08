@@ -36,11 +36,13 @@ class ArtifactsDockerTest {
 
     private static final String HOST = "iad.ocir.localhost.floci.io";
     private static final String REPOSITORY = "docker-it/app";
+    private static final String MANIFEST_TYPE = "application/vnd.docker.distribution.manifest.v2+json";
     private static final byte[] LAYER = "floci-oci layer".getBytes(StandardCharsets.UTF_8);
     private static final byte[] CONFIG = "{\"architecture\":\"amd64\",\"os\":\"linux\"}".getBytes(StandardCharsets.UTF_8);
 
     private String compartment;
     private String namespace;
+    private String manifest;
     private String manifestDigest;
     private String imageId;
 
@@ -103,7 +105,7 @@ class ArtifactsDockerTest {
 
         pushBlob(LAYER);
         pushBlob(CONFIG);
-        String manifest = "{\"schemaVersion\":2,"
+        manifest = "{\"schemaVersion\":2,"
                 + "\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\","
                 + "\"config\":{\"mediaType\":\"application/vnd.docker.container.image.v1+json\",\"size\":"
                 + CONFIG.length + ",\"digest\":\"" + sha256(CONFIG) + "\"},"
@@ -145,12 +147,92 @@ class ArtifactsDockerTest {
             .then().statusCode(404).body("errors[0].code", equalTo("NAME_UNKNOWN"));
     }
 
+    private String manifestPath(String reference) {
+        return "/v2/" + namespace + "/" + REPOSITORY + "/manifests/" + reference;
+    }
+
     @Test
     @Order(5)
-    void deleteImageThenCleanUp() {
+    void removeVersionHidesTheTagFromBothPlanes() {
+        registry().contentType(MANIFEST_TYPE).body(manifest)
+            .when().put(manifestPath("v2"))
+            .then().statusCode(201).header("Docker-Content-Digest", equalTo(manifestDigest));
+        String etag = given().when().get("/20160918/container/images/" + imageId)
+            .then().statusCode(200)
+                .body("versions.version", containsInAnyOrder("v1", "v2"))
+                .extract().header("etag");
+
+        given().contentType("application/json").header("if-match", etag).body(Map.of("version", "v2"))
+            .when().post("/20160918/container/images/" + imageId + "/actions/removeVersion")
+            .then().statusCode(200)
+                .header("etag", allOf(notNullValue(), not(equalTo(etag))))
+                .header("opc-request-id", notNullValue())
+                .body("versions.version", contains("v1"))
+                .body("displayName", equalTo(REPOSITORY + ":v1"));
+
+        registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
+            .then().statusCode(200).body("tags", contains("v1"));
+        registry().queryParam("n", 1).when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
+            .then().statusCode(200).body("tags", contains("v1")).header("Link", nullValue());
+        registry().accept(MANIFEST_TYPE).when().get(manifestPath("v2"))
+            .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
+        registry().accept(MANIFEST_TYPE).when().get(manifestPath("v1"))
+            .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
+    }
+
+    @Test
+    @Order(6)
+    void deleteImageIsSoft() {
         given().when().delete("/20160918/container/images/" + imageId).then().statusCode(204);
-        registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/manifests/" + manifestDigest)
-            .then().statusCode(404);
+
+        given().when().get("/20160918/container/images/" + imageId)
+            .then().statusCode(200)
+                .body("lifecycleState", equalTo("DELETED"))
+                .body("versions", empty())
+                .body("displayName", equalTo(REPOSITORY + ":v1@" + manifestDigest));
+        given().queryParam("compartmentId", compartment).queryParam("repositoryName", REPOSITORY)
+            .when().get("/20160918/container/images")
+            .then().statusCode(200).body("items", empty());
+        given().queryParam("compartmentId", compartment).queryParam("repositoryName", REPOSITORY)
+                .queryParam("lifecycleState", "DELETED")
+            .when().get("/20160918/container/images")
+            .then().statusCode(200).body("items.id", contains(imageId));
+        registry().accept(MANIFEST_TYPE).when().get(manifestPath(manifestDigest))
+            .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
+        registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
+            .then().statusCode(200).body("tags", empty());
+    }
+
+    @Test
+    @Order(7)
+    void restoreWithANewVersionMakesItPullableAgain() {
+        given().contentType("application/json").body(Map.of("version", "v3"))
+            .when().post("/20160918/container/images/" + imageId + "/actions/restore")
+            .then().statusCode(200)
+                .header("etag", notNullValue())
+                .body("lifecycleState", equalTo("AVAILABLE"))
+                .body("versions.version", containsInAnyOrder("v1", "v3"));
+
+        given().contentType("application/json").body(Map.of())
+            .when().post("/20160918/container/images/" + imageId + "/actions/restore")
+            .then().statusCode(409).body("code", equalTo("IncorrectState"));
+        for (String tag : new String[] {"v1", "v3"}) {
+            registry().accept(MANIFEST_TYPE).when().get(manifestPath(tag))
+                .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
+        }
+        registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
+            .then().statusCode(200).body("tags", containsInAnyOrder("v1", "v3"));
+        String tagsPath = "/v2/" + namespace + "/" + REPOSITORY + "/tags/list";
+        registry().queryParam("n", 1).when().get(tagsPath)
+            .then().statusCode(200).body("tags", contains("v1"))
+                .header("Link", equalTo("<" + tagsPath + "?n=1&last=v1>; rel=\"next\""));
+        registry().queryParam("n", 1).queryParam("last", "v1").when().get(tagsPath)
+            .then().statusCode(200).body("tags", contains("v3")).header("Link", nullValue());
+    }
+
+    @Test
+    @Order(8)
+    void cleanUp() {
         // Stops the registry sidecar via Resettable.
         given().post("/_floci-oci/state/reset").then().statusCode(200);
     }

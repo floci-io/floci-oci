@@ -2,15 +2,18 @@ package io.floci.oci.services.artifacts;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.ContainerImageResolver.ImageUnavailableException;
 import io.floci.oci.core.common.ContainerImageResolver.RegistryMirror;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
+import io.floci.oci.services.artifacts.model.StoredDeletedImage;
 import io.floci.oci.services.objectstorage.ObjectStorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -164,6 +167,65 @@ class ArtifactsServiceTest {
     }
 
     @Test
+    void mockModeImageActionsAreNotFound() {
+        String id = service.imageId(create("app"), "sha256:abc");
+        assertEquals(404, assertThrows(OciException.class, () -> service.removeVersion(id, "v1", null))
+                .getHttpStatus());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.restoreImage(id, null, null)).getCode());
+        assertEquals("NotAuthorizedOrNotFound", assertThrows(OciException.class,
+                () -> service.deleteImage(id, null)).getCode());
+    }
+
+    @Test
+    void removeVersionWithoutAVersionIsMissingParameter() {
+        assertEquals("MissingParameter", assertThrows(OciException.class,
+                () -> service.removeVersion("ocid1.containerimage.oc1.iad.0.x", " ", null)).getCode());
+    }
+
+    @Test
+    void tagPagesCountOnlyVisibleTags() {
+        List<String> tags = List.of("d", "b", "a", "c");
+        assertEquals(new OcirRegistryResource.TagPage(List.of("a", "c"), "c"),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(2, null)));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("d"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(2, "c")));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("c", "d"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), new OcirRegistryResource.TagPaging(null, "a")));
+        assertEquals(new OcirRegistryResource.TagPage(List.of("d", "a", "c"), null),
+                OcirRegistryResource.pageTags(tags, Set.of("b"), null));
+        assertEquals(new OcirRegistryResource.TagPage(List.of(), null),
+                OcirRegistryResource.pageTags(List.of("b"), Set.of("b"), new OcirRegistryResource.TagPaging(1, null)));
+    }
+
+    @Test
+    void tagListPagingReadsAPositiveSizeAndLast() {
+        assertEquals(new OcirRegistryResource.TagPaging(2, "x"), OcirRegistryResource.TagPaging.of("last=x&n=2"));
+        assertEquals(new OcirRegistryResource.TagPaging(null, "x"), OcirRegistryResource.TagPaging.of("n=0&last=x"));
+        assertNull(OcirRegistryResource.TagPaging.of("n=abc"));
+        assertNull(OcirRegistryResource.TagPaging.of("other=1"));
+        assertNull(OcirRegistryResource.TagPaging.of(null));
+    }
+
+    @Test
+    void tagListLinkUsesTheClientRepository() {
+        assertEquals("</v2/ns/app/tags/list?last=v1&n=1>; rel=\"next\"", OcirRegistryResource.clientLink(
+                "</v2/iad/ns/app/tags/list?last=v1&n=1>; rel=\"next\"", "iad/ns/app", "ns/app"));
+    }
+
+    @Test
+    void imageEtagIsDeterministicFromDigestStateAndVersions() {
+        Map<String, Object> image = Map.of("digest", "sha256:abc", "lifecycleState", "AVAILABLE",
+                "versions", List.of(Map.of("version", "v1")));
+        assertEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "AVAILABLE", "versions", List.of(Map.of("version", "v1")))));
+        assertNotEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "DELETED", "versions", List.of(Map.of("version", "v1")))));
+        assertNotEquals(service.imageEtag(image), service.imageEtag(Map.of("digest", "sha256:abc",
+                "lifecycleState", "AVAILABLE", "versions", List.of())));
+    }
+
+    @Test
     void backendPathIsPrefixedByRegionAndNamespace() {
         assertEquals("iad/testns/project/app", service.backendRepository(create("project/app")));
     }
@@ -184,6 +246,42 @@ class ArtifactsServiceTest {
         assertEquals("localhost:5201/phx/testns/app@sha256:abc",
                 real.pullable("us-phoenix-1.ocir.io/testns/app@sha256:abc"));
         verify(registry, times(2)).ensureReady();
+    }
+
+    @Test
+    void workloadPullsOfARemovedTagOrADeletedImageAreRefused() {
+        ArtifactsRegistryManager registry = mock(ArtifactsRegistryManager.class);
+        when(registry.hostPort()).thenReturn(5201);
+        when(config.services().artifacts().mock()).thenReturn(false);
+        InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
+        ArtifactsService real = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage,
+                registry);
+        StoredContainerRepository repository = repository("repo", "2026-01-01T00:00:00Z");
+        repository.setDisplayName("project/app");
+        repository.getHiddenTags().put("v1", "sha256:aaa");
+        repository.getHiddenTags().put("latest", "sha256:bbb");
+        repository.getDeletedImages().put("sha256:bbb",
+                new StoredDeletedImage("2026-01-01T00:00:00Z", List.of("latest"), "latest", List.of()));
+        repositories.put("repo", repository);
+
+        for (String image : List.of("iad.ocir.io/testns/project/app:v1", "iad.ocir.io/testns/project/app",
+                "iad.ocir.io/testns/project/app@sha256:bbb")) {
+            ImageUnavailableException e = assertThrows(ImageUnavailableException.class,
+                    () -> real.pullable(image), image);
+            assertTrue(e.getMessage().contains("was removed from project/app"), e.getMessage());
+        }
+        assertEquals("localhost:5201/iad/testns/project/app:v2", real.pullable("iad.ocir.io/testns/project/app:v2"));
+        assertEquals("localhost:5201/iad/testns/project/app@sha256:aaa",
+                real.pullable("iad.ocir.io/testns/project/app@sha256:aaa"));
+        assertEquals("localhost:5201/iad/testns/other:v1", real.pullable("iad.ocir.io/testns/other:v1"));
+        verify(registry, times(3)).ensureReady();
+
+        repository.getHiddenTags().clear();
+        repository.getDeletedImages().clear();
+        repositories.put("repo", repository);
+        assertEquals("localhost:5201/iad/testns/project/app:v1", real.pullable("iad.ocir.io/testns/project/app:v1"));
+        assertEquals("localhost:5201/iad/testns/project/app@sha256:bbb",
+                real.pullable("iad.ocir.io/testns/project/app@sha256:bbb"));
     }
 
     @Test

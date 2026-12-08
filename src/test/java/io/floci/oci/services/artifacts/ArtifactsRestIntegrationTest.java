@@ -6,6 +6,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -91,6 +92,43 @@ class ArtifactsRestIntegrationTest {
             .then().statusCode(200)
                 .body("items", empty())
                 .body("remainingItemsCount", equalTo(0));
+    }
+
+    @Test
+    void removeVersionWithoutAVersionIsMissingParameter() {
+        given().contentType("application/json").body(Map.of())
+            .when().post("/20160918/container/images/ocid1.containerimage.oc1.iad.0.missing/actions/removeVersion")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"));
+    }
+
+    @Test
+    void restoreWithABlankOrNonStringVersionIsInvalidParameter() {
+        String path = "/20160918/container/images/ocid1.containerimage.oc1.iad.0.missing/actions/restore";
+        for (Object version : new Object[] {"", " ", 42, List.of("v1"), true}) {
+            given().contentType("application/json").body(Map.of("version", version))
+                .when().post(path)
+                .then().statusCode(400)
+                    .header("opc-request-id", notNullValue())
+                    .body("code", equalTo("InvalidParameter"));
+        }
+    }
+
+    @Test
+    void imageActionsAreNotFoundInMockMode() {
+        String path = "/20160918/container/images/ocid1.containerimage.oc1.iad.0.missing";
+        given().contentType("application/json").body(Map.of("version", "v1"))
+            .when().post(path + "/actions/removeVersion")
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().contentType("application/json").body(Map.of())
+            .when().post(path + "/actions/restore")
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().queryParam("compartmentId", compartment).queryParam("lifecycleState", "DELETED")
+            .when().get("/20160918/container/images")
+            .then().statusCode(200).body("items", empty());
     }
 
     @Test
