@@ -6,7 +6,8 @@ package io.floci.oci.core.auth;
  *
  * <p>{@code verified} is true only when {@link RequestAuthenticator} checked the request signature
  * against a known public key: an uploaded API key, a trusted public key, or a security token's
- * {@code jwk} claim. With {@code floci-oci.auth.signature-verification=off}, and for callers whose key
+ * {@code jwk} claim, or when {@link SigV4Authenticator} checked an S3 Compatibility API request against
+ * its Customer Secret Key. With {@code floci-oci.auth.signature-verification=off}, and for callers whose key
  * is unknown in {@code known-keys} mode, the caller is only parsed and {@code verified} stays false.
  * {@code fingerprint} is null for callers that do not sign with an API key.
  */
@@ -23,7 +24,7 @@ public record AuthContext(String tenancyId, String userId, String fingerprint, P
         return new AuthContext(tenancyId, userId, null, PrincipalKind.SECURITY_TOKEN, false);
     }
 
-    /** A caller named by other means, such as an S3 access key, whose request is never verified. */
+    /** A caller named by other means, such as an S3 access key, not verified yet. */
     public static AuthContext unknown(String tenancyId, String userId) {
         return new AuthContext(tenancyId, userId, null, PrincipalKind.UNKNOWN, false);
     }

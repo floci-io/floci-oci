@@ -6,13 +6,29 @@ import java.util.regex.Pattern;
 
 /**
  * Resolves an Amazon S3 Compatibility API access key (the {@code id} of an Identity Customer Secret
- * Key) to the tenancy and user that own it, so S3 requests partition like OCI-signed ones. The
- * SigV4 signature itself is never verified: a Customer Secret Key's secret is not stored, so there is
- * nothing to verify it with.
+ * Key) to the tenancy and user that own it, so S3 requests partition like OCI-signed ones, and to the
+ * secret {@link SigV4Authenticator} verifies the SigV4 signature with. A key created before secrets
+ * were stored resolves without one.
  */
 public interface AccessKeyResolver {
 
-    Optional<AuthContext> resolve(String accessKey);
+    Optional<ResolvedAccessKey> resolve(String accessKey);
+
+    /**
+     * An active access key: the caller it names, not verified yet, and its secret, or null for a key
+     * created before floci-oci stored secrets.
+     */
+    record ResolvedAccessKey(AuthContext caller, String secret) {
+
+        public boolean hasSecret() {
+            return secret != null && !secret.isEmpty();
+        }
+
+        @Override
+        public String toString() {
+            return "ResolvedAccessKey[caller=" + caller + ", secret=" + (hasSecret() ? "****" : "none") + "]";
+        }
+    }
 
     /**
      * OCI's S3 Compatibility API host, {@code <namespace>.compat.objectstorage.<region>.<domain>}

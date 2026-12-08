@@ -43,8 +43,8 @@ class SignatureVerificationStrictIntegrationTest {
      * | openssl md5 -c} gives its fingerprint.
      */
     private static final Path TRUSTED_PUBLIC = Path.of("src/test/resources/auth/trusted-key.pub").toAbsolutePath();
-    private static final String TRUSTED_FINGERPRINT = "99:15:47:c3:c4:58:86:82:f2:f2:8c:38:27:5b:6a:36";
-    private static final PrivateKey TRUSTED = privateKey("/auth/trusted-key.pem");
+    static final String TRUSTED_FINGERPRINT = "99:15:47:c3:c4:58:86:82:f2:f2:8c:38:27:5b:6a:36";
+    static final PrivateKey TRUSTED = privateKey("/auth/trusted-key.pem");
     private static final String NOT_VERIFIED =
             "The required authentication information was not provided or was incorrect: ";
 
@@ -60,7 +60,7 @@ class SignatureVerificationStrictIntegrationTest {
     @Inject
     SecurityTokenAuthority tokens;
 
-    private static OciRequestSigner trustedAs(String userId) {
+    static OciRequestSigner trustedAs(String userId) {
         return OciRequestSigner.of(TENANCY + "/" + userId + "/" + TRUSTED_FINGERPRINT, TRUSTED);
     }
 

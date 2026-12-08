@@ -1,7 +1,9 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.oci.core.auth.SigV4Canonicalizer;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.common.S3ErrorResponse;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredMultipartUpload;
 import io.floci.oci.services.objectstorage.model.StoredOsObject;
@@ -28,6 +30,7 @@ import org.xml.sax.SAXException;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +46,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * The Amazon S3 Compatibility API (Object/Tasks/s3compatibleapi.htm), path style, over the same
@@ -106,7 +108,7 @@ public class S3CompatResource {
     @Path("/{bucket}")
     @Consumes(MediaType.WILDCARD)
     public Response putBucket(@PathParam("namespace") String namespace, @PathParam("bucket") String bucket,
-                              @Context UriInfo uri, InputStream body) {
+                              @Context UriInfo uri, @Context HttpHeaders headers, InputStream body) {
         return s3("/" + bucket, () -> {
             service.requireNamespace(namespace);
             Response unsupported = unsupportedSubresource(uri, Set.of("tagging"), "/" + bucket);
@@ -115,7 +117,7 @@ public class S3CompatResource {
             }
             if (has(uri, "tagging")) {
                 Map<String, String> tags = new LinkedHashMap<>();
-                Document doc = S3Xml.parse(readAll(body));
+                Document doc = S3Xml.parse(readAll(headers, uri, body));
                 Element tagSet = S3Xml.children(doc.getDocumentElement(), "TagSet").stream().findFirst().orElse(null);
                 if (tagSet != null) {
                     for (Element tag : S3Xml.children(tagSet, "Tag")) {
@@ -125,6 +127,7 @@ public class S3CompatResource {
                 service.updateBucket(namespace, bucket, null, null, null, tags, null, null, null);
                 return Response.noContent().build();
             }
+            verifyUnread(headers, uri, body);
             String compartment = (String) service.namespaceMetadata(namespace).get("defaultS3CompartmentId");
             service.createBucket(namespace, bucket, compartment, null, null, null, null, null, null, null);
             return Response.ok().header("Location", "/" + bucket).build();
@@ -204,13 +207,13 @@ public class S3CompatResource {
     @Path("/{bucket}")
     @Consumes(MediaType.WILDCARD)
     public Response postBucket(@PathParam("namespace") String namespace, @PathParam("bucket") String bucket,
-                               @Context UriInfo uri, InputStream body) {
+                               @Context UriInfo uri, @Context HttpHeaders headers, InputStream body) {
         return s3("/" + bucket, () -> {
             service.requireNamespace(namespace);
             if (!has(uri, "delete")) {
                 return error(400, "InvalidRequest", "Unsupported bucket POST", "/" + bucket);
             }
-            Document doc = S3Xml.parse(readAll(body));
+            Document doc = S3Xml.parse(readAll(headers, uri, body));
             String quietText = S3Xml.childText(doc.getDocumentElement(), "Quiet");
             boolean quiet = quietText != null && "true".equalsIgnoreCase(quietText.trim());
             List<ObjectStorageService.BatchDeleteItem> items = new ArrayList<>();
@@ -326,7 +329,7 @@ public class S3CompatResource {
             service.requireNamespace(namespace);
             MultivaluedMap<String, String> query = uri.getQueryParameters();
             if (query.containsKey("uploadId") && query.containsKey("partNumber")) {
-                byte[] data = readBody(headers, body);
+                byte[] data = readBody(headers, uri, body);
                 StoredMultipartUpload upload = service.getUpload(bucket, query.getFirst("uploadId"), key);
                 service.uploadPart(namespace, bucket, key, upload.getUploadId(),
                         parseInt(query.getFirst("partNumber"), 0), data);
@@ -334,9 +337,10 @@ public class S3CompatResource {
             }
             String copySource = headers.getHeaderString("x-amz-copy-source");
             if (copySource != null) {
+                verifyUnread(headers, uri, body);
                 return copyObject(namespace, bucket, key, copySource, headers);
             }
-            byte[] data = readBody(headers, body);
+            byte[] data = readBody(headers, uri, body);
             WriteConditions conditions = writeConditions(namespace, bucket, key, headers);
             StoredOsObject o = service.putObject(namespace, bucket, key, data, headers.getHeaderString("Content-Type"),
                     headers.getHeaderString("Content-MD5"), userMetadata(headers), conditions.ifMatch(),
@@ -486,6 +490,7 @@ public class S3CompatResource {
             service.requireNamespace(namespace);
             MultivaluedMap<String, String> query = uri.getQueryParameters();
             if (query.containsKey("uploads")) {
+                verifyUnread(headers, uri, body);
                 StoredMultipartUpload u = service.createMultipartUpload(namespace, bucket, key,
                         headers.getHeaderString("Content-Type"), userMetadata(headers));
                 return xmlResponse(200, S3Xml.document("InitiateMultipartUploadResult")
@@ -497,7 +502,7 @@ public class S3CompatResource {
                 return error(400, "InvalidRequest", "Unsupported object POST", resource);
             }
             StoredMultipartUpload upload = service.getUpload(bucket, uploadId, key);
-            Document doc = S3Xml.parse(readAll(body));
+            Document doc = S3Xml.parse(readAll(headers, uri, body));
             List<Map<String, Object>> parts = new ArrayList<>();
             int previous = 0;
             for (Element part : S3Xml.children(doc.getDocumentElement(), "Part")) {
@@ -614,6 +619,8 @@ public class S3CompatResource {
                 default -> error(e.getHttpStatus() >= 500 ? e.getHttpStatus() : 400, e.getCode(), e.getMessage(),
                         resource);
             };
+        } catch (PayloadSha256InputStream.Mismatch e) {
+            return error(400, "XAmzContentSHA256Mismatch", e.getMessage(), resource);
         } catch (Exception e) {
             LOG.warnv("S3 compatibility request {0} failed: {1}", resource, e.getMessage());
             boolean malformed = e instanceof SAXException;
@@ -624,11 +631,7 @@ public class S3CompatResource {
     }
 
     private static Response error(int status, String code, String message, String resource) {
-        String requestId = UUID.randomUUID().toString();
-        return Response.status(status).type(S3Xml.CONTENT_TYPE)
-                .entity(S3Xml.error(code, message, resource, requestId))
-                .header("x-amz-request-id", requestId)
-                .build();
+        return S3ErrorResponse.of(status, code, message, resource);
     }
 
     private static Response xmlResponse(int status, String xml) {
@@ -702,17 +705,55 @@ public class S3CompatResource {
         return metadata;
     }
 
-    private static byte[] readBody(HttpHeaders headers, InputStream body) throws IOException {
+    /** An object or part body, with any {@code aws-chunked} framing stripped (chunk signatures are not checked). */
+    private byte[] readBody(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
         if (body == null) {
             return new byte[0];
         }
         InputStream in = AwsChunkedInputStream.isAwsChunked(headers.getHeaderString("Content-Encoding"),
                 headers.getHeaderString("x-amz-content-sha256")) ? new AwsChunkedInputStream(body) : body;
-        return in.readAllBytes();
+        return signedPayload(headers, uri, in).readAllBytes();
     }
 
-    private static byte[] readAll(InputStream body) throws IOException {
-        return body == null ? new byte[0] : body.readAllBytes();
+    private byte[] readAll(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
+        return body == null ? new byte[0] : signedPayload(headers, uri, body).readAllBytes();
+    }
+
+    /**
+     * Reads and discards a body the operation does not use, so a signed digest is still checked before
+     * anything is written: a mismatch is {@code 400 XAmzContentSHA256Mismatch} and nothing changes.
+     */
+    private void verifyUnread(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
+        if (body != null && signedDigest(headers, uri) != null) {
+            signedPayload(headers, uri, body).transferTo(OutputStream.nullOutputStream());
+        }
+    }
+
+    /**
+     * {@code body}, checked against the payload digest a verified signature covers.
+     * {@code UNSIGNED-PAYLOAD} and the {@code STREAMING-*} sentinels are not digests, so those bodies pass
+     * as read.
+     */
+    private InputStream signedPayload(HttpHeaders headers, UriInfo uri, InputStream body) {
+        String digest = signedDigest(headers, uri);
+        return digest == null ? body : new PayloadSha256InputStream(body, digest);
+    }
+
+    /**
+     * The hex SHA-256 a verified signature bound the body to, or null when there is none: the
+     * {@code x-amz-content-sha256} header, else a presigned URL's {@code X-Amz-Content-Sha256} parameter,
+     * the order {@code SigV4Authenticator} reads them in.
+     */
+    private String signedDigest(HttpHeaders headers, UriInfo uri) {
+        if (!ociContext.callerVerified()) {
+            return null;
+        }
+        String declared = headers.getHeaderString("x-amz-content-sha256");
+        if (declared == null || declared.isBlank()) {
+            declared = uri.getQueryParameters().getFirst("X-Amz-Content-Sha256");
+        }
+        String trimmed = declared == null ? null : declared.trim();
+        return SigV4Canonicalizer.isSha256Hex(trimmed) ? trimmed : null;
     }
 
     /**

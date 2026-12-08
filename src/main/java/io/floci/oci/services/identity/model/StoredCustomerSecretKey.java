@@ -4,8 +4,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * A Customer Secret Key: the access key / secret pair the Amazon S3 Compatibility API signs with.
- * The secret is returned once, by the create call, and never stored, because floci-oci never
- * verifies a signature with it.
+ * The secret is returned once, by the create call, and stored in plaintext so SigV4 signatures can be
+ * verified with it (HMAC key derivation needs the raw secret, so a hash cannot serve). List, get and
+ * update never return it. A key stored before this field existed has no secret.
  */
 @RegisterForReflection
 public class StoredCustomerSecretKey {
@@ -16,6 +17,7 @@ public class StoredCustomerSecretKey {
     private String timeCreated;
     private String lifecycleState;
     private String etag;
+    private String secret;
 
     public StoredCustomerSecretKey() {
     }
@@ -67,5 +69,14 @@ public class StoredCustomerSecretKey {
 
     public void setEtag(String etag) {
         this.etag = etag;
+    }
+
+    /** The secret half of the pair, never part of any response after create; null for a legacy key. */
+    public String getSecret() {
+        return secret;
+    }
+
+    public void setSecret(String secret) {
+        this.secret = secret;
     }
 }

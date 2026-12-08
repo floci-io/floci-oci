@@ -2,6 +2,8 @@ package io.floci.oci.services.identity;
 
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
+import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.auth.AccessKeyResolver;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.common.Etags;
@@ -9,8 +11,11 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.identity.model.StoredCustomerSecretKey;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
@@ -24,18 +29,24 @@ import java.util.Optional;
 /**
  * Identity Customer Secret Keys ({@code /20160918/users/{userId}/customerSecretKeys}), the
  * credentials of the Amazon S3 Compatibility API. Kept beside, not inside, {@link IdentityService}
- * and in the same tenancy-wide store family, since users are global resources.
+ * and in the same tenancy-wide store family, since users are global resources. The secret is stored
+ * whatever {@code floci-oci.auth.signature-verification} says, so turning verification on later does
+ * not strand the keys created before.
  */
 @ApplicationScoped
 public class CustomerSecretKeyService implements AccessKeyResolver {
 
+    private static final Logger LOG = Logger.getLogger(CustomerSecretKeyService.class);
+
     private final StorageBackend<String, StoredCustomerSecretKey> keys;
     private final IdentityService identity;
+    private final SignatureVerificationMode verification;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public CustomerSecretKeyService(StorageFactory storageFactory, IdentityService identity) {
+    public CustomerSecretKeyService(StorageFactory storageFactory, IdentityService identity, EmulatorConfig config) {
         this.identity = identity;
+        this.verification = config.auth().signatureVerification();
         this.keys = storageFactory.createGlobal("identity", "identity-customer-secret-keys.json",
                 new TypeReference<Map<String, StoredCustomerSecretKey>>() {});
     }
@@ -43,6 +54,28 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
     CustomerSecretKeyService(StorageBackend<String, StoredCustomerSecretKey> keys, IdentityService identity) {
         this.keys = keys;
         this.identity = identity;
+        this.verification = SignatureVerificationMode.OFF;
+    }
+
+    /** Names the keys SigV4 verification cannot check, so a strict emulator's 403s are not a surprise. */
+    void onStart(@Observes StartupEvent ev) {
+        if (verification == SignatureVerificationMode.OFF) {
+            return;
+        }
+        long legacy = legacyKeyCount();
+        if (legacy > 0) {
+            LOG.warnv("{0} Customer Secret Key(s) were stored without their secret and cannot sign S3 "
+                    + "Compatibility API requests under signature verification; create new keys", legacy);
+        }
+    }
+
+    /** Active keys stored before secrets were kept: strict mode refuses them, known-keys lets them through. */
+    long legacyKeyCount() {
+        return TenancyAwareStorageBackend.entriesByPartition(keys).values().stream()
+                .flatMap(partition -> partition.values().stream())
+                .filter(key -> "ACTIVE".equals(key.getLifecycleState()))
+                .filter(key -> key.getSecret() == null || key.getSecret().isEmpty())
+                .count();
     }
 
     public record CreatedKey(StoredCustomerSecretKey key, String secret) {
@@ -64,8 +97,10 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
         key.setTimeCreated(Instant.now().toString());
         key.setLifecycleState("ACTIVE");
         key.setEtag(Etags.newEtag());
+        String encodedSecret = Base64.getEncoder().encodeToString(secret);
+        key.setSecret(encodedSecret);
         keys.put(key.getId(), key);
-        return new CreatedKey(key, Base64.getEncoder().encodeToString(secret));
+        return new CreatedKey(key, encodedSecret);
     }
 
     public List<StoredCustomerSecretKey> list(String userId) {
@@ -111,15 +146,21 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
 
     /** Looks the access key up in every tenancy: an S3 request names no tenancy until this answers. */
     @Override
-    public Optional<AuthContext> resolve(String accessKey) {
+    public Optional<ResolvedAccessKey> resolve(String accessKey) {
         for (Map.Entry<String, Map<String, StoredCustomerSecretKey>> partition
                 : TenancyAwareStorageBackend.entriesByPartition(keys).entrySet()) {
             StoredCustomerSecretKey key = partition.getValue().get(accessKey);
             if (key != null && "ACTIVE".equals(key.getLifecycleState())) {
-                return Optional.of(AuthContext.unknown(TenancyAwareStorageBackend.tenancyOf(partition.getKey()),
-                        key.getUserId()));
+                AuthContext caller = AuthContext.unknown(TenancyAwareStorageBackend.tenancyOf(partition.getKey()),
+                        key.getUserId());
+                return Optional.of(new ResolvedAccessKey(caller, key.getSecret()));
             }
         }
         return Optional.empty();
+    }
+
+    /** Writes {@code key} back as given; tests use it to stand in for a key stored before secrets were kept. */
+    void store(StoredCustomerSecretKey key) {
+        keys.put(key.getId(), key);
     }
 }

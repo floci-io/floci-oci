@@ -1,6 +1,7 @@
 package io.floci.oci.core.common;
 
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.auth.AuthContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
@@ -51,6 +52,19 @@ public class OciContext {
             }
         }
         return tenancyId();
+    }
+
+    /** Whether the request's signature was verified; false outside a request scope. */
+    public boolean callerVerified() {
+        if (requestContext == null) {
+            return false;
+        }
+        try {
+            return requestContext.get().getCaller().map(AuthContext::verified).orElse(false);
+        } catch (ContextNotActiveException ignored) {
+            // Outside request scope nothing was signed.
+            return false;
+        }
     }
 
     /** The region the request addresses, e.g. {@code us-ashburn-1}. */

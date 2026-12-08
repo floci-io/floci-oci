@@ -80,6 +80,9 @@ floci-oci:
     require-signature: false
     # off = parse the keyId only; known-keys = uploaded or trusted API keys and security
     # tokens must verify, unknown API keys pass; strict = every API key must be known and verify.
+    # The same mode applies to SigV4 on the S3 Compatibility API host, checked against the Customer
+    # Secret Key's stored secret: known-keys lets unknown keys and keys without a stored secret
+    # through; strict refuses them. require-signature or strict refuse an unsigned S3 request (403).
     signature-verification: "off"  # quoted: YAML 1.1 reads a bare off as false
     # trusted-public-keys:   # PEM files that verify any keyId with their fingerprint (bootstraps strict)
     #   - /keys/oci_api_key_public.pem

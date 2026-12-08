@@ -1,5 +1,6 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.oci.core.common.S3ErrorResponse;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -16,7 +17,7 @@ import java.util.List;
 final class S3Xml {
 
     static final String NS = "http://s3.amazonaws.com/doc/2006-03-01/";
-    static final String CONTENT_TYPE = "application/xml";
+    static final String CONTENT_TYPE = S3ErrorResponse.CONTENT_TYPE;
 
     private final StringBuilder out = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
 
@@ -49,28 +50,8 @@ final class S3Xml {
         return out.append("</").append(root).append('>').toString();
     }
 
-    static String error(String code, String message, String resource, String requestId) {
-        return new S3Xml().open("Error")
-                .element("Code", code)
-                .element("Message", message)
-                .element("Resource", resource)
-                .element("RequestId", requestId)
-                .close("Error").out.toString();
-    }
-
     static String escape(String value) {
-        StringBuilder escaped = new StringBuilder(value.length());
-        for (char c : value.toCharArray()) {
-            switch (c) {
-                case '&' -> escaped.append("&amp;");
-                case '<' -> escaped.append("&lt;");
-                case '>' -> escaped.append("&gt;");
-                case '"' -> escaped.append("&quot;");
-                case '\'' -> escaped.append("&apos;");
-                default -> escaped.append(c);
-            }
-        }
-        return escaped.toString();
+        return S3ErrorResponse.escape(value);
     }
 
     /** Parses a request body with DOCTYPEs and external entities refused. */
