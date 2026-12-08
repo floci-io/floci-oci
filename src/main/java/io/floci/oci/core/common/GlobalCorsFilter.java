@@ -26,8 +26,8 @@ import static io.floci.oci.core.auth.SignatureAuthFilter.API_GATEWAY_ROOT;
 /**
  * Global CORS support for browser-based local development.
  *
- * <p>Configured via {@code EXTRA_CORS_ALLOWED_ORIGINS} (or the equivalent
- * {@code FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS}). Service-level CORS
+ * <p>Configured via {@code floci-oci.security.extra-cors-allowed-origins} (environment variable
+ * {@code FLOCI_OCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS}). Service-level CORS
  * responses, such as S3 bucket CORS rules or API Gateway integrations, keep
  * precedence because this filter only fills missing CORS headers.</p>
  *

@@ -9,8 +9,11 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code require-signature=true}: service APIs refuse unsigned requests, while the health probe,
@@ -72,6 +75,63 @@ class SignatureRequiredIntegrationTest {
             .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
         given().when().get("/_s3compat/floci-test")
             .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
+    void anUnsignedPreflightIsAnsweredByTheCorsFilter() {
+        given().header("Origin", "http://app.example").header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization, x-content-sha256")
+            .when().options("/20160918/compartments")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", equalTo("http://app.example"))
+                .header("Access-Control-Allow-Methods", containsString("POST"))
+                .header("Access-Control-Allow-Headers", containsString("x-content-sha256"));
+        given().header("Host", "floci-test.compat.objectstorage.us-ashburn-1.localhost.floci.io")
+                .header("Origin", "http://app.example").header("Access-Control-Request-Method", "PUT")
+            .when().options("/bucket/key")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", equalTo("http://app.example"));
+    }
+
+    @Test
+    void anUnsignedPreflightToAnotherTenancysNamespaceIsAnsweredToo() {
+        given().header("Origin", "http://app.example").header("Access-Control-Request-Method", "PUT")
+            .when().options("/n/anothertenancyns/b/bucket/o/key")
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", equalTo("http://app.example"));
+    }
+
+    @Test
+    void aPreflightWithAnEmptyAuthorizationHeaderIsVerified() {
+        given().header("Origin", "http://app.example").header("Access-Control-Request-Method", "POST")
+                .header("Authorization", "")
+            .when().options("/20160918/compartments")
+            .then().statusCode(401).body("code", equalTo("NotAuthenticated"));
+    }
+
+    @Test
+    void anOptionsThatIsNotAPreflightStillNeedsASignature() {
+        given().header("Origin", "http://app.example")
+            .when().options("/20160918/compartments")
+            .then().statusCode(401).body("code", equalTo("NotAuthenticated"));
+        given().header("Host", "floci-test.compat.objectstorage.us-ashburn-1.localhost.floci.io")
+                .header("Origin", "http://app.example")
+            .when().options("/bucket/key")
+            .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
+    void aPreflightFromAnOriginCorsDoesNotAllowReadsNothing() {
+        given().header("Origin", "http://other.example").header("Access-Control-Request-Method", "GET")
+                .queryParam("compartmentId", TENANCY)
+            .when().options("/20160918/compartments")
+            .then()
+                .statusCode(not(401))
+                .header("Access-Control-Allow-Origin", nullValue())
+                .body(not(containsString("compartmentId")));
     }
 
     @Test
@@ -242,7 +302,9 @@ class SignatureRequiredIntegrationTest {
     public static class RequireSignatureProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.auth.require-signature", "true");
+            return Map.of(
+                    "floci-oci.auth.require-signature", "true",
+                    "floci-oci.security.extra-cors-allowed-origins", "http://app.example");
         }
     }
 }

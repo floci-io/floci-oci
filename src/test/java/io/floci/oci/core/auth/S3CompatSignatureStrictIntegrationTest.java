@@ -293,6 +293,25 @@ class S3CompatSignatureStrictIntegrationTest {
     }
 
     @Test
+    void aPreflightForAPresignedUploadIsAnsweredWithoutVerifyingItsQuery() {
+        String url = owner().presignedQuery("PUT", HOST, "/" + bucket() + "/k", 300);
+        given().urlEncodingEnabled(false).header("Host", HOST)
+                .header("Origin", "http://app.example").header("Access-Control-Request-Method", "PUT")
+            .when().options(url)
+            .then()
+                .statusCode(204)
+                .header("Access-Control-Allow-Origin", equalTo("http://app.example"));
+    }
+
+    @Test
+    void aPreflightThatCarriesAnAuthorizationHeaderIsStillVerified() {
+        s3(S3RequestSigner.signedAs("0000000000000000000000000000000000000000", "x"), "OPTIONS", "/", null)
+                .header("Origin", "http://app.example").header("Access-Control-Request-Method", "GET")
+            .when().options("/")
+            .then().statusCode(403).body("Error.Code", equalTo("InvalidAccessKeyId"));
+    }
+
+    @Test
     void anUnsignedRequestIsAccessDenied() {
         given().header("Host", HOST).when().get("/")
             .then()

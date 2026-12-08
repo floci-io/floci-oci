@@ -274,7 +274,9 @@ emulator's state, when the key is created, and is never returned again by list, 
   `UNSIGNED-PAYLOAD` and the `STREAMING-*` values skip that check.
 - With `require-signature: true`, or in `strict` mode, a request on the S3 host with no credentials
   is `403 AccessDenied` in S3 XML. An `Authorization` header or presigned query that names no access
-  key counts as no credentials.
+  key counts as no credentials. A browser's CORS preflight (`OPTIONS` with `Origin` and
+  `Access-Control-Request-Method`, no `Authorization` header) is answered without a signature, even
+  when its query is a presigned URL signed for the follow-up request.
 - Not verified yet: the per-chunk and trailer signatures of `STREAMING-*` uploads, and session tokens
   (`X-Amz-Security-Token`), which OCI does not issue for this API.
 

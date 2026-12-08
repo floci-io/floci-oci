@@ -43,6 +43,7 @@ import java.util.regex.Pattern;
  * exempt paths, since every path on it is a bucket or an object. The internal {@code /_s3compat} root that
  * host is rewritten onto gets the same treatment when it is called directly, so no route into the S3
  * resource escapes SigV4.
+ * An unsigned CORS preflight is exempt on every host, so {@code GlobalCorsFilter} can answer it.
  * Emulator-internal endpoints ({@code /health}, {@code /_floci/…}, the deprecated {@code /_floci-oci/…}) and Object Storage
  * pre-authenticated requests ({@code /p/…}) are always exempt.
  */
@@ -99,7 +100,9 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         // native route keeps its OCI signature requirement whatever S3-looking header or query it carries.
         boolean s3Compat = AccessKeyResolver.isS3CompatHost(ctx.getHeaderString(HttpHeaders.HOST))
                 || isS3CompatRoot(ctx.getUriInfo().getPath());
-        boolean exempt = !s3Compat && isExempt(ctx.getUriInfo().getPath());
+        // A browser never signs a preflight, so the CORS filter, which runs after this one, has to answer it.
+        boolean preflight = isCorsPreflight(ctx);
+        boolean exempt = preflight || (!s3Compat && isExempt(ctx.getUriInfo().getPath()));
 
         String authorization = ctx.getHeaderString(HttpHeaders.AUTHORIZATION);
         Optional<AuthContext> auth = OciSignatureParser.parse(authorization);
@@ -118,7 +121,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                         ctx.getHeaderString(SignatureVerifier.BODY_HASH_HEADER));
             }
         }
-        if (auth.isEmpty() && s3Compat) {
+        if (auth.isEmpty() && s3Compat && !preflight) {
             SigV4Authenticator.Outcome outcome = sigV4.get().authenticate(s3Request(ctx));
             String resource = ctx.getUriInfo().getRequestUri().getRawPath();
             if (outcome.isRejected()) {
@@ -178,6 +181,24 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         return new SigV4Authenticator.S3Request(ctx.getMethod(), uri.getRawPath(), uri.getRawQuery(),
                 ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().getFirst(name),
                 ctx.getHeaders().keySet());
+    }
+
+    /**
+     * Whether this is an unsigned CORS preflight: {@code OPTIONS} with {@code Origin} and
+     * {@code Access-Control-Request-Method} and no {@code Authorization} header. Browsers never send
+     * credentials on a preflight, and one for a presigned URL reuses the query signed for the follow-up
+     * request, so that query is not verified against {@code OPTIONS}. A preflight that carries an
+     * {@code Authorization} header, even an empty one, is verified like any other request.
+     */
+    public static boolean isCorsPreflight(ContainerRequestContext ctx) {
+        return "OPTIONS".equalsIgnoreCase(ctx.getMethod())
+                && hasText(ctx.getHeaderString("Origin"))
+                && hasText(ctx.getHeaderString("Access-Control-Request-Method"))
+                && ctx.getHeaderString(HttpHeaders.AUTHORIZATION) == null;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     /** Whether {@code path}, with its leading slash, is on the S3 resource's internal root. */

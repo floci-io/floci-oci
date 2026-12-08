@@ -108,7 +108,7 @@ route a request with the requested method would reach, or the deployment's when 
 that method; to an allowed origin it answers `204` with `Access-Control-Allow-Origin`, `-Allow-Methods`, `-Allow-Headers`, `-Max-Age`
 and `-Allow-Credentials` from the policy; an origin the policy does not allow gets a `204` with no
 CORS headers. Other responses to an allowed origin carry `Access-Control-Allow-Origin`,
-`-Expose-Headers` and `-Allow-Credentials`. floci-oci's own `EXTRA_CORS_ALLOWED_ORIGINS` never
+`-Expose-Headers` and `-Allow-Credentials`. floci-oci's own `FLOCI_OCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS` never
 applies to a gateway hostname.
 
 **Authentication and route authorization** are enforced; see the next section.
