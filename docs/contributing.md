@@ -38,7 +38,8 @@ io.floci.oci
 3. Add `<Svc>ServiceConfig { enabled(); }` to `EmulatorConfig.ServicesConfig` + the YAML block
 4. Wire storage through `StorageFactory`
 5. Add the test trio: `<Svc>ServiceTest` (unit), `<Svc>RestIntegrationTest`,
-   `<Svc>DisabledRestIntegrationTest` (asserts 503)
+   `<Svc>DisabledRestIntegrationTest` (asserts 503; add the service's `enabled=false` key to
+   the shared `testing/AllServicesDisabledProfile` and use that profile)
 6. Validate against the real SDK in `compatibility-tests/`
 7. Add `docs/services/<svc>.md` and the mkdocs nav entry
 

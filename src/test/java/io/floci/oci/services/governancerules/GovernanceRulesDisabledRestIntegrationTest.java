@@ -1,17 +1,15 @@
 package io.floci.oci.services.governancerules;
 
+import io.floci.oci.testing.AllServicesDisabledProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
-@TestProfile(GovernanceRulesDisabledRestIntegrationTest.DisabledGovernanceRulesProfile.class)
+@TestProfile(AllServicesDisabledProfile.class)
 class GovernanceRulesDisabledRestIntegrationTest {
 
     @Test
@@ -22,12 +20,5 @@ class GovernanceRulesDisabledRestIntegrationTest {
                 .statusCode(503)
                 .body("code", equalTo("ServiceUnavailable"))
                 .body("message", equalTo("Service governancerules is not enabled."));
-    }
-
-    public static class DisabledGovernanceRulesProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.governancerules.enabled", "false");
-        }
     }
 }

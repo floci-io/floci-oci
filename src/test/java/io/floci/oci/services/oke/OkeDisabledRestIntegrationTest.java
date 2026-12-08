@@ -1,7 +1,7 @@
 package io.floci.oci.services.oke;
 
+import io.floci.oci.testing.AllServicesDisabledProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,7 +13,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
-@TestProfile(OkeDisabledRestIntegrationTest.DisabledOkeProfile.class)
+@TestProfile(AllServicesDisabledProfile.class)
 class OkeDisabledRestIntegrationTest {
 
     @Test
@@ -24,7 +24,8 @@ class OkeDisabledRestIntegrationTest {
             .when().post("/20180222/clusters/ocid1.cluster.oc1.iad.x/actions/updateEndpointConfig")
             .then()
                 .statusCode(503)
-                .body("code", equalTo("ServiceUnavailable"));
+                .body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service oke is not enabled."));
     }
 
     @Test
@@ -49,13 +50,7 @@ class OkeDisabledRestIntegrationTest {
                     "ocid1.tenancy.oc1..x", "ocid1.cluster.oc1.iad.x")
             .then()
                 .statusCode(503)
-                .body("code", equalTo("ServiceUnavailable"));
-    }
-
-    public static class DisabledOkeProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-oci.services.oke.enabled", "false");
-        }
+                .body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service oke is not enabled."));
     }
 }
