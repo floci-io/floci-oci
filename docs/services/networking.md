@@ -125,8 +125,9 @@ VNIC's under the `privateip` type, and its `ipAddress`, `hostnameLabel`, `displa
 `CreatePrivateIp` adds a secondary private IP to `vnicId`, with the requested `ipAddress` or the
 next free address of the VNIC's subnet, checked as a VNIC's address is (outside the subnet or
 reserved: `400 InvalidParameter`; in use by a VNIC or another private IP: `409 Conflict`), in the
-VNIC's compartment. A VNIC holds at most 31 secondary private IPs, the documented limit of 32 per
-VNIC (`400 LimitExceeded`, inferred). It is `lifetime: EPHEMERAL` unless the request asks for
+VNIC's compartment. A VNIC holds at most 64 secondary private IPs, the documented limit of one primary
+and 64 secondary private IPv4 addresses per VNIC (`400 LimitExceeded`, inferred). An address written
+with leading zeros (`10.0.0.010`) is stored as `10.0.0.10`, so it conflicts with that spelling. It is `lifetime: EPHEMERAL` unless the request asks for
 `RESERVED` (any other value is `400 InvalidParameter`).
 
 A reserved private IP (`lifetime: RESERVED`) can also be created with only `subnetId`: it holds the
@@ -136,7 +137,10 @@ compartment, because CreatePrivateIpDetails has no `compartmentId`. A reserved I
 (`ipState: ASSIGNED`), and `PrivateIpVnicDetach` (`POST /privateIps/{id}/actions/detach`) takes it
 off its VNIC again and returns it, with an `etag`. Detaching an ephemeral private IP is
 `400 InvalidParameter`, and detaching one that is already AVAILABLE returns it unchanged (both
-inferred). This is the flow terraform-provider-oci's `oci_core_private_ip` runs for
+inferred). OCI has no operation to move a private IP to another compartment, so a reserved IP follows
+whatever holds it: the VNIC's compartment while assigned, and the subnet's when it is unassigned,
+detached or left behind by a deleted VNIC, or when its subnet moves (inferred). A compartment it left
+can then be deleted. This is the flow terraform-provider-oci's `oci_core_private_ip` runs for
 `lifetime = "RESERVED"`.
 
 - `ListPrivateIps` needs `subnetId`, `vnicId` or `vlanId` (`400 MissingParameter`, inferred) and
@@ -146,7 +150,7 @@ inferred). This is the flow terraform-provider-oci's `oci_core_private_ip` runs 
 - `UpdatePrivateIp` changes a secondary private IP's display name, hostname label, tags and
   `lifetime` (an unassigned one can only be `RESERVED`: `400 InvalidParameter`, inferred), and
   `vnicId` moves or assigns it to a VNIC on the same subnet (`400 InvalidParameter` otherwise, inferred)
-  that holds fewer than 31 secondary private IPs (`400 LimitExceeded`, inferred).
+  that holds fewer than 64 secondary private IPs (`400 LimitExceeded`, inferred).
   A primary private IP is changed with `UpdateVnic` (`400 InvalidParameter`, inferred).
 - `DeletePrivateIp` answers `204`, for a reserved private IP whether or not a VNIC holds it; a
   primary private IP goes only with its VNIC (`409 Conflict`, inferred). Deleting a VNIC deletes its

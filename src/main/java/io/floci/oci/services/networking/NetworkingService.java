@@ -359,6 +359,15 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         r.setCompartmentId(compartmentId);
         r.setEtag(Etags.newEtag());
         resources.put(id, r);
+        if (kind == NetworkKind.SUBNET) {
+            for (StoredNetworkResource held : secondaryIpsWhere(ip -> id.equals(ip.getAttributes().get("subnetId"))
+                    && ip.getAttributes().get("vnicId") == null)) {
+                StoredNetworkResource moved = held.copy();
+                moved.setCompartmentId(compartmentId);
+                moved.setEtag(Etags.newEtag());
+                resources.put(moved.getId(), moved);
+            }
+        }
         String workRequestId = null;
         if (kind.compartmentMoveIsWorkRequest()) {
             workRequestId = workRequests.succeeded(WR_SERVICE,
@@ -1080,15 +1089,16 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             for (long offset : new long[]{0, 1, cidr.size() - 1}) {
                 cidr.addressAt(offset).ifPresent(reserved::add);
             }
-            if (reserved.contains(address.get().addressAt(0).orElseThrow())) {
+            String canonical = address.get().addressAt(0).orElseThrow();
+            if (reserved.contains(canonical)) {
                 throw OciException.invalidParameter("privateIp " + requested + " is reserved in subnet "
                         + subnet.getId() + ": the first two and the last address of " + cidr
                         + " belong to the network, the virtual router and the broadcast");
             }
-            if (taken.contains(requested)) {
+            if (taken.contains(canonical)) {
                 throw OciException.conflict("privateIp " + requested + " is already in use in subnet " + subnet.getId());
             }
-            return requested;
+            return canonical;
         }
         if (!allocate) {
             return null;
@@ -1142,7 +1152,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
      * Secondary private IPs a VNIC holds at most, besides its primary one (Oracle's IP addresses
      * documentation: 32 private IPs per VNIC). Exceeding it is 400 LimitExceeded (inferred).
      */
-    static final int MAX_SECONDARY_PRIVATE_IPS = 31;
+    static final int MAX_SECONDARY_PRIVATE_IPS = 64;
     private static final String VNIC_OCID_PREFIX = "ocid1." + NetworkKind.VNIC.ocidType() + ".";
     private static final String PRIVATE_IP_OCID_PREFIX = "ocid1." + NetworkKind.PRIVATE_IP.ocidType() + ".";
     private static final String EPHEMERAL = "EPHEMERAL";
@@ -1303,6 +1313,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             requireRoomOn(vnicId);
             ip.getAttributes().put("vnicId", vnicId);
             ip.getAttributes().put("ipState", "ASSIGNED");
+            ip.setCompartmentId(vnic.getCompartmentId());
         }
         if (str(b, "lifetime") != null) {
             if (EPHEMERAL.equals(str(b, "lifetime")) && ip.getAttributes().get("vnicId") == null) {
@@ -1367,10 +1378,17 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         return ip;
     }
 
-    private static StoredNetworkResource unassigned(StoredNetworkResource reserved) {
+    /**
+     * A reserved private IP held by no VNIC belongs to its subnet's compartment, as when it was created with
+     * only a subnetId, so a compartment it left can still be deleted. OCI has no operation to move a private
+     * IP on its own, so floci-oci keeps its compartment in step with whatever holds it (inferred).
+     */
+    private StoredNetworkResource unassigned(StoredNetworkResource reserved) {
         StoredNetworkResource ip = reserved.copy();
         ip.getAttributes().remove("vnicId");
         ip.getAttributes().put("ipState", "AVAILABLE");
+        resources.get(String.valueOf(ip.getAttributes().get("subnetId")))
+                .ifPresent(subnet -> ip.setCompartmentId(subnet.getCompartmentId()));
         ip.setEtag(Etags.newEtag());
         return ip;
     }
