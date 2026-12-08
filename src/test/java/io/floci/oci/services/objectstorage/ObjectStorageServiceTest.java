@@ -75,6 +75,24 @@ class ObjectStorageServiceTest {
         return upload;
     }
 
+    @Test
+    void createBucket_archiveTier_isStored() {
+        StoredBucket b = service.createBucket(NS, "archived", COMPARTMENT, null, null, "Archive",
+                null, null, null, null);
+        assertEquals("Archive", b.getStorageTier());
+    }
+
+    @Test
+    void createBucket_unknownOrMiscasedTier_isRejectedBeforeAnythingIsStored() {
+        for (String tier : List.of("Glacier", "standard")) {
+            OciException e = assertThrows(OciException.class, () -> service.createBucket(NS, "tiered", COMPARTMENT,
+                    null, null, tier, null, null, null, null));
+            assertEquals(400, e.getHttpStatus());
+            assertEquals("InvalidStorageTier", e.getCode());
+        }
+        assertThrows(OciException.class, () -> service.getBucket(NS, "tiered"));
+    }
+
     private StoredBucket bucket(String name) {
         return service.createBucket(NS, name, COMPARTMENT, null, null, null, null, null, null, null);
     }

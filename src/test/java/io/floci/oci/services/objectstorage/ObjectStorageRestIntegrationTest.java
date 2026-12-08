@@ -50,6 +50,57 @@ class ObjectStorageRestIntegrationTest {
                 .body("versioning", equalTo("Disabled"));
     }
 
+    @Test
+    void createBucket_invalidStorageTier_returns400AndCreatesNothing() {
+        String bucket = uniqueBucket("tier");
+        given()
+            .contentType("application/json")
+            .body(Map.of("name", bucket, "compartmentId", compartment, "storageTier", "Glacier"))
+            .when().post("/n/" + NS + "/b")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidStorageTier"))
+                .body("message", equalTo("Invalid storageTier 'Glacier'. Supported values are: Standard, Archive"));
+
+        given()
+            .when().get("/n/" + NS + "/b/" + bucket)
+            .then().statusCode(404)
+                .body("code", equalTo("BucketNotFound"));
+    }
+
+    @Test
+    void createBucket_nonStringOrBlankStorageTier_returns400AndCreatesNothing() {
+        for (Object tier : List.of(42, "", List.of("Archive"))) {
+            String bucket = uniqueBucket("tiertype");
+            given()
+                .contentType("application/json")
+                .body(Map.of("name", bucket, "compartmentId", compartment, "storageTier", tier))
+                .when().post("/n/" + NS + "/b")
+                .then().statusCode(400)
+                    .body("code", equalTo("InvalidStorageTier"));
+
+            given()
+                .when().get("/n/" + NS + "/b/" + bucket)
+                .then().statusCode(404);
+        }
+    }
+
+    @Test
+    void createBucket_archiveStorageTier_isEchoed() {
+        String bucket = uniqueBucket("archive");
+        given()
+            .contentType("application/json")
+            .body(Map.of("name", bucket, "compartmentId", compartment, "storageTier", "Archive"))
+            .when().post("/n/" + NS + "/b")
+            .then().statusCode(200)
+                .body("storageTier", equalTo("Archive"));
+
+        given()
+            .when().get("/n/" + NS + "/b/" + bucket)
+            .then().statusCode(200)
+                .body("storageTier", equalTo("Archive"));
+    }
+
     @BeforeEach
     void createTestCompartment() {
         if (compartment == null) {

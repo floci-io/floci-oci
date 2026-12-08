@@ -110,7 +110,7 @@ public class ObjectStorageController {
             }
             StoredBucket b = service.createBucket(namespaceName,
                     str(body, "name"), str(body, "compartmentId"), stringMap(body, "metadata"),
-                    str(body, "publicAccessType"), str(body, "storageTier"),
+                    str(body, "publicAccessType"), rawText(body, "storageTier"),
                     bool(body, "objectEventsEnabled"), stringMap(body, "freeformTags"), definedTags(body),
                     str(body, "versioning"));
             return Response.ok(b).header("etag", b.getEtag())
@@ -943,6 +943,13 @@ public class ObjectStorageController {
         }
         Object value = body.get(key);
         return value instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    private static String rawText(Map<String, Object> body, String key) {
+        if (body == null || body.get(key) == null) {
+            return null;
+        }
+        return String.valueOf(body.get(key));
     }
 
     @SuppressWarnings("unchecked")
