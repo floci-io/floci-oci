@@ -110,6 +110,50 @@ class NetworkingPrivateIpRestIntegrationTest {
     }
 
     @Test
+    void aReservedPrivateIpIsAssignedDetachedAndDeleted() {
+        Response created = given().contentType("application/json")
+                .body(Map.of("subnetId", network.subnetId(), "lifetime", "RESERVED", "displayName", "held",
+                        "ipAddress", "10.0.0.88"))
+            .when().post("/20160918/privateIps")
+            .then()
+                .statusCode(200)
+                .header("etag", notNullValue())
+                .body("ipAddress", equalTo("10.0.0.88"))
+                .body("lifetime", equalTo("RESERVED"))
+                .body("ipState", equalTo("AVAILABLE"))
+                .body("compartmentId", equalTo(compartment))
+                .body("$", not(hasKey("vnicId")))
+                .extract().response();
+        String id = created.path("id");
+
+        given().queryParam("subnetId", network.subnetId()).queryParam("lifetime", "RESERVED")
+            .when().get("/20160918/privateIps")
+            .then().statusCode(200).body("id", hasItem(id));
+        given().contentType("application/json").body(Map.of("vnicId", vnicId, "lifetime", "RESERVED"))
+            .when().put("/20160918/privateIps/" + id)
+            .then().statusCode(200).body("ipState", equalTo("ASSIGNED")).body("vnicId", equalTo(vnicId));
+        given().queryParam("vnicId", vnicId)
+            .when().get("/20160918/privateIps")
+            .then().statusCode(200).body("ipAddress", hasItem("10.0.0.88"));
+
+        given().when().post("/20160918/privateIps/" + id + "/actions/detach")
+            .then()
+                .statusCode(200)
+                .header("etag", notNullValue())
+                .header("opc-request-id", notNullValue())
+                .body("id", equalTo(id))
+                .body("ipState", equalTo("AVAILABLE"))
+                .body("$", not(hasKey("vnicId")));
+        given().contentType("application/json").body(Map.of("subnetId", network.subnetId(), "lifetime", "FOREVER"))
+            .when().post("/20160918/privateIps")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+
+        given().when().delete("/20160918/privateIps/" + id).then().statusCode(204);
+        given().when().get("/20160918/privateIps/" + id)
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+    }
+
+    @Test
     void noVnicHasAnIpv6Address() {
         given().queryParam("vnicId", vnicId)
             .when().get("/20160918/ipv6")
