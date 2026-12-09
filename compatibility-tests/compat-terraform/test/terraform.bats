@@ -215,6 +215,13 @@ setup() {
     run "$TF_BIN" output -raw apigateway_gateway_state
     [ "$output" = "ACTIVE" ]
 
+    run "$TF_BIN" output -raw recovery_subnet_state
+    [ "$output" = "ACTIVE" ]
+
+    private_subnet="$("$TF_BIN" output -raw private_subnet_id)"
+    run "$TF_BIN" output -raw recovery_subnet_first_subnet
+    [ "$output" = "$private_subnet" ]
+
     run "$TF_BIN" output -raw apigateway_deployment_endpoint
     [[ "$output" == *".apigateway.us-ashburn-1.oci.localhost.floci.io"*"/tf" ]]
 }

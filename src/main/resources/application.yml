@@ -226,4 +226,6 @@ floci-oci:
       base-port: 6379        # host ports published for cluster endpoints, one per cluster or shard
       max-port: 6478
       ready-timeout-seconds: 60
+    recovery:
+      enabled: true
 

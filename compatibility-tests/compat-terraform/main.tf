@@ -634,6 +634,28 @@ output "lb_backend_name" {
   value = oci_load_balancer_backend.tf_backend.name
 }
 
+# ── Autonomous Recovery Service ─────────────────────────────────────────────
+
+resource "oci_recovery_recovery_service_subnet" "tf_recovery_subnet" {
+  compartment_id = var.tenancy_ocid
+  display_name   = "tf-compat-recovery-subnet"
+  vcn_id         = oci_core_vcn.tf_vcn.id
+  subnets        = [oci_core_subnet.tf_private_subnet.id]
+  freeform_tags  = { "team" = "dba" }
+}
+
+output "recovery_subnet_state" {
+  value = oci_recovery_recovery_service_subnet.tf_recovery_subnet.state
+}
+
+output "recovery_subnet_first_subnet" {
+  value = one(oci_recovery_recovery_service_subnet.tf_recovery_subnet.subnets)
+}
+
+output "private_subnet_id" {
+  value = oci_core_subnet.tf_private_subnet.id
+}
+
 # ── Container Registry (OCIR) ───────────────────────────────────────────────
 
 resource "oci_artifacts_container_configuration" "tf_container_configuration" {

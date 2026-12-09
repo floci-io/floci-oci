@@ -5,10 +5,10 @@ protocol adherence.
 
 | Suite | Tooling | Coverage |
 |---|---|---|
-| `sdk-test-java` | oci-java-sdk (default suite) | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS and Vault, OKE, PostgreSQL, Organizations, Governance Rules, NoSQL, API Gateway, Load Balancer |
+| `sdk-test-java` | oci-java-sdk (default suite) | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS and Vault, OKE, PostgreSQL, Organizations, Governance Rules, NoSQL, API Gateway, Load Balancer, Autonomous Recovery Service |
 | `sdk-test-python` | oci (Python SDK) | Identity, Object Storage (incl. `UploadManager` streaming), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, PostgreSQL, Organizations, Governance Rules, NoSQL, DNS, API Gateway (incl. a request through a gateway hostname), Load Balancer |
 | `sdk-test-cli` | oci-cli (official CLI) + bats | Smoke CRUD across Identity, Object Storage, Queue, Streaming, KMS, Vault and Secrets, Functions, OKE (incl. a pod pulling an image pushed to the local OCIR), PostgreSQL, Organizations, NoSQL, DNS, API Gateway (incl. a request through a gateway hostname) and Load Balancer, incl. error codes and PAR access |
-| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL, DNS, Autonomous Database, API Gateway (incl. a request through the gateway hostname) and Load Balancer resources, plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
+| `compat-terraform` | Terraform + oracle/oci provider + bats | Full apply → no-drift plan → destroy cycle over Identity, Object Storage, Queue, Streaming, KMS, Vault, OKE, PostgreSQL, NoSQL, DNS, Autonomous Database, API Gateway (incl. a request through the gateway hostname), Load Balancer and Autonomous Recovery Service resources, plus Organizations and NoSQL data sources. No Functions: see the note in `main.tf` |
 | `compat-opentofu` | OpenTofu + oracle/oci provider + bats | Same cycle as Terraform |
 | `sdk-test-go` | oci-go-sdk + gotestsum | Identity, Object Storage (incl. multipart and work requests), Queue, Streaming, KMS, Vault and Secrets, the Functions management plane, OKE, DNS |
 
