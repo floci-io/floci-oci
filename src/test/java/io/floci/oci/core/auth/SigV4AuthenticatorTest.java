@@ -165,6 +165,59 @@ class SigV4AuthenticatorTest {
     }
 
     @Test
+    void strict_refusesAPresignedSignedStreamingPayload() {
+        for (String streaming : List.of(ChunkSigning.STREAMING_PAYLOAD, ChunkSigning.STREAMING_PAYLOAD_TRAILER)) {
+            String url = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60, streaming);
+            assertRejected(authenticator(SignatureVerificationMode.STRICT).authenticate(presigned(url)), 400,
+                    "InvalidRequest");
+        }
+        String unsigned = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60, "UNSIGNED-PAYLOAD");
+        assertFalse(authenticator(SignatureVerificationMode.STRICT).authenticate(presigned(unsigned)).isRejected());
+    }
+
+    /** The seed of AWS's chunked upload example (S3 developer guide, sigv4-streaming, Example: PUT Object). */
+    @Test
+    void aVerifiedStreamingUploadCarriesItsChunkSigning() {
+        String awsKey = "AKIAIOSFODNN7EXAMPLE";
+        SigV4Authenticator authenticator = new SigV4Authenticator(SignatureVerificationMode.STRICT,
+                accessKey -> awsKey.equals(accessKey)
+                        ? Optional.of(new ResolvedAccessKey(OWNER, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))
+                        : Optional.empty(),
+                Clock.fixed(Instant.parse("2013-05-24T00:00:00Z"), ZoneOffset.UTC));
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        headers.put("Host", "s3.amazonaws.com");
+        headers.put("x-amz-date", "20130524T000000Z");
+        headers.put("x-amz-storage-class", "REDUCED_REDUNDANCY");
+        headers.put("x-amz-content-sha256", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD");
+        headers.put("Content-Encoding", "aws-chunked");
+        headers.put("x-amz-decoded-content-length", "66560");
+        headers.put("Content-Length", "66824");
+        headers.put("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/"
+                + "aws4_request,SignedHeaders=content-encoding;content-length;host;x-amz-content-sha256;x-amz-date;"
+                + "x-amz-decoded-content-length;x-amz-storage-class,"
+                + "Signature=4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9");
+
+        SigV4Authenticator.Outcome outcome = authenticator.authenticate(new SigV4Authenticator.S3Request("PUT",
+                "/examplebucket/chunkObject.txt", null, headers::get, name -> null, headers.keySet()));
+
+        assertFalse(outcome.isRejected());
+        ChunkSigning signing = outcome.chunkSigningIfAny().orElseThrow();
+        assertEquals("4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9", signing.seedSignature());
+        assertFalse(signing.trailer());
+        assertEquals("ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648", signing.chunkSignature(
+                signing.seedSignature(), "bf718b6f653bebc184e1479f1935b8da974d701b893afcf49e701f3e2f9f9c5a"));
+    }
+
+    @Test
+    void onlyAHeaderSignedStreamingUploadCarriesChunkSigning() {
+        SigV4Authenticator authenticator = authenticator(SignatureVerificationMode.STRICT);
+        assertTrue(authenticator.authenticate(headerSigned(signer(KEY, SECRET), "/b/k", BODY))
+                .chunkSigningIfAny().isEmpty());
+        assertTrue(authenticator(SignatureVerificationMode.OFF).authenticate(headerSigned(signer(KEY, SECRET),
+                "/b/k", BODY)).chunkSigningIfAny().isEmpty());
+    }
+
+    @Test
     void strict_refusesARepeatedPresignedParameter() {
         String url = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60);
 

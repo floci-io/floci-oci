@@ -262,7 +262,7 @@ Neither is a CORS preflight: an `OPTIONS` request with `Origin` and `Access-Cont
 SigV4 on the Amazon S3 Compatibility API follows the same mode, verified with the Customer Secret
 Key's stored secret: see [S3 Compatibility API authentication](object-storage.md#s3-compatibility-api-authentication).
 
-**Not covered:** the chunk and trailer signatures of streamed S3 uploads. OCIR `docker login` checks the password against
+**Not covered:** OCIR `docker login` checks the password against
 the user's auth tokens in `strict` mode only, and takes any password otherwise. The Streaming Kafka
 endpoint asks for SASL/PLAIN and an auth token in `strict` mode only, and takes clients without
 SASL otherwise.

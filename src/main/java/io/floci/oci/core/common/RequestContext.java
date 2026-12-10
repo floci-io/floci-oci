@@ -1,6 +1,7 @@
 package io.floci.oci.core.common;
 
 import io.floci.oci.core.auth.AuthContext;
+import io.floci.oci.core.auth.ChunkSigning;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.enterprise.inject.Instance;
@@ -20,6 +21,7 @@ public class RequestContext {
     private String region;
     private String baseUrl;
     private AuthContext caller;
+    private ChunkSigning chunkSigning;
 
     public String getTenancyId() {
         return tenancyId;
@@ -64,6 +66,15 @@ public class RequestContext {
 
     public void setCaller(AuthContext caller) {
         this.caller = caller;
+    }
+
+    /** What the chunk signatures of a verified signed streaming S3 upload are checked with; empty otherwise. */
+    public Optional<ChunkSigning> getChunkSigning() {
+        return Optional.ofNullable(chunkSigning);
+    }
+
+    public void setChunkSigning(ChunkSigning chunkSigning) {
+        this.chunkSigning = chunkSigning;
     }
 
     /**

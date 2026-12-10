@@ -2,10 +2,13 @@ package io.floci.oci.core.common;
 
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.auth.AuthContext;
+import io.floci.oci.core.auth.ChunkSigning;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+
+import java.util.Optional;
 
 /**
  * The tenancy, region and realm a request runs in, falling back to the configured defaults
@@ -64,6 +67,19 @@ public class OciContext {
         } catch (ContextNotActiveException ignored) {
             // Outside request scope nothing was signed.
             return false;
+        }
+    }
+
+    /** The chunk signing of a verified signed streaming S3 upload; empty otherwise and outside a request scope. */
+    public Optional<ChunkSigning> chunkSigning() {
+        if (requestContext == null) {
+            return Optional.empty();
+        }
+        try {
+            return requestContext.get().getChunkSigning();
+        } catch (ContextNotActiveException ignored) {
+            // Outside request scope nothing was signed.
+            return Optional.empty();
         }
     }
 

@@ -117,7 +117,7 @@ public class S3CompatResource {
             }
             if (has(uri, "tagging")) {
                 Map<String, String> tags = new LinkedHashMap<>();
-                Document doc = S3Xml.parse(readAll(headers, uri, body));
+                Document doc = S3Xml.parse(readBody(headers, uri, body));
                 Element tagSet = S3Xml.children(doc.getDocumentElement(), "TagSet").stream().findFirst().orElse(null);
                 if (tagSet != null) {
                     for (Element tag : S3Xml.children(tagSet, "Tag")) {
@@ -213,7 +213,7 @@ public class S3CompatResource {
             if (!has(uri, "delete")) {
                 return error(400, "InvalidRequest", "Unsupported bucket POST", "/" + bucket);
             }
-            Document doc = S3Xml.parse(readAll(headers, uri, body));
+            Document doc = S3Xml.parse(readBody(headers, uri, body));
             String quietText = S3Xml.childText(doc.getDocumentElement(), "Quiet");
             boolean quiet = quietText != null && "true".equalsIgnoreCase(quietText.trim());
             List<ObjectStorageService.BatchDeleteItem> items = new ArrayList<>();
@@ -502,7 +502,7 @@ public class S3CompatResource {
                 return error(400, "InvalidRequest", "Unsupported object POST", resource);
             }
             StoredMultipartUpload upload = service.getUpload(bucket, uploadId, key);
-            Document doc = S3Xml.parse(readAll(headers, uri, body));
+            Document doc = S3Xml.parse(readBody(headers, uri, body));
             List<Map<String, Object>> parts = new ArrayList<>();
             int previous = 0;
             for (Element part : S3Xml.children(doc.getDocumentElement(), "Part")) {
@@ -621,6 +621,8 @@ public class S3CompatResource {
             };
         } catch (PayloadSha256InputStream.Mismatch e) {
             return error(400, "XAmzContentSHA256Mismatch", e.getMessage(), resource);
+        } catch (AwsChunkedInputStream.SignatureMismatch e) {
+            return error(403, "SignatureDoesNotMatch", e.getMessage(), resource);
         } catch (Exception e) {
             LOG.warnv("S3 compatibility request {0} failed: {1}", resource, e.getMessage());
             boolean malformed = e instanceof SAXException;
@@ -705,27 +707,29 @@ public class S3CompatResource {
         return metadata;
     }
 
-    /** An object or part body, with any {@code aws-chunked} framing stripped (chunk signatures are not checked). */
+    /**
+     * A request body (an object, a part or an XML document), with any {@code aws-chunked} framing stripped.
+     * A verified signed streaming body has its chunk and trailer signatures checked as it is read.
+     */
     private byte[] readBody(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
-        if (body == null) {
-            return new byte[0];
-        }
-        InputStream in = AwsChunkedInputStream.isAwsChunked(headers.getHeaderString("Content-Encoding"),
-                headers.getHeaderString("x-amz-content-sha256")) ? new AwsChunkedInputStream(body) : body;
-        return signedPayload(headers, uri, in).readAllBytes();
+        return body == null ? new byte[0] : decoded(headers, uri, body).readAllBytes();
     }
 
-    private byte[] readAll(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
-        return body == null ? new byte[0] : signedPayload(headers, uri, body).readAllBytes();
+    private InputStream decoded(HttpHeaders headers, UriInfo uri, InputStream body) {
+        InputStream in = AwsChunkedInputStream.isAwsChunked(headers.getHeaderString("Content-Encoding"),
+                headers.getHeaderString("x-amz-content-sha256"))
+                ? new AwsChunkedInputStream(body, ociContext.chunkSigning().orElse(null)) : body;
+        return signedPayload(headers, uri, in);
     }
 
     /**
-     * Reads and discards a body the operation does not use, so a signed digest is still checked before
-     * anything is written: a mismatch is {@code 400 XAmzContentSHA256Mismatch} and nothing changes.
+     * Reads and discards a body the operation does not use, so a signed digest, or the chunk and trailer
+     * signatures of a signed streaming body, are still checked before anything is written: a mismatch is
+     * {@code 400 XAmzContentSHA256Mismatch} or {@code 403 SignatureDoesNotMatch} and nothing changes.
      */
     private void verifyUnread(HttpHeaders headers, UriInfo uri, InputStream body) throws IOException {
-        if (body != null && signedDigest(headers, uri) != null) {
-            signedPayload(headers, uri, body).transferTo(OutputStream.nullOutputStream());
+        if (body != null && (signedDigest(headers, uri) != null || ociContext.chunkSigning().isPresent())) {
+            decoded(headers, uri, body).transferTo(OutputStream.nullOutputStream());
         }
     }
 

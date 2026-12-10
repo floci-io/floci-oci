@@ -213,8 +213,8 @@ reaches the native API as before.
 - ETags are the hex MD5 S3 clients expect; a multipart object's is the hex MD5 of the part
   MD5s followed by `-<parts>`. `x-amz-meta-*` maps to `opc-meta-*`.
 - `aws-chunked` uploads (`STREAMING-*` payloads, with or without trailing checksums) are
-  decoded. Only the seed signature over the headers is verified; chunk signatures and trailing
-  checksums are not checked yet.
+  decoded. When signature verification applies, the chunk and trailer signatures are checked too
+  (see below); trailing checksum values are not checked.
 - Errors are S3 XML (`NoSuchBucket`, `NoSuchKey`, `BucketNotEmpty`, `NoSuchUpload`, ...).
 - PutObject honours `If-None-Match: *` and `If-Match`, compared with the hex MD5 ETag
   (`412 PreconditionFailed`). CompleteMultipartUpload needs every part's ETag and the parts in
@@ -283,8 +283,18 @@ emulator's state, when the key is created, and is never returned again by list, 
   key counts as no credentials. A browser's CORS preflight (`OPTIONS` with `Origin` and
   `Access-Control-Request-Method`, no `Authorization` header) is answered without a signature, even
   when its query is a presigned URL signed for the follow-up request.
-- Not verified yet: the per-chunk and trailer signatures of `STREAMING-*` uploads, and session tokens
-  (`X-Amz-Security-Token`), which OCI does not issue for this API.
+- A verified `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` upload
+  has every chunk signature checked, chained from the seed signature in the `Authorization` header and
+  including the final empty chunk, and the `-TRAILER` form also its `x-amz-trailer-signature`, as OCI
+  documents. A chunk or trailer signature that is missing or does not verify is
+  `403 SignatureDoesNotMatch`, and nothing of the upload is stored. The same check covers requests whose
+  XML body is parsed (tagging, multi-object delete, complete multipart upload) and requests that ignore
+  their body. `STREAMING-UNSIGNED-PAYLOAD-TRAILER` carries no chunk signatures. The trailer section may be
+  at most 16 KiB; a longer one is refused as a malformed body.
+- A verified presigned URL whose payload hash is `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or
+  `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` is `400 InvalidRequest`: a presigned request has no seed
+  signature for its chunk signatures to chain from. The status and code are inferred.
+- Not verified: session tokens (`X-Amz-Security-Token`), which OCI does not issue for this API.
 
 ```python
 import boto3

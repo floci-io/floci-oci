@@ -45,11 +45,14 @@ import java.util.function.UnaryOperator;
  * signed headers, or a signature that verifies is still {@code 403 AccessDenied}, and a presigned query that
  * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. An
  * {@code Authorization} header together with a presigned {@code X-Amz-Algorithm} query is
- * {@code 400 InvalidArgument} in every mode but {@code off}. Credentials
+ * {@code 400 InvalidArgument} in every mode but {@code off}, and a verified presigned request that declares a
+ * signed streaming payload is {@code 400 InvalidRequest}, since its chunk signatures have no seed to chain
+ * from. Credentials
  * that name no access key at all (an {@code Authorization} header in another scheme, a lone
  * {@code X-Amz-Algorithm}) count as none in the modes that do not verify them. The scope's region is not checked against the Host: OCI lets
- * clients sign with {@code us-east-1}. Chunk and trailer signatures of {@code STREAMING-*} uploads are
- * not verified, only the seed signature over the headers. No message ever repeats a signature.
+ * clients sign with {@code us-east-1}. For a verified {@code STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]}
+ * upload the outcome carries the {@link ChunkSigning} the body's chunk and trailer signatures are checked
+ * with as it is read. No message ever repeats a signature.
  */
 @ApplicationScoped
 public class SigV4Authenticator {
@@ -58,11 +61,13 @@ public class SigV4Authenticator {
 
     public static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
     public static final long MAX_PRESIGNED_EXPIRY_SECONDS = 604800;
-    static final String SIGNATURE_DOES_NOT_MATCH = "The request signature we calculated does not match the "
+    public static final String SIGNATURE_DOES_NOT_MATCH = "The request signature we calculated does not match the "
             + "signature you provided. Check your key and signing method.";
     static final String UNKNOWN_ACCESS_KEY = "The AWS Access Key Id you provided does not exist in our records.";
     static final String LEGACY_ACCESS_KEY = "The Customer Secret Key was created before floci-oci stored secrets, "
             + "so its signature cannot be verified. Create a new Customer Secret Key.";
+    static final String PRESIGNED_SIGNED_STREAMING = "A presigned request cannot carry a signed streaming "
+            + "payload; sign the request in the Authorization header to stream it.";
     private static final String MALFORMED_HEADER = "AuthorizationHeaderMalformed";
     private static final String MALFORMED_QUERY = "AuthorizationQueryParametersError";
     private static final String MISSING_QUERY_PARAMETERS = "Query-string authentication version 4 requires the "
@@ -135,24 +140,33 @@ public class SigV4Authenticator {
 
     /**
      * The outcome for one request: no SigV4 credentials at all ({@link #anonymous()}), credentials that
-     * pass with the caller they name (null for a key no Customer Secret Key owns), or a rejection.
+     * pass with the caller they name (null for a key no Customer Secret Key owns), or a rejection. A
+     * verified signed streaming upload also carries the {@link ChunkSigning} its chunks are checked with.
      */
-    public record Outcome(boolean credentialed, AuthContext caller, Rejection rejection) {
+    public record Outcome(boolean credentialed, AuthContext caller, Rejection rejection, ChunkSigning chunkSigning) {
 
         static Outcome none() {
-            return new Outcome(false, null, null);
+            return new Outcome(false, null, null, null);
         }
 
         static Outcome accepted(AuthContext caller) {
-            return new Outcome(true, caller, null);
+            return new Outcome(true, caller, null, null);
+        }
+
+        static Outcome accepted(AuthContext caller, ChunkSigning chunkSigning) {
+            return new Outcome(true, caller, null, chunkSigning);
         }
 
         static Outcome rejected(int status, String code, String message) {
-            return new Outcome(true, null, new Rejection(status, code, message));
+            return new Outcome(true, null, new Rejection(status, code, message), null);
         }
 
         static Outcome rejected(Rejection rejection) {
-            return new Outcome(true, null, rejection);
+            return new Outcome(true, null, rejection, null);
+        }
+
+        public Optional<ChunkSigning> chunkSigningIfAny() {
+            return Optional.ofNullable(chunkSigning);
         }
 
         public boolean anonymous() {
@@ -252,7 +266,23 @@ public class SigV4Authenticator {
             return Outcome.rejected(new Rejection(403, "AccessDenied", HEADERS_NOT_SIGNED,
                     Map.of("HeadersNotSigned", String.join(", ", unsigned))));
         }
-        return Outcome.accepted(key.get().caller().asVerified());
+        if (signed.presigned() && ChunkSigning.isSignedStreaming(signed.payloadHash())) {
+            // A presigned URL has no seed signature in a header for chunk signatures to chain from, so a
+            // signed streaming body could not be checked; it is refused rather than stored unchecked.
+            return Outcome.rejected(400, "InvalidRequest", PRESIGNED_SIGNED_STREAMING);
+        }
+        return Outcome.accepted(key.get().caller().asVerified(), chunkSigning(signed, key.get().secret()));
+    }
+
+    /** The chunk signing of a header-signed streaming upload, or null for any other request. */
+    private static ChunkSigning chunkSigning(Signed signed, String secret) {
+        if (signed.presigned() || !ChunkSigning.isSignedStreaming(signed.payloadHash())) {
+            return null;
+        }
+        return new ChunkSigning(SigV4Canonicalizer.signingKey(secret, signed.scopeDate(), signed.region()),
+                signed.signature(), AMZ_DATE.format(signed.signedAt()),
+                SigV4Canonicalizer.credentialScope(signed.scopeDate(), signed.region()),
+                ChunkSigning.STREAMING_PAYLOAD_TRAILER.equals(signed.payloadHash()));
     }
 
     /** The {@code x-amz-*} headers present but not signed, lowercase and sorted. */

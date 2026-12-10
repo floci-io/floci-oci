@@ -141,6 +141,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 return;
             }
             auth = outcome.callerIfAny();
+            outcome.chunkSigningIfAny().ifPresent(requestContext::setChunkSigning);
         }
 
         if (auth.isPresent()) {
