@@ -467,6 +467,69 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(80)
+    void perBootUserDataRunsOnEveryStart() throws Exception {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo once >> /var/lib/once-marker",
+                "--XYZ",
+                "Content-Type: text/x-shellscript-per-boot",
+                "",
+                "#!/bin/sh",
+                "echo boot >> /var/lib/per-boot-marker",
+                "--XYZ--",
+                "");
+        String imageId = given().queryParam("compartmentId", compartment)
+                .queryParam("operatingSystem", "Oracle Linux").queryParam("operatingSystemVersion", "9")
+            .when().get("/20160918/images").then().statusCode(200).extract().path("[0].id");
+        Map<String, Object> details = new HashMap<>();
+        details.put("compartmentId", compartment);
+        details.put("availabilityDomain", AD);
+        details.put("displayName", "compute-docker-per-boot");
+        details.put("shape", "VM.Standard.E4.Flex");
+        details.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        details.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        details.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+        instanceId = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+        assertEquals(1, awaitLines("/var/lib/per-boot-marker", 1), "the per-boot part ran on the first boot");
+
+        given().when().post("/20160918/instances/" + instanceId + "?action=STOP").then().statusCode(200);
+        awaitState("STOPPED", 120);
+        given().when().post("/20160918/instances/" + instanceId + "?action=START").then().statusCode(200);
+        awaitState("RUNNING", 120);
+
+        assertEquals(2, awaitLines("/var/lib/per-boot-marker", 2), "the per-boot part ran again on START");
+        assertEquals("once", docker("exec", container(), "cat", "/var/lib/once-marker").strip(),
+                "the plain shell part ran on the first boot only");
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+    }
+
+    /** The line count of {@code path} in the guest once it reaches {@code expected}, or after 4 minutes. */
+    private int awaitLines(String path, int expected) throws Exception {
+        int lines = 0;
+        for (int i = 0; i < 120; i++) {
+            String count = docker("exec", container(), "sh", "-c", "cat " + path + " 2>/dev/null | wc -l").strip();
+            lines = count.isEmpty() ? 0 : Integer.parseInt(count);
+            if (lines >= expected) {
+                return lines;
+            }
+            Thread.sleep(2000);
+        }
+        return lines;
+    }
+
+    @Test
     @Order(100)
     void cleanUp() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {

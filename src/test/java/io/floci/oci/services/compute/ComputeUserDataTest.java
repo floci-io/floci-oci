@@ -436,7 +436,7 @@ class ComputeUserDataTest {
     }
 
     @Test
-    void aMergeTypeHeaderAndAPerBootScriptAreNoted() {
+    void aMergeTypeHeaderIsNotedAndAPerBootScriptIsNot() {
         String body = String.join("\n",
                 "Content-Type: multipart/mixed; boundary=XYZ",
                 "MIME-Version: 1.0",
@@ -458,8 +458,79 @@ class ComputeUserDataTest {
         ComputeUserData.Applied applied = ComputeUserData.apply(message, "opc");
 
         assertEquals("list(append)+dict(recurse_array)+str()", message.parts().get(0).mergeType());
-        assertEquals(List.of("part-001 sets the Merge-Type header; the default merge was used",
-                "part-002 is text/x-shellscript-per-boot; it runs on the first boot only"), applied.notes());
+        assertEquals(List.of("part-001 sets the Merge-Type header; the default merge was used"), applied.notes());
         assertNotNull(applied.script());
+    }
+
+    @Test
+    void theEveryBootScriptHoldsBoothooksBootcmdAndPerBootPartsOnly() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/cloud-boothook",
+                "",
+                "#cloud-boothook",
+                "echo hook",
+                "--XYZ",
+                "Content-Type: text/cloud-config",
+                "",
+                "#cloud-config",
+                "bootcmd: [echo early]",
+                "runcmd: [echo once]",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo first boot",
+                "--XYZ",
+                "Content-Type: text/x-shellscript-per-boot",
+                "",
+                "#!/bin/sh",
+                "echo every boot",
+                "--XYZ--");
+
+        ComputeUserData.Applied applied = ComputeUserData.apply(ComputeUserData.read(bytes(body)), "opc");
+
+        String first = applied.script().text();
+        assertTrue(first.contains("echo once") && first.contains(encoded("#!/bin/sh\necho first boot")));
+        assertTrue(first.contains(encoded("#!/bin/sh\necho every boot")), "per-boot parts run on the first boot too");
+        String again = applied.everyBoot().text();
+        int hook = again.indexOf(encoded("echo hook"));
+        int bootcmd = again.indexOf("'echo early'");
+        int perBoot = again.indexOf(encoded("#!/bin/sh\necho every boot"));
+        assertTrue(hook >= 0 && bootcmd >= 0 && perBoot >= 0, again);
+        assertTrue(hook < bootcmd && bootcmd < perBoot, again);
+        assertFalse(again.contains("echo once"), again);
+        assertFalse(again.contains(encoded("#!/bin/sh\necho first boot")), again);
+    }
+
+    @Test
+    void userDataWithNothingPerBootRunsNothingAgain() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo first boot",
+                "--XYZ",
+                "Content-Type: text/cloud-config",
+                "",
+                "#cloud-config",
+                "runcmd: [echo once]",
+                "--XYZ--");
+
+        ComputeUserData.Applied applied = ComputeUserData.apply(ComputeUserData.read(bytes(body)), "opc");
+
+        assertNotNull(applied.script());
+        assertNull(applied.everyBoot());
+    }
+
+    private static String encoded(String part) {
+        return Base64.getEncoder().encodeToString(bytes(part));
     }
 }

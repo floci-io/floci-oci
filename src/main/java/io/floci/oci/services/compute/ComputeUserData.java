@@ -62,8 +62,12 @@ final class ComputeUserData {
     record Message(List<Part> parts, List<String> skipped) {
     }
 
-    /** The one script that applies a message, or null when nothing in it runs. */
-    record Applied(ComputeCloudConfig.Script script, List<String> skipped, List<String> notes) {
+    /**
+     * The script that applies a message on the first boot, or null when nothing in it runs, and the
+     * one for every later boot ({@link ComputeCloudConfig#everyBoot}), null when nothing runs again.
+     */
+    record Applied(ComputeCloudConfig.Script script, ComputeCloudConfig.Script everyBoot, List<String> skipped,
+            List<String> notes) {
     }
 
     private ComputeUserData() {
@@ -167,13 +171,15 @@ final class ComputeUserData {
 
     /**
      * Sorts the parts of {@code message} into boothooks, cloud-config and shell scripts, merges the
-     * cloud-config parts in part order and builds the one script that applies them all.
+     * cloud-config parts in part order and builds the script that applies them all on the first boot,
+     * and the one that runs again on every later boot.
      */
     static Applied apply(Message message, String defaultUser) {
         List<String> skipped = new ArrayList<>(message.skipped());
         List<String> notes = new ArrayList<>();
         List<Part> boothooks = new ArrayList<>();
         List<Part> scripts = new ArrayList<>();
+        List<Part> perBoot = new ArrayList<>();
         List<Map<String, Object>> configs = new ArrayList<>();
         for (Part part : message.parts()) {
             if (part.mergeType() != null) {
@@ -181,7 +187,7 @@ final class ComputeUserData {
             }
             if (SHELL_TYPES.contains(part.type())) {
                 if (PER_BOOT.equals(part.type())) {
-                    notes.add(part.filename() + " is " + PER_BOOT + "; it runs on the first boot only");
+                    perBoot.add(part);
                 }
                 scripts.add(part);
             } else if (BOOTHOOK.equals(part.type())) {
@@ -206,11 +212,12 @@ final class ComputeUserData {
             }
         }
         if (boothooks.isEmpty() && scripts.isEmpty() && configs.isEmpty()) {
-            return new Applied(null, List.copyOf(skipped), List.copyOf(notes));
+            return new Applied(null, null, List.copyOf(skipped), List.copyOf(notes));
         }
-        ComputeCloudConfig.Script script = ComputeCloudConfig.toScript(ComputeCloudConfig.merge(configs), boothooks,
-                scripts, defaultUser);
-        return new Applied(script, List.copyOf(skipped), List.copyOf(notes));
+        Map<String, Object> merged = ComputeCloudConfig.merge(configs);
+        ComputeCloudConfig.Script script = ComputeCloudConfig.toScript(merged, boothooks, scripts, defaultUser);
+        return new Applied(script, ComputeCloudConfig.everyBoot(merged, boothooks, perBoot), List.copyOf(skipped),
+                List.copyOf(notes));
     }
 
     /** One MIME entity: its headers (lower-cased names, unfolded values) and its raw body. */

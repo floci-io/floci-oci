@@ -109,8 +109,8 @@ certificate names the new compartment.
 - **Instance principals.** See [Instance principals](#instance-principals) below.
 - **Power actions.** `STOP` and `SOFTSTOP` stop the container (`STOPPING`, then `STOPPED`),
   `START` starts it again and restarts `sshd` and the relay (`STARTING`, then `RUNNING`), and
-  `RESET` and `SOFTRESET` restart it. A container that is gone is created again on `START`; its
-  `user_data` does not run again.
+  `RESET` and `SOFTRESET` restart it. A container that is gone is created again on `START`. After
+  `START` or a reset, user data runs again only in part: see [Later boots](#later-boots).
 - **Launch failures.** An image pull or a container start that fails terminates the instance
   (`TERMINATED`, with the work request `FAILED` and its error on `ListWorkRequestErrors`). OCI has
   no `FAILED` instance state; the mapping is inferred.
@@ -203,7 +203,7 @@ reported in the log without stopping the next, as in cloud-init.
 
 | Key | Applied as |
 |---|---|
-| `bootcmd` | Run first, once (cloud-init runs it at every boot). A string runs with `sh -c`, a list as its own argv. |
+| `bootcmd` | Run first, and again on every later boot (see [Later boots](#later-boots)). A string runs with `sh -c`, a list as its own argv. |
 | `write_files` | `path`, `content`, `encoding` (`b64`, `base64` or text), `permissions` (default `0644`), `owner`, `append`. Entries with `defer: true` are written after `packages`, so their `owner` can be a user `users` creates. Gzip encodings are skipped with a log line. |
 | `groups` | A group name, or a mapping of a group to its members. |
 | `users` | `default` (the image's user, already created) or a mapping with `name`, `gecos`, `homedir`, `shell`, `primary_group`, `groups` (list or comma-separated), `sudo` (a rule or a list of rules, in `/etc/sudoers.d/90-cloud-init-users`), `system` and `ssh_authorized_keys`. |
@@ -233,8 +233,8 @@ documentation, not the OCI SDKs, which only say that `user_data` is cloud-init i
   A nested part that cannot be read is skipped with a warning, and its siblings still run.
 - Run: `text/x-shellscript` (and its `-per-boot`, `-per-instance` and `-per-once` forms),
   `text/cloud-config` and `text/cloud-boothook` (its `#cloud-boothook` line dropped). Every part
-  runs once, on the first boot: floci-oci does not run user data again when an instance starts
-  again, so a `-per-boot` part gets a warning.
+  runs on the first boot; boothooks and `-per-boot` parts run again on later boots (see
+  [Later boots](#later-boots)).
 - Skipped, and named in a warning: `text/x-include-url`, `text/x-include-once-url`,
   `text/part-handler`, `text/jinja2`, `text/cloud-config-archive`, `text/upstart-job`, any other
   type, parts sent in another transfer encoding, and `text/plain` parts whose first line names no
@@ -255,6 +255,17 @@ documentation, not the OCI SDKs, which only say that `user_data` is cloud-init i
 - Part content reaches the guest byte for byte; only the line break before each boundary belongs
   to the framing. A shell part written with CRLF line endings therefore keeps them, and its
   `#!/bin/sh\r` line fails as a bad interpreter, as it would under cloud-init.
+
+### Later boots
+
+After `START`, `RESET` or `SOFTRESET` brings an instance back to `RUNNING`, floci-oci runs what
+cloud-init's documentation says runs on every boot, and nothing else: the boothooks, the `bootcmd`
+of the (merged) cloud-config and the `text/x-shellscript-per-boot` parts, in that order, with the
+same time limit and log. A `#!` script, `runcmd`, `write_files`, `users`, `packages` and the other
+shell parts ran on the first boot and do not run again. User data with none of the every-boot
+parts runs nothing on a later boot. A restart of floci-oci that resumes a running instance is not
+a boot, so nothing runs then; one that finishes a `START` or reset the restart interrupted is, so
+the every-boot parts run once it is `RUNNING`.
 
 ## Wire notes
 
@@ -285,6 +296,10 @@ documentation, not the OCI SDKs, which only say that `user_data` is cloud-init i
   `availabilityConfig`, `instanceOptions`, `platformConfig` and `preemptibleInstanceConfig`.
   `sourceDetails` is echoed with `sourceType: image`; with only the deprecated top-level `imageId`,
   it is built from it.
+- `UpdateInstance` refuses a `metadata` map that changes, removes or adds `user_data` or
+  `ssh_authorized_keys` with `400 InvalidParameter`, as `UpdateInstanceDetails` documents ("Any
+  request that updates, removes, or adds either of these fields will be rejected"); the status and
+  code are inferred. Send them again with their launch values.
 - The work request resource has `entityType: instance` (`CREATED`, `UPDATED` or `DELETED`).
   Launch's work request finishes when the instance is `RUNNING`. Update's is `SUCCEEDED` at once,
   except for a shape change in real mode (see below).

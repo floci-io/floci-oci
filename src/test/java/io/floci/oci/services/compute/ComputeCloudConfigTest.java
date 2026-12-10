@@ -75,6 +75,23 @@ class ComputeCloudConfigTest {
     }
 
     @Test
+    void anEmptyCommandListIsSkippedAndTheScriptsStayValidShell() throws Exception {
+        String config = "#cloud-config\nbootcmd:\n  - []\n  - [echo, next]\nruncmd:\n  - []\n  - echo last\n";
+        ComputeCloudConfig.Script everyBoot = ComputeCloudConfig.everyBoot(ComputeCloudConfig.parse(config), List.of(),
+                List.of());
+
+        for (String script : List.of(ComputeCloudConfig.toScript(config, "opc").text(), everyBoot.text())) {
+            assertTrue(script.contains("'echo' 'next' ||"), script);
+            Process check = new ProcessBuilder("sh", "-n").redirectErrorStream(true).start();
+            try (OutputStream in = check.getOutputStream()) {
+                in.write(script.getBytes(StandardCharsets.UTF_8));
+            }
+            assertTrue(check.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, check.exitValue(), new String(check.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void modulesRunInCloudInitOrder() {
         String script = script();
         int boot = script.indexOf("echo boot > /tmp/boot");

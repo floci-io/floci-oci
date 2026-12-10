@@ -221,17 +221,47 @@ class ComputeServiceTest {
     void updateChangesNamesTagsMetadataAndTheShape() {
         String id = mock.launch(details()).instance().getId();
         ComputeService.Changed updated = mock.update(id, Map.of("displayName", "api",
-                "freeformTags", Map.of("env", "dev"), "metadata", Map.of("role", "api"),
+                "freeformTags", Map.of("env", "dev"),
+                "metadata", Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "role", "api"),
                 "shapeConfig", Map.of("ocpus", 4, "memoryInGBs", 16)), null);
 
         assertEquals("api", updated.instance().getDisplayName());
         assertEquals(Map.of("env", "dev"), updated.instance().getFreeformTags());
-        assertEquals(Map.of("role", "api"), updated.instance().getMetadata());
+        assertEquals(Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "role", "api"),
+                updated.instance().getMetadata());
         assertEquals(4.0, asMap(updated.instance().getAttributes().get("shapeConfig")).get("ocpus"));
         StoredWorkRequest wr = workRequest(updated.workRequestId());
         assertEquals("SUCCEEDED", wr.getStatus());
         assertEquals("UPDATED", wr.getResources().get(0).getActionType());
         assertEquals(id, wr.getResources().get(0).getIdentifier());
+    }
+
+    @Test
+    void updateRefusesToChangeRemoveOrAddUserDataOrSshKeys() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "user_data", "ZWNobyBo"));
+        String id = mock.launch(details).instance().getId();
+
+        for (Map<String, String> metadata : List.of(
+                Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "user_data", "ZWNobyBp"),
+                Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test"),
+                Map.of("ssh_authorized_keys", "ssh-ed25519 BBBB other", "user_data", "ZWNobyBo"),
+                Map.of("user_data", "ZWNobyBo"))) {
+            OciException refused = assertThrows(OciException.class,
+                    () -> mock.update(id, Map.of("metadata", metadata), null), metadata.toString());
+            assertEquals("InvalidParameter", refused.getCode());
+            assertEquals(400, refused.getHttpStatus());
+        }
+        assertEquals("ZWNobyBo", mock.get(id).getMetadata().get("user_data"));
+
+        String added = mock.launch(details()).instance().getId();
+        assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.update(added,
+                Map.of("metadata", Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "user_data", "ZWNobyBo")),
+                null)).getCode());
+
+        mock.update(id, Map.of("metadata",
+                Map.of("ssh_authorized_keys", "ssh-ed25519 AAAA test", "user_data", "ZWNobyBo", "role", "web")), null);
+        assertEquals("web", mock.get(id).getMetadata().get("role"));
     }
 
     @Test
@@ -397,6 +427,139 @@ class ComputeServiceTest {
         assertEquals("FAILED", workRequest(launched.workRequestId()).getStatus());
         verify(network).detachVnic(VNIC);
         verify(manager).remove(any());
+    }
+
+    @Test
+    void startAndResetRunOnlyTheEveryBootPartsOfTheUserData() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "MIME-Version: 1.0",
+                "",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo once",
+                "--XYZ",
+                "Content-Type: text/x-shellscript-per-boot",
+                "",
+                "#!/bin/sh",
+                "echo every boot",
+                "--XYZ--");
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data",
+                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+        when(manager.restart(any())).thenReturn("172.18.0.10");
+
+        afterAction(id, "STOP");
+        assertEquals("RUNNING", afterAction(id, "START"));
+        assertEquals("RUNNING", afterAction(id, "RESET"));
+
+        ArgumentCaptor<byte[]> captured = ArgumentCaptor.forClass(byte[].class);
+        verify(manager, times(3)).runUserData(any(), captured.capture());
+        String once = Base64.getEncoder().encodeToString("#!/bin/sh\necho once".getBytes(StandardCharsets.UTF_8));
+        String everyBoot = Base64.getEncoder().encodeToString(
+                "#!/bin/sh\necho every boot".getBytes(StandardCharsets.UTF_8));
+        List<String> scripts = captured.getAllValues().stream()
+                .map(script -> new String(script, StandardCharsets.UTF_8)).toList();
+        assertTrue(scripts.get(0).contains(once) && scripts.get(0).contains(everyBoot), scripts.get(0));
+        for (String later : scripts.subList(1, 3)) {
+            assertTrue(later.contains(everyBoot), later);
+            assertFalse(later.contains(once), later);
+        }
+    }
+
+    @Test
+    void userDataWithoutEveryBootPartsDoesNotRunOnStart() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder()
+                .encodeToString("#cloud-config\nruncmd: [echo once]\n".getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+
+        afterAction(id, "STOP");
+        assertEquals("RUNNING", afterAction(id, "START"));
+
+        verify(manager, times(1)).runUserData(any(), any(byte[].class));
+    }
+
+    @Test
+    void cloudConfigBootcmdRunsAgainOnStart() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(
+                "#cloud-config\nbootcmd: [echo early]\nruncmd: [echo once]\n".getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+
+        afterAction(id, "STOP");
+        afterAction(id, "START");
+
+        ArgumentCaptor<byte[]> captured = ArgumentCaptor.forClass(byte[].class);
+        verify(manager, times(2)).runUserData(any(), captured.capture());
+        String later = new String(captured.getAllValues().get(1), StandardCharsets.UTF_8);
+        assertTrue(later.contains("sh -c 'echo early'"), later);
+        assertFalse(later.contains("echo once"), later);
+    }
+
+    @Test
+    void aResetCancelsThePendingEveryBootRunOfTheBootBefore() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(
+                "#cloud-config\nbootcmd: [echo early]\n".getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        afterAction(id, "STOP");
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+        when(manager.restart(any())).thenReturn("172.18.0.10");
+        List<Runnable> queue = new ArrayList<>();
+        ComputeService service = queued(queue);
+
+        service.action(id, "START", null);
+        queue.remove(0).run();
+        assertEquals("RUNNING", service.get(id).getLifecycleState());
+        service.action(id, "RESET", null);
+        while (!queue.isEmpty()) {
+            queue.remove(0).run();
+        }
+
+        assertEquals("RUNNING", service.get(id).getLifecycleState());
+        verify(manager, times(2)).runUserData(any(), any(byte[].class));
+    }
+
+    @Test
+    void aRestartThatInterruptedAStartFinishesItAndRunsTheEveryBootUserData() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(
+                "#cloud-config\nbootcmd: [echo early]\nruncmd: [echo once]\n".getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        StoredInstance interrupted = instances.get(id).orElseThrow();
+        interrupted.setLifecycleState("STARTING");
+        instances.put(id, interrupted);
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+
+        real.restartPersisted();
+
+        assertEquals("RUNNING", real.get(id).getLifecycleState());
+        ArgumentCaptor<byte[]> captured = ArgumentCaptor.forClass(byte[].class);
+        verify(manager, times(2)).runUserData(any(), captured.capture());
+        String later = new String(captured.getAllValues().get(1), StandardCharsets.UTF_8);
+        assertTrue(later.contains("sh -c 'echo early'"), later);
+        assertFalse(later.contains("echo once"), later);
+    }
+
+    @Test
+    void aRestartLeavesTheUserDataOfARunningInstanceAlone() {
+        Map<String, Object> details = details();
+        details.put("metadata", Map.of("user_data", Base64.getEncoder().encodeToString(
+                "#cloud-config\nbootcmd: [echo early]\n".getBytes(StandardCharsets.UTF_8))));
+        String id = real.launch(details).instance().getId();
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+
+        real.restartPersisted();
+
+        assertEquals("RUNNING", real.get(id).getLifecycleState());
+        verify(manager, times(1)).runUserData(any(), any(byte[].class));
     }
 
     @Test
