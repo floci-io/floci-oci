@@ -220,7 +220,8 @@ class S3CompatSignatureStrictIntegrationTest {
             .then()
                 .statusCode(403)
                 .body("Error.Code", equalTo("AccessDenied"))
-                .body("Error.Message", equalTo("There were headers present in the request which were not signed"));
+                .body("Error.Message", equalTo("There were headers present in the request which were not signed"))
+                .body("Error.HeadersNotSigned", equalTo("x-amz-copy-source"));
         s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k")
             .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
     }

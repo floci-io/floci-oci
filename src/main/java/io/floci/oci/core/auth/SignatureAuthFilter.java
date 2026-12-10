@@ -128,7 +128,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 LOG.debugv("Rejected the SigV4 signature of {0} {1}: {2}", ctx.getMethod(), resource,
                         outcome.rejection().code());
                 ctx.abortWith(S3ErrorResponse.of(outcome.rejection().status(), outcome.rejection().code(),
-                        outcome.rejection().message(), resource));
+                        outcome.rejection().message(), outcome.rejection().extra(), resource));
                 return;
             }
             if (outcome.anonymous() && (config.auth().requireSignature()

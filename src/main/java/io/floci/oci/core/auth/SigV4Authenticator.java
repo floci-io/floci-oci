@@ -118,8 +118,15 @@ public class SigV4Authenticator {
         }
     }
 
-    /** An S3 error the request is refused with. */
-    public record Rejection(int status, String code, String message) {
+    /**
+     * An S3 error the request is refused with; {@code extra} holds the elements S3 adds after the message
+     * for this code, in order.
+     */
+    public record Rejection(int status, String code, String message, Map<String, String> extra) {
+
+        public Rejection(int status, String code, String message) {
+            this(status, code, message, Map.of());
+        }
     }
 
     /**
@@ -138,6 +145,10 @@ public class SigV4Authenticator {
 
         static Outcome rejected(int status, String code, String message) {
             return new Outcome(true, null, new Rejection(status, code, message));
+        }
+
+        static Outcome rejected(Rejection rejection) {
+            return new Outcome(true, null, rejection);
         }
 
         public boolean anonymous() {
@@ -213,7 +224,8 @@ public class SigV4Authenticator {
         List<String> unsigned = unsignedAmzHeaders(request.headerNames(), signed.signedHeaders());
         if (!unsigned.isEmpty()) {
             LOG.debugv("Unsigned x-amz headers {0} on {1} {2}", unsigned, request.method(), request.rawPath());
-            return Outcome.rejected(403, "AccessDenied", HEADERS_NOT_SIGNED);
+            return Outcome.rejected(new Rejection(403, "AccessDenied", HEADERS_NOT_SIGNED,
+                    Map.of("HeadersNotSigned", String.join(", ", unsigned))));
         }
         return Outcome.accepted(key.get().caller().asVerified());
     }

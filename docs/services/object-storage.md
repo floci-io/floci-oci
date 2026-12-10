@@ -257,7 +257,8 @@ emulator's state, when the key is created, and is never returned again by list, 
   verified. The canonical request uses the raw path as sent, the sorted re-encoded query, the
   headers named in `SignedHeaders` (`host` must be one) and the `x-amz-content-sha256` value sent.
 - Every `x-amz-*` header a verified request carries must be in `SignedHeaders`, or the request is
-  `403 AccessDenied` ("There were headers present in the request which were not signed"). A presigned
+  `403 AccessDenied` ("There were headers present in the request which were not signed"), and the error
+  XML names them in `HeadersNotSigned` (`x-amz-date, x-amz-meta-a`), as S3 does. A presigned
   URL that repeats one of its `X-Amz-*` authentication parameters is
   `400 AuthorizationQueryParametersError`.
 - The credential scope's region is not compared with the Host: clients may sign with `us-east-1`.
@@ -266,7 +267,7 @@ emulator's state, when the key is created, and is never returned again by list, 
 - A signature that does not verify is `403 SignatureDoesNotMatch`, an unknown key
   `403 InvalidAccessKeyId`, a malformed header `400 AuthorizationHeaderMalformed`, and a malformed
   presigned query `400 AuthorizationQueryParametersError`. The error XML carries `Code`, `Message`,
-  `Resource` and `RequestId` (also in `x-amz-request-id`), never `StringToSign` or `CanonicalRequest`.
+  `Resource` and `RequestId` (also in `x-amz-request-id`), plus `HeadersNotSigned` where it applies, never `StringToSign` or `CanonicalRequest`.
 - When a verified request declares a hex payload digest (the `x-amz-content-sha256` header, or a
   presigned URL's `X-Amz-Content-Sha256` parameter), the body is hashed and a mismatch is
   `400 XAmzContentSHA256Mismatch`, with nothing stored. Operations that ignore the body, such as

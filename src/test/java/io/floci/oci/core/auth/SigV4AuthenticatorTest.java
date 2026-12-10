@@ -125,6 +125,9 @@ class SigV4AuthenticatorTest {
                 withHeader(signed, "x-amz-copy-source", "/other/secret.txt"));
         assertRejected(copy, 403, "AccessDenied");
         assertEquals("There were headers present in the request which were not signed", copy.rejection().message());
+        assertEquals(Map.of("HeadersNotSigned", "x-amz-copy-source"), copy.rejection().extra());
+        assertEquals(Map.of("HeadersNotSigned", "x-amz-copy-source, x-amz-meta-a"), authenticator.authenticate(
+                withHeader(withHeader(signed, "x-amz-meta-a", "b"), "x-amz-copy-source", "/o/s")).rejection().extra());
 
         assertRejected(authenticator.authenticate(withHeader(presigned(signer(KEY, SECRET)
                 .presignedQuery("GET", HOST, "/b/k", 300)), "x-amz-meta-a", "b")), 403, "AccessDenied");
