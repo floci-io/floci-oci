@@ -43,7 +43,9 @@ import java.util.function.UnaryOperator;
  * expired presigned URL {@code 403 AccessDenied}, and a signature that does not verify
  * {@code 403 SignatureDoesNotMatch}. Every {@code x-amz-*} header the request carries must be among the
  * signed headers, or a signature that verifies is still {@code 403 AccessDenied}, and a presigned query that
- * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. Credentials
+ * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. An
+ * {@code Authorization} header together with a presigned {@code X-Amz-Algorithm} query is
+ * {@code 400 InvalidArgument} in every mode but {@code off}. Credentials
  * that name no access key at all (an {@code Authorization} header in another scheme, a lone
  * {@code X-Amz-Algorithm}) count as none in the modes that do not verify them. The scope's region is not checked against the Host: OCI lets
  * clients sign with {@code us-east-1}. Chunk and trailer signatures of {@code STREAMING-*} uploads are
@@ -67,6 +69,8 @@ public class SigV4Authenticator {
             + "X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and "
             + "X-Amz-Expires parameters.";
     static final String HEADERS_NOT_SIGNED = "There were headers present in the request which were not signed";
+    static final String ONE_AUTH_MECHANISM = "Only one auth mechanism allowed; only the X-Amz-Algorithm query "
+            + "parameter, Signature query string parameter or the Authorization header should be specified";
     private static final List<String> QUERY_AUTH_PARAMETERS = List.of("X-Amz-Algorithm", "X-Amz-Credential",
             "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", SigV4Canonicalizer.SIGNATURE_PARAMETER,
             "X-Amz-Security-Token", "X-Amz-Content-Sha256");
@@ -174,7 +178,28 @@ public class SigV4Authenticator {
     private record Parsed(Signed signed, Outcome rejection) {
     }
 
+    /**
+     * The refusal of a request that carries an {@code Authorization} header, in any scheme and even blank,
+     * together with a presigned {@code X-Amz-Algorithm} query, or empty when it does not or the mode is
+     * {@code off}. {@code SignatureAuthFilter} applies it before choosing between OCI and SigV4
+     * authentication, so an OCI-signed header does not escape it.
+     */
+    public Optional<Outcome> mixedAuthRejection(S3Request request) {
+        if (mode == SignatureVerificationMode.OFF || request.header().apply("Authorization") == null
+                || request.queryParameter().apply("X-Amz-Algorithm") == null) {
+            return Optional.empty();
+        }
+        // S3 names the header in ArgumentName and echoes it in ArgumentValue; the value carries the
+        // signature, so it is left out here.
+        return Optional.of(Outcome.rejected(new Rejection(400, "InvalidArgument", ONE_AUTH_MECHANISM,
+                Map.of("ArgumentName", "Authorization"))));
+    }
+
     public Outcome authenticate(S3Request request) {
+        Optional<Outcome> mixed = mixedAuthRejection(request);
+        if (mixed.isPresent()) {
+            return mixed.get();
+        }
         String authorization = request.header().apply("Authorization");
         boolean hasHeader = authorization != null && !authorization.isBlank();
         boolean presigned = !hasHeader && (request.queryParameter().apply("X-Amz-Algorithm") != null

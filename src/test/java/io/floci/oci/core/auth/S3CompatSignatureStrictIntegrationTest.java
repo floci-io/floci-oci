@@ -234,6 +234,35 @@ class S3CompatSignatureStrictIntegrationTest {
     }
 
     @Test
+    void anAuthorizationHeaderWithAPresignedQueryIsInvalidArgument() {
+        String url = owner().presignedQuery("GET", HOST, "/", 60);
+        Map<String, String> header = owner().headersFor("GET", HOST, "/", null);
+        given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", header.get("Authorization"))
+            .when().get(url)
+            .then()
+                .statusCode(400)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", startsWith("Only one auth mechanism allowed"))
+                .body("Error.ArgumentName", equalTo("Authorization"));
+    }
+
+    @Test
+    void anOciOrBlankAuthorizationHeaderWithAPresignedQueryIsInvalidArgumentToo() {
+        String url = owner().presignedQuery("GET", HOST, "/", 60);
+        signed(bootstrap, "GET", url).header("Host", HOST).urlEncodingEnabled(false)
+            .when().get(url)
+            .then()
+                .statusCode(400)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.ArgumentName", equalTo("Authorization"));
+        given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", "")
+            .when().get(url)
+            .then().statusCode(400).body("Error.Code", equalTo("InvalidArgument"));
+    }
+
+    @Test
     void aPresignedUploadIsHeldToTheDigestInItsQuery() {
         String bucket = bucket();
         s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);

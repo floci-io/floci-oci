@@ -12,6 +12,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -133,6 +134,34 @@ class SigV4AuthenticatorTest {
                 .presignedQuery("GET", HOST, "/b/k", 300)), "x-amz-meta-a", "b")), 403, "AccessDenied");
         assertFalse(authenticator.authenticate(withHeader(signed, "x-amzn-trace-id", "Root=1")).isRejected());
         assertFalse(authenticator.authenticate(withHeader(signed, "Content-Type", "text/plain")).isRejected());
+    }
+
+    @Test
+    void anAuthorizationHeaderWithAPresignedQueryIsInvalidArgumentUnlessOff() {
+        String url = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60);
+        SigV4Authenticator.S3Request both = withHeader(presigned(url), "Authorization",
+                "AWS4-HMAC-SHA256 Credential=" + KEY + "/20261206/us-east-1/s3/aws4_request, "
+                        + "SignedHeaders=host, Signature=00");
+
+        for (SignatureVerificationMode mode : List.of(SignatureVerificationMode.KNOWN_KEYS,
+                SignatureVerificationMode.STRICT)) {
+            SigV4Authenticator.Outcome outcome = authenticator(mode).authenticate(both);
+            assertRejected(outcome, 400, "InvalidArgument");
+            assertEquals("Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature "
+                    + "query string parameter or the Authorization header should be specified",
+                    outcome.rejection().message());
+            assertEquals(Map.of("ArgumentName", "Authorization"), outcome.rejection().extra());
+        }
+        assertFalse(authenticator(SignatureVerificationMode.OFF).authenticate(both).isRejected());
+    }
+
+    @Test
+    void aBlankAuthorizationHeaderWithAPresignedQueryIsInvalidArgumentToo() {
+        String url = signer(KEY, SECRET).presignedQuery("GET", HOST, "/b/k", 60);
+        SigV4Authenticator.S3Request both = withHeader(presigned(url), "Authorization", "");
+        assertRejected(authenticator(SignatureVerificationMode.STRICT).authenticate(both), 400, "InvalidArgument");
+        assertTrue(authenticator(SignatureVerificationMode.OFF).mixedAuthRejection(both).isEmpty());
+        assertTrue(authenticator(SignatureVerificationMode.STRICT).mixedAuthRejection(presigned(url)).isEmpty());
     }
 
     @Test

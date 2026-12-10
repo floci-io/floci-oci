@@ -261,6 +261,11 @@ emulator's state, when the key is created, and is never returned again by list, 
   XML names them in `HeadersNotSigned` (`x-amz-date, x-amz-meta-a`), as S3 does. A presigned
   URL that repeats one of its `X-Amz-*` authentication parameters is
   `400 AuthorizationQueryParametersError`.
+- A request that carries both an `Authorization` header and a presigned `X-Amz-Algorithm` query is
+  `400 InvalidArgument` ("Only one auth mechanism allowed; ...") with `ArgumentName` `Authorization`, as
+  S3 answers it, in every mode but `off`. Any `Authorization` header counts, an OCI signature or a blank
+  one included. S3 also echoes the header in `ArgumentValue`; floci-oci leaves
+  it out because it holds the signature.
 - The credential scope's region is not compared with the Host: clients may sign with `us-east-1`.
 - A header-signed request more than 15 minutes from the emulator's clock is `403 RequestTimeTooSkewed`;
   an expired presigned URL is `403 AccessDenied`.
