@@ -48,6 +48,7 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
     static final Set<String> LIFECYCLE_STATES = Set.of("CREATING", "UPDATING", "ACTIVE", "DELETE_SCHEDULED",
             "DELETING", "DELETED", "FAILED");
     private static final Set<String> SORT_FIELDS = Set.of("timeCreated", "displayName");
+    private static final int MAX_NSGS = 5;
 
     /** What CreateRecoveryServiceSubnet returns: the body and the work request to poll. */
     public record Created(StoredRecoveryServiceSubnet subnet, String workRequestId) {
@@ -116,7 +117,8 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
 
     /** The VCN, subnets and NSGs are claimed from their check until the Recovery Service subnet is stored. */
     public Created createRecoveryServiceSubnet(Map<String, Object> details) {
-        try (NetworkClaims.Claim claim = NetworkClaims.claim(networkIds(details))) {
+        try (NetworkClaims.Claim claim = NetworkClaims.claim(NetworkUsage.ids(details.get("vcnId"),
+                details.get("subnetId"), details.get("subnets"), details.get("nsgIds")))) {
             return create(details);
         }
     }
@@ -130,7 +132,10 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
         if (subnetId == null && subnetIds.isEmpty()) {
             throw OciException.missingParameter("Missing required parameter: subnets");
         }
-        List<String> nsgIds = NetworkReferences.ids(details.get("nsgIds"), "nsgIds");
+        if (subnetId != null && !subnetIds.isEmpty() && !subnetIds.contains(subnetId)) {
+            throw OciException.invalidParameter("subnetId " + subnetId + " must be one of subnets");
+        }
+        List<String> nsgIds = requireNsgLimit(NetworkReferences.ids(details.get("nsgIds"), "nsgIds"));
         Map<String, String> freeformTags = RecoveryRequests.freeformTags(details);
         Map<String, Map<String, Object>> definedTags = RecoveryRequests.nestedTags(details, "definedTags");
         Map<String, Map<String, Object>> securityAttributes =
@@ -145,7 +150,7 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
         requireNoSubnetIn(vcnId);
         networkReferences.requireSubnetsInVcn(new ArrayList<>(named), vcnId,
                 subnetIds.isEmpty() ? "subnetId" : "subnets");
-        networkReferences.requireNsgs(nsgIds);
+        networkReferences.requireNsgsInVcn(nsgIds, vcnId, "nsgIds");
 
         String now = clock.instant().toString();
         StoredRecoveryServiceSubnet subnet = new StoredRecoveryServiceSubnet();
@@ -204,7 +209,9 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
     /** New subnets and NSGs are claimed from their check until the change is stored. */
     public String updateRecoveryServiceSubnet(String recoveryServiceSubnetId, Map<String, Object> details,
                                               String ifMatch) {
-        try (NetworkClaims.Claim claim = NetworkClaims.claim(networkIds(details))) {
+        // Update cannot change vcnId or subnetId, so only the subnets and NSGs it names are claimed.
+        try (NetworkClaims.Claim claim = NetworkClaims.claim(NetworkUsage.ids(details.get("subnets"),
+                details.get("nsgIds")))) {
             return mutate(recoveryServiceSubnetId, ifMatch, "UPDATE_RECOVERY_SERVICE_SUBNET", "UPDATED", subnet -> {
                 String displayName = RecoveryRequests.string(details, "displayName");
                 if (displayName != null) {
@@ -220,8 +227,8 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
                     subnet.setSubnetId(subnetIds.getFirst());
                 }
                 if (details.get("nsgIds") != null) {
-                    List<String> nsgIds = NetworkReferences.ids(details.get("nsgIds"), "nsgIds");
-                    networkReferences.requireNsgs(nsgIds);
+                    List<String> nsgIds = requireNsgLimit(NetworkReferences.ids(details.get("nsgIds"), "nsgIds"));
+                    networkReferences.requireNsgsInVcn(nsgIds, subnet.getVcnId(), "nsgIds");
                     subnet.setNsgIds(new ArrayList<>(nsgIds));
                 }
                 if (details.get("freeformTags") != null) {
@@ -255,10 +262,13 @@ public class RecoveryService implements Resettable, CompartmentUsage, NetworkUsa
 
     // ── Helpers ────────────────────────────────────────────────────────────────
 
-    /** The network ids a create or update body names, whether or not they are well formed. */
-    private static Set<String> networkIds(Map<String, Object> details) {
-        return NetworkUsage.ids(details.get("vcnId"), details.get("subnetId"), details.get("subnets"),
-                details.get("nsgIds"));
+    /** A Recovery Service subnet takes at most 5 unique NSGs, as the {@code nsgIds} documentation says. */
+    private static List<String> requireNsgLimit(List<String> nsgIds) {
+        if (new LinkedHashSet<>(nsgIds).size() > MAX_NSGS) {
+            throw OciException.invalidParameter("nsgIds: a recovery service subnet can have at most " + MAX_NSGS
+                    + " network security groups");
+        }
+        return nsgIds;
     }
 
     /** OCI allows a single Recovery Service subnet per VCN, and refuses a second one with 409 Conflict. */

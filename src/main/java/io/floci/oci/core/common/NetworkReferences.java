@@ -115,6 +115,15 @@ public interface NetworkReferences {
         requireSubnets(subnetIds);
     }
 
+    /**
+     * Like {@link #requireNsgs}, and each network security group must also be in {@code vcnId}: one
+     * from another VCN is a 400 InvalidParameter naming {@code field}. An implementation that
+     * cannot see VCN membership only checks that the groups exist.
+     */
+    default void requireNsgsInVcn(Collection<String> nsgIds, String vcnId, String field) {
+        requireNsgs(nsgIds);
+    }
+
     /** The resolvable implementation, or {@link #NONE}. */
     static NetworkReferences of(Instance<NetworkReferences> instance) {
         return instance != null && instance.isResolvable() ? instance.get() : NONE;

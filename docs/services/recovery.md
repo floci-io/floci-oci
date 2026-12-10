@@ -34,6 +34,8 @@ Checked against real OCI in `us-ashburn-1` as well as the SDK models.
 - The VCN, each subnet and each network security group must exist (`400
   RelatedResourceNotAuthorizedOrNotFound`), and each subnet must be in the VCN (`400
   InvalidParameter`). The compartment is checked like any other.
+- At most 5 unique network security groups, as the `nsgIds` documentation says (`400
+  InvalidParameter`).
 - A VCN has a single Recovery Service subnet: a second create for a VCN whose subnet is not
   `DELETED` is `409 Conflict`, refused at once, with no work request.
 - `lifecycleDetails` reads `RecoveryServiceSubnet was created successfully`, and
@@ -53,7 +55,9 @@ Checked against real OCI in `us-ashburn-1` as well as the SDK models.
 - **Operations complete at once.** On OCI a subnet passes through `CREATING`, `UPDATING` or
   `DELETING` while its work request runs, and the create response shows it `CREATING`.
   floci-oci goes straight to `ACTIVE` or `DELETED`, with the work request already `SUCCEEDED`.
-- `subnetId` with no `subnets` gives `subnets` of that one subnet.
+- `subnetId` with no `subnets` gives `subnets` of that one subnet, and a `subnetId` sent with
+  `subnets` must be one of them (`400 InvalidParameter`).
+- Each network security group must be in the VCN (`400 InvalidParameter`), as for a VNIC.
 - Update and change compartment on a deleted subnet are `404 NotAuthorizedOrNotFound`.
 - A VCN, subnet or network security group that a Recovery Service subnet names cannot be
   deleted until that Recovery Service subnet is (`409 Conflict` from Networking).

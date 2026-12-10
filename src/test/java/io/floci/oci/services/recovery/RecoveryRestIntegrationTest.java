@@ -8,6 +8,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -170,6 +171,58 @@ class RecoveryRestIntegrationTest {
         given().queryParam("compartmentId", compartment).queryParam("displayName", "it-refused")
             .when().get(API + "/recoveryServiceSubnets")
             .then().statusCode(200).body("items", empty());
+    }
+
+    @Test
+    void subnetIdMustBeOneOfSubnetsWhenBothAreGiven() {
+        Map<String, Object> details = createDetails("it-mismatch");
+        details.put("subnetId", secondSubnet);
+        given().contentType("application/json").body(details)
+            .when().post(API + "/recoveryServiceSubnets")
+            .then().statusCode(400)
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", containsString("must be one of subnets"));
+    }
+
+    @Test
+    void nsgsMustBeInTheVcnAndAtMostFive() {
+        TestNetworks.Network other = TestNetworks.create(compartment);
+        Map<String, Object> foreign = createDetails("it-foreign-nsg");
+        foreign.put("nsgIds", List.of(other.nsgId()));
+        given().contentType("application/json").body(foreign)
+            .when().post(API + "/recoveryServiceSubnets")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+
+        List<String> six = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            six.add(nsg(network.vcnId()));
+        }
+        Map<String, Object> tooMany = createDetails("it-six-nsgs");
+        tooMany.put("nsgIds", six);
+        given().contentType("application/json").body(tooMany)
+            .when().post(API + "/recoveryServiceSubnets")
+            .then().statusCode(400)
+                .body("code", equalTo("InvalidParameter"))
+                .body("message", containsString("at most 5"));
+
+        Map<String, Object> five = createDetails("it-five-nsgs");
+        five.put("nsgIds", six.subList(0, 5));
+        String id = create(five);
+        given().contentType("application/json").body(Map.of("nsgIds", six))
+            .when().put(API + "/recoveryServiceSubnets/" + id)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().contentType("application/json").body(Map.of("nsgIds", List.of(other.nsgId())))
+            .when().put(API + "/recoveryServiceSubnets/" + id)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().when().get(API + "/recoveryServiceSubnets/" + id)
+            .then().statusCode(200).body("nsgIds", hasSize(5));
+    }
+
+    private static String nsg(String vcnId) {
+        return given().contentType("application/json")
+            .body(Map.of("compartmentId", compartment, "vcnId", vcnId))
+            .when().post("/20160918/networkSecurityGroups")
+            .then().statusCode(200).extract().path("id");
     }
 
     @Test

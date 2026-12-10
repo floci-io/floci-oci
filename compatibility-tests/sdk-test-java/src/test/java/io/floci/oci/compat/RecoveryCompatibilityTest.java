@@ -61,13 +61,15 @@ class RecoveryCompatibilityTest {
                                 .build())
                         .build());
         String id = created.getRecoveryServiceSubnet().getId();
-        assertThat(created.getEtag()).isNotBlank();
-        assertThat(created.getLocation()).endsWith("/recoveryServiceSubnets/" + id);
-        assertResource(workRequest(created.getOpcWorkRequestId()), OperationType.CreateRecoveryServiceSubnet,
-                ActionType.Created, id);
 
         // Every check sits inside the try, so a failure still deletes the subnet it created.
         try {
+            assertThat(created.getEtag()).isNotBlank();
+            assertThat(created.getLocation()).endsWith("/recoveryServiceSubnets/" + id)
+                    .doesNotContain("/20210216/");
+            assertResource(workRequest(created.getOpcWorkRequestId()), OperationType.CreateRecoveryServiceSubnet,
+                    ActionType.Created, id);
+
             GetRecoveryServiceSubnetResponse read = client.getRecoveryServiceSubnet(
                     GetRecoveryServiceSubnetRequest.builder().recoveryServiceSubnetId(id).build());
             RecoveryServiceSubnet subnet = read.getRecoveryServiceSubnet();
