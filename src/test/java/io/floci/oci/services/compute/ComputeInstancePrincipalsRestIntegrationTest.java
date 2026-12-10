@@ -103,6 +103,36 @@ class ComputeInstancePrincipalsRestIntegrationTest {
     }
 
     @Test
+    void onlyTheInstancePrincipalPurposeGetsAToken() {
+        String certificate = certificateOf(launch());
+        Map<String, Object> withDefault = new HashMap<>(federation(certificate, OciRequestSigner.newKeyPair()));
+        withDefault.put("purpose", "DEFAULT");
+        given().contentType("application/json").body(withDefault)
+            .when().post("/v1/x509")
+            .then().statusCode(200).body("token", notNullValue());
+
+        Map<String, Object> withNull = new HashMap<>(federation(certificate, OciRequestSigner.newKeyPair()));
+        withNull.put("purpose", null);
+        given().contentType("application/json").body(withNull)
+            .when().post("/v1/x509")
+            .then().statusCode(200).body("token", notNullValue());
+
+        for (String purpose : List.of("SERVICE_PRINCIPAL", "DEFAULT\nforged log line")) {
+            Map<String, Object> other = new HashMap<>(federation(certificate, OciRequestSigner.newKeyPair()));
+            other.put("purpose", purpose);
+            given().contentType("application/json").body(other)
+                .when().post("/v1/x509")
+                .then()
+                    .statusCode(400)
+                    .header("opc-request-id", notNullValue())
+                    .body("code", equalTo("InvalidParameter"))
+                    .body("message", equalTo("The federation purpose is not supported: floci-oci emulates only "
+                            + "the instance principal purpose DEFAULT"))
+                    .body("token", nullValue());
+        }
+    }
+
+    @Test
     void aTerminatedInstanceGetsNoToken() {
         String instanceId = launch();
         String certificate = certificateOf(instanceId);

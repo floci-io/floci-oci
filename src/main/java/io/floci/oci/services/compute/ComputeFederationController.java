@@ -46,6 +46,7 @@ import java.util.Map;
 public class ComputeFederationController {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final String DEFAULT_PURPOSE = "DEFAULT";
 
     private final ComputeService service;
     private final ComputeInstancePrincipals principals;
@@ -77,6 +78,7 @@ public class ComputeFederationController {
         if (authenticator.mode() != SignatureVerificationMode.OFF) {
             verifySignature(caller, raw, headers, uri);
         }
+        checkPurpose(details.path("purpose"));
         StoredInstance instance = service.liveInstance(caller.tenancyId(), caller.instanceId())
                 .orElseThrow(() -> OciException.notAuthenticated("Instance " + caller.instanceId()
                         + " is not running in floci-oci"));
@@ -84,6 +86,21 @@ public class ComputeFederationController {
         requestContext.setRegion(instance.getRegion());
         String token = principals.token(caller, details.path("publicKey").asString(null));
         return Response.ok(Map.of("token", token)).build();
+    }
+
+    /**
+     * Only the instance principal purpose is emulated: Java sends {@code DEFAULT}, Python and Go send
+     * none, and an explicit JSON null reads as none. Any other purpose would need a token floci-oci
+     * cannot mint, so it is refused rather than answered with an instance token. The refused value is
+     * not echoed, since the message reaches the log.
+     */
+    private static void checkPurpose(JsonNode purpose) {
+        if (purpose.isMissingNode() || purpose.isNull()
+                || (purpose.isString() && DEFAULT_PURPOSE.equals(purpose.asString()))) {
+            return;
+        }
+        throw OciException.invalidParameter("The federation purpose is not supported: floci-oci emulates only "
+                + "the instance principal purpose " + DEFAULT_PURPOSE);
     }
 
     private void verifySignature(ComputeInstancePrincipals.Caller caller, byte[] body, HttpHeaders headers,
