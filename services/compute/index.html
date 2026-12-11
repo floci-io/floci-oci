@@ -1,0 +1,2542 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local Oracle Cloud (OCI) emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-oci/services/compute/">
+      
+      
+        <link rel="prev" href="../container-instances/">
+      
+      
+        <link rel="next" href="../psql/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Compute - floci-oci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#compute" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-oci" class="md-header__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-oci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Compute
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/environment-variables/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-oci" class="md-nav__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-oci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/oci-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emulator Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity (IAM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../object-storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Object Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Networking (VCN)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../load-balancer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load Balancer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms-vault/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Vault, KMS & Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-gateway/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nosql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NoSQL Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../containerengine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Engine (OKE)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Registry (OCIR)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../container-instances/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Instances
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secondary-vnics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secondary VNICs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moving-an-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Moving an instance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-an-instance-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How an instance runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#instance-principals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance principals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloud-config" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cloud-config
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Cloud-config">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mime-multipart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MIME multipart
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#later-boots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Later boots
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#images-and-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Images and shapes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#custom-images" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom images
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-and-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes and limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../psql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database with PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mysql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MySQL HeatWave
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../autonomous-database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autonomous Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../governance-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Governance Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secondary-vnics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secondary VNICs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moving-an-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Moving an instance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-an-instance-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How an instance runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#instance-principals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance principals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloud-config" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cloud-config
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Cloud-config">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mime-multipart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MIME multipart
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#later-boots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Later boots
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#images-and-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Images and shapes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#custom-images" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom images
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-and-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes and limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="compute">Compute</h1>
+<p>OCI Compute instances and block volumes, API version <code>20160918</code> (SDK package <code>core</code>, clients
+<code>ComputeClient</code> and <code>BlockstorageClient</code>; CLI <code>oci compute</code> and <code>oci bv</code>). Each instance runs for real as a
+Docker container you can SSH into, with its <code>user_data</code> run at first boot and the instance
+metadata service on <code>169.254.169.254</code>. Real OCI serves the API on <code>iaas.{region}.{domain}</code>;
+floci-oci serves it on port 4599 with the other services.</p>
+<h2 id="supported-operations">Supported operations</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Operations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Instances</td>
+<td><code>LaunchInstance</code>, <code>GetInstance</code>, <code>ListInstances</code>, <code>UpdateInstance</code>, <code>TerminateInstance</code>, <code>ChangeInstanceCompartment</code></td>
+</tr>
+<tr>
+<td>Power</td>
+<td><code>InstanceAction</code> with <code>START</code>, <code>STOP</code>, <code>SOFTSTOP</code>, <code>RESET</code>, <code>SOFTRESET</code></td>
+</tr>
+<tr>
+<td>VNIC attachments</td>
+<td><code>AttachVnic</code>, <code>GetVnicAttachment</code>, <code>ListVnicAttachments</code>, <code>DetachVnic</code></td>
+</tr>
+<tr>
+<td>Boot volume attachments</td>
+<td><code>GetBootVolumeAttachment</code>, <code>ListBootVolumeAttachments</code></td>
+</tr>
+<tr>
+<td>Volume attachments</td>
+<td><code>AttachVolume</code>, <code>GetVolumeAttachment</code>, <code>ListVolumeAttachments</code>, <code>DetachVolume</code></td>
+</tr>
+<tr>
+<td>Block volumes</td>
+<td><code>CreateVolume</code>, <code>GetVolume</code>, <code>ListVolumes</code>, <code>UpdateVolume</code>, <code>DeleteVolume</code>, <code>GetVolumeBackupPolicyAssetAssignment</code> (always empty)</td>
+</tr>
+<tr>
+<td>Boot volumes</td>
+<td><code>GetBootVolume</code>, <code>ListBootVolumes</code>, <code>UpdateBootVolume</code>, <code>DeleteBootVolume</code></td>
+</tr>
+<tr>
+<td>Images</td>
+<td><code>GetImage</code>, <code>ListImages</code>, <code>CreateImage</code>, <code>UpdateImage</code>, <code>DeleteImage</code>, <code>ChangeImageCompartment</code></td>
+</tr>
+<tr>
+<td>Shapes</td>
+<td><code>ListShapes</code></td>
+</tr>
+<tr>
+<td>Work requests</td>
+<td><code>GetWorkRequest</code>, <code>ListWorkRequestErrors</code>, <code>ListWorkRequestLogs</code> on <code>/20160918/workRequests/{id}</code>, <code>/errors</code> and <code>/logs</code> (logs are always empty)</td>
+</tr>
+<tr>
+<td>Metadata service</td>
+<td><code>GET /opc/v1/...</code> and <code>/opc/v2/...</code>: <code>instance/</code>, <code>instance/&lt;field&gt;</code>, <code>instance/metadata/&lt;key&gt;</code>, <code>instance/regionInfo/&lt;key&gt;</code>, <code>vnics/</code>, <code>identity/cert.pem</code>, <code>identity/key.pem</code>, <code>identity/intermediate.pem</code></td>
+</tr>
+<tr>
+<td>Instance principals</td>
+<td>The auth service's X.509 federation, <code>POST /v1/x509</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every instance gets one primary VNIC on the subnet in <code>createVnicDetails</code> (or the top-level
+<code>subnetId</code>). Networking serves it on <code>GetVnic</code> and <code>UpdateVnic</code> (see
+<a href="../networking/#vnics">Networking</a>), which is what the Terraform provider reads back for
+<code>private_ip</code>, <code>public_ip</code>, <code>hostname_label</code> and <code>create_vnic_details</code>.</p>
+<h2 id="secondary-vnics">Secondary VNICs</h2>
+<p><code>AttachVnic</code> adds a secondary VNIC on the subnet in <code>createVnicDetails.subnetId</code> to a <code>RUNNING</code> or
+<code>STOPPED</code> instance. Networking creates it with <code>isPrimary: false</code>, in the instance's compartment
+(inferred), with the requested <code>privateIp</code> or the next free address of its subnet, and the
+attachment is <code>ATTACHED</code> at once (OCI passes through <code>ATTACHING</code>). <code>DetachVnic</code> deletes the VNIC
+and the attachment is <code>DETACHED</code> at once; terminating the instance detaches every VNIC it has. The
+metadata service's <code>vnics/</code> lists the primary VNIC first, then the secondary ones. Every VNIC's
+private IPs, including secondary ones added with <code>CreatePrivateIp</code>, are on Networking's
+<a href="../networking/#private-ips"><code>ListPrivateIps</code></a>.</p>
+<p>A secondary VNIC exists in the API only: the instance's container stays on its one Docker network,
+nothing answers on the secondary VNIC's address and the guest has no interface for it.</p>
+<ul>
+<li>A virtual machine has one physical NIC, so <code>nicIndex</code> is <code>0</code> (vnic_attachment.go); another value
+  is <code>400 InvalidParameter</code>.</li>
+<li>An instance holds at most its shape config's <code>maxVnicAttachments</code>, the primary VNIC included
+  (<code>400 LimitExceeded</code>, inferred).</li>
+<li>The primary VNIC cannot be detached (<code>409 Conflict</code>, inferred). A VNIC on a VLAN (<code>vlanId</code>
+  without a subnet) is <code>501 MethodNotImplemented</code>.</li>
+<li><code>AttachVnic</code> answers <code>200</code> with the attachment and its <code>etag</code>, <code>DetachVnic</code> <code>204</code> (inferred).</li>
+</ul>
+<h2 id="moving-an-instance">Moving an instance</h2>
+<p><code>ChangeInstanceCompartment</code> answers <code>202</code> with the instance's new <code>etag</code> and a work request that is
+<code>SUCCEEDED</code> at once (the status code is inferred). The instance moves with its VNIC, boot volume
+and volume attachments; its VNICs, boot volume and block volumes stay in their compartments, as
+Oracle's documentation for moving instances describes. The Terraform provider finds the primary VNIC
+by listing the attachments in the instance's compartment, which is why they move (inferred). An
+instance that is <code>TERMINATING</code> or <code>TERMINATED</code> is <code>409 IncorrectState</code>. The next instance principal
+certificate names the new compartment.</p>
+<h2 id="how-an-instance-runs">How an instance runs</h2>
+<ul>
+<li><strong>One container per instance.</strong> The image's family picks the Docker image:
+  <code>oraclelinux:{version}</code> for Oracle Linux and <code>ubuntu:{version}</code> for Ubuntu (config
+  <code>oracle-linux-image</code> and <code>ubuntu-image</code>). PID 1 is <code>tail -f /dev/null</code>; there is no systemd.
+  The container is on the shared Docker network, with a memory limit of the shape config's
+  <code>memoryInGBs</code> and a CPU limit of its <code>vcpus</code>, capped at the Docker host's CPUs.</li>
+<li><strong>The VNIC address is the container's address.</strong> <code>privateIp</code> on the VNIC is the container's IP
+  on its Docker network, recorded at each start. A <code>privateIp</code> given in <code>createVnicDetails</code> is kept
+  as sent, and nothing on Docker answers on it. On macOS, the host cannot reach container IPs; use
+  the SSH host port or a container on the same network.</li>
+<li><strong>SSH.</strong> floci-oci installs <code>openssh-server</code> (and <code>sudo</code>, <code>iproute</code>, <code>socat</code>) with the image's
+  package manager if the image lacks them, so the first boot needs network access to the package
+  repositories. It creates the image's default user, <code>opc</code> on Oracle Linux and <code>ubuntu</code> on
+  Ubuntu (Oracle's Platform Images page), with passwordless <code>sudo</code> and
+  <code>metadata.ssh_authorized_keys</code> added to its <code>~/.ssh/authorized_keys</code> (keys already there stay, so
+  a container created again from its committed filesystem keeps keys added in the guest), then
+  starts <code>sshd</code>. Port 22 is
+  published on a host port from <code>ssh-base-port</code>..<code>ssh-max-port</code> (<code>12200..12299</code>). The port is not
+  part of the OCI <code>Instance</code> shape; floci-oci logs it when the instance starts:</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>Compute instance ocid1.instance.oc1.iad... runs in container floci-oci-compute-...: SSH as opc on host port 12200
+</code></pre></div>
+<p><code>docker port &lt;container&gt; 22</code> shows it too. Then <code>ssh -p 12200 opc@localhost</code>.
+- <strong>User data.</strong> <code>metadata.user_data</code> is base64, as <code>LaunchInstanceDetails</code> documents. A script
+  that starts with <code>#!</code> runs once as root after the instance is <code>RUNNING</code>, its output appended to
+  <code>/var/log/cloud-init-output.log</code>, for at most <code>user-data-timeout-seconds</code> (600). The limit is
+  enforced inside the guest with <code>timeout</code>: the script and every process in its group get <code>TERM</code>,
+  then <code>KILL</code> 5 seconds later (exit <code>124</code> or <code>137</code> in the log). <code>#cloud-config</code> user data is
+  applied by floci-oci itself (see <a href="#cloud-config">Cloud-config</a>), and so is MIME multipart user
+  data (see <a href="#mime-multipart">MIME multipart</a>). Gzip compressed user data is inflated first (up
+  to 1 MiB), and a <code>#!</code> script inside it still runs byte for byte. The script is copied into the
+  guest as a file, so its size and every byte of it are kept.
+- <strong>The metadata service.</strong> floci-oci serves <code>/opc/v1</code> and <code>/opc/v2</code> on its own port and tells
+  callers apart by their source address, which must be the current address of a <code>RUNNING</code>
+  instance's container. A stopped instance has no address there, since Docker hands it to the
+  next container it starts, and an address two instances claim is answered with <code>404</code>. Inside each
+  instance, <code>169.254.169.254</code> is added to the loopback interface with a <code>socat</code> relay to that
+  endpoint, for which the container gets the <code>NET_ADMIN</code> capability and is never privileged
+  (config <code>metadata-proxy</code>, on by default).
+  <code>OCI_METADATA_BASE_URL</code> is set in the container too, as a fallback the OCI SDKs read. When
+  floci-oci runs on the host of Docker Desktop, a container's requests reach it from the VM's
+  address, not the container's, and the metadata service answers <code>404</code>; run floci-oci in a
+  container on the same network.
+- <strong>Instance principals.</strong> See <a href="#instance-principals">Instance principals</a> below.
+- <strong>Power actions.</strong> <code>STOP</code> and <code>SOFTSTOP</code> stop the container (<code>STOPPING</code>, then <code>STOPPED</code>),
+  <code>START</code> starts it again and restarts <code>sshd</code> and the relay (<code>STARTING</code>, then <code>RUNNING</code>), and
+  <code>RESET</code> and <code>SOFTRESET</code> restart it. A container that is gone is created again on <code>START</code>. After
+  <code>START</code> or a reset, user data runs again only in part: see <a href="#later-boots">Later boots</a>.
+- <strong>Launch failures.</strong> An image pull or a container start that fails terminates the instance
+  (<code>TERMINATED</code>, with the work request <code>FAILED</code> and its error on <code>ListWorkRequestErrors</code>). OCI has
+  no <code>FAILED</code> instance state; the mapping is inferred.
+- <strong>Terminate.</strong> The instance is <code>TERMINATING</code> until its container and SSH port are gone, then
+  <code>TERMINATED</code>. Its VNIC is deleted, its attachments are <code>DETACHED</code> and its boot volume is
+  <code>TERMINATED</code>, or stays <code>AVAILABLE</code> with <code>preserveBootVolume=true</code>. When Docker refuses to remove
+  the container, or to commit it for a preserved boot volume, the instance stays <code>TERMINATING</code> with the Docker error in <code>lifecycleDetails</code>,
+  keeps its VNIC and SSH port, and the work request is <code>FAILED</code> with that error; sending
+  <code>TerminateInstance</code> again retries. A container that is already gone terminates cleanly. A <code>TERMINATED</code> instance stays
+  readable for <code>terminated-retention-seconds</code> (3600), as the Terraform provider's destroy waits for
+  that state, and is then forgotten.
+- <strong>Block volumes.</strong> A volume is a Docker named volume, created the first time the volume is
+  attached and removed once it is deleted and no instance container mounts it: a volume detached
+  from a <code>STOPPED</code> instance stays in that container until its next <code>START</code> or its termination, and
+  a removal Docker refuses is tried again whenever a container is created or removed. An attachment mounts it at <code>/mnt/&lt;device name&gt;</code> in the
+  instance container: <code>/mnt/oraclevdb</code> for <code>device</code> <code>/dev/oracleoci/oraclevdb</code>. A directory, not a
+  block device: there is nothing to partition or format, and <code>isReadOnly</code> mounts it read-only.
+  Docker cannot add a mount to a running container, so attaching to or detaching from a <code>RUNNING</code>
+  instance commits the container's filesystem to an image, then creates the container again from
+  it with the new set of volumes. The attachment is <code>ATTACHING</code> (or <code>DETACHING</code>) until then. The
+  instance stays <code>RUNNING</code>, but its processes restart, as after a reboot, and the container may get
+  a new address, which its VNIC then takes. Attaching to or detaching from a <code>STOPPED</code> instance is
+  <code>ATTACHED</code> (or <code>DETACHED</code>) at once, and its next <code>START</code> creates the container with the new
+  volumes. When the container cannot be created again, the change is undone and its work request
+  is <code>FAILED</code>.
+- <strong>Boot volumes.</strong> The container's filesystem is the boot volume. Whenever the container is
+  created again for a volume change, and when an instance is terminated with
+  <code>preserveBootVolume=true</code>, its filesystem is committed to a local image named after the boot
+  volume, and a launch with <code>sourceDetails.sourceType: bootVolume</code> starts from that image, files and
+  installed packages included. <code>DeleteBootVolume</code>, and terminating without <code>preserveBootVolume</code>,
+  remove the image.
+- <strong>Restarts of floci-oci.</strong> The SSH host port of every instance that is not <code>TERMINATED</code>,
+  <code>STOPPED</code> ones included, is reserved before anything else, so a new launch cannot take it. A
+  launch that was running terminates the instance; a <code>RUNNING</code> instance has its container started
+  (or created) again, on its old SSH port; a terminate that was running finishes.
+- <strong>State reset.</strong> <code>POST /_floci-oci/state/reset</code> removes every instance container, including one
+  a power action still in flight starts after the reset, every boot volume image, every block
+  volume's Docker volume and every custom image's Docker image.</p>
+<p>With <code>FLOCI_OCI_SERVICES_COMPUTE_MOCK=true</code> nothing touches Docker: instances are <code>RUNNING</code> as
+soon as they are launched, power actions and terminate take effect at once, the VNIC gets the
+next free address of its subnet, and volume attachments are <code>ATTACHED</code> or <code>DETACHED</code> at once.</p>
+<h2 id="instance-principals">Instance principals</h2>
+<p>An SDK inside an instance can authenticate as the instance, as on OCI
+(<code>InstancePrincipalsAuthenticationDetailsProvider</code> in Java, <code>InstancePrincipalsSecurityTokenSigner</code>
+in Python, <code>auth.InstancePrincipalConfigurationProvider()</code> in Go):</p>
+<ol>
+<li>The SDK reads <code>identity/cert.pem</code>, <code>identity/key.pem</code> and <code>identity/intermediate.pem</code> from the
+   metadata service. floci-oci is the certificate authority: an RSA key made at its start signs a
+   leaf certificate per instance, valid for 24 hours and issued again an hour before it expires or
+   when the instance changes compartment. The leaf's subject carries <code>OU=opc-tenant:&lt;tenancy&gt;</code>,
+   where all three SDKs read the tenancy, and <code>OU=opc-instance:</code> and <code>OU=opc-compartment:</code>. The key
+   is an unencrypted PKCS#1 PEM.</li>
+<li>The SDK posts the certificate and a fresh session public key to the auth service,
+   <code>https://auth.&lt;region&gt;.oraclecloud.com/v1/x509</code>. floci-oci serves <code>/v1/x509</code> on its own port.
+   Inside an instance, <code>OCI_SDK_AUTH_CLIENT_REGION_URL</code> is set to floci-oci's address, which the Go
+   SDK reads; with Python pass <code>federation_endpoint="http://&lt;floci-oci&gt;/v1/x509"</code>, and with Java
+   <code>.federationEndpoint("http://&lt;floci-oci&gt;")</code>. The answer is <code>{"token": "&lt;JWT&gt;"}</code> for a certificate
+   floci-oci issued to an instance that is not <code>TERMINATING</code> or <code>TERMINATED</code>, and
+   <code>401 NotAuthenticated</code> otherwise.</li>
+<li>The SDK signs every request with <code>keyId="ST$&lt;token&gt;"</code>. The token's <code>tenant</code> is the instance's
+   tenancy and its <code>sub</code> the instance OCID, so requests reach the instance's tenancy and name the
+   instance as their caller. Point the SDK's clients at floci-oci as usual.</li>
+</ol>
+<p>With <code>FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION</code> on (<code>known-keys</code> or <code>strict</code>), the <code>/v1/x509</code> request
+must be signed with the leaf certificate's key under the keyId the SDKs build,
+<code>&lt;tenancy&gt;/fed-x509/&lt;SHA-1 fingerprint&gt;</code> (Python) or <code>&lt;tenancy&gt;/fed-x509-sha256/&lt;SHA-256
+fingerprint&gt;</code> (Go, Java), the signature must cover <code>x-content-sha256</code> (the Go and Python federation
+clients sign the body headers of this POST) and the body must match it, so the session key cannot be swapped; requests made with the token
+must verify against its <code>jwk</code> claim, the session key, as every security token does (see
+<a href="../identity/">Identity</a>). In <code>strict</code> mode the token's own signature, made with floci-oci's token
+key, is checked as well, and so is its <code>exp</code>, so a token minted elsewhere that claims <code>ptype</code> <code>instance</code>
+is refused. Not covered: IAM policies (dynamic groups and <code>request.principal</code>
+conditions are not evaluated) and the intermediate certificates the SDK sends (ignored). Only the
+instance principal purpose is emulated: a request with no <code>purpose</code> (Python, Go) or <code>"purpose":
+"DEFAULT"</code> (Java) gets a token, and any other <code>purpose</code> is <code>400 InvalidParameter</code>, since floci-oci
+cannot mint delegation or service-principal tokens.
+The token's claims besides <code>tenant</code>, <code>sub</code> and <code>jwk</code>, its one-hour lifetime and the <code>401</code> answers
+are inferred. A restart of floci-oci makes a new authority key and a new token key, so SDKs fetch
+new certificates when their token next renews, and in <code>strict</code> mode a token issued before the restart
+is refused.</p>
+<h2 id="cloud-config">Cloud-config</h2>
+<p>The platform image containers run no init system, so cloud-init never starts in them. floci-oci
+reads <code>#cloud-config</code> user data itself and turns the modules below into one root script, run once
+like a <code>#!</code> script: after the instance is <code>RUNNING</code>, with the same time limit, its output in
+<code>/var/log/cloud-init-output.log</code>. The modules run in cloud-init's order, and one that fails is
+reported in the log without stopping the next, as in cloud-init.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Applied as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bootcmd</code></td>
+<td>Run first, and again on every later boot (see <a href="#later-boots">Later boots</a>). A string runs with <code>sh -c</code>, a list as its own argv.</td>
+</tr>
+<tr>
+<td><code>write_files</code></td>
+<td><code>path</code>, <code>content</code>, <code>encoding</code> (<code>b64</code>, <code>base64</code> or text), <code>permissions</code> (default <code>0644</code>), <code>owner</code>, <code>append</code>. Entries with <code>defer: true</code> are written after <code>packages</code>, so their <code>owner</code> can be a user <code>users</code> creates. Gzip encodings are skipped with a log line.</td>
+</tr>
+<tr>
+<td><code>groups</code></td>
+<td>A group name, or a mapping of a group to its members.</td>
+</tr>
+<tr>
+<td><code>users</code></td>
+<td><code>default</code> (the image's user, already created) or a mapping with <code>name</code>, <code>gecos</code>, <code>homedir</code>, <code>shell</code>, <code>primary_group</code>, <code>groups</code> (list or comma-separated), <code>sudo</code> (a rule or a list of rules, in <code>/etc/sudoers.d/90-cloud-init-users</code>), <code>system</code> and <code>ssh_authorized_keys</code>.</td>
+</tr>
+<tr>
+<td><code>ssh_authorized_keys</code></td>
+<td>Added to the image's default user, after <code>metadata.ssh_authorized_keys</code>.</td>
+</tr>
+<tr>
+<td><code>timezone</code></td>
+<td><code>/etc/localtime</code> linked to the zone.</td>
+</tr>
+<tr>
+<td><code>package_update</code>, <code>package_upgrade</code>, <code>packages</code></td>
+<td><code>dnf</code> or <code>apt-get</code>, as the image has. A package is a name or a <code>[name, version]</code> pair.</td>
+</tr>
+<tr>
+<td><code>runcmd</code></td>
+<td>Run last. A string runs with <code>sh -c</code>, a list as its own argv.</td>
+</tr>
+<tr>
+<td><code>final_message</code></td>
+<td>Echoed to the log.</td>
+</tr>
+</tbody>
+</table>
+<p>Any other key (<code>hostname</code>, <code>fqdn</code>, <code>mounts</code>, <code>chpasswd</code>, <code>ntp</code>, <code>apt</code> sources, <code>yum_repos</code>,
+<code>power_state</code>, Jinja templates and the rest) is named in a warning and in the log, and not applied.
+User data that is not a YAML mapping is not run.</p>
+<h3 id="mime-multipart">MIME multipart</h3>
+<p>User data that is a MIME multipart message (what <code>cloud-init devel make-mime</code> and Terraform's
+<code>cloudinit_config</code> write) is split by floci-oci, which turns its parts into the same kind of root
+script. The part types, the gzip handling and the merge rule follow cloud-init's user data formats
+documentation, not the OCI SDKs, which only say that <code>user_data</code> is cloud-init input.</p>
+<ul>
+<li>User data is read as MIME when <code>MIME-Version:</code> appears, in any case, in its first 4 KiB, which
+  is cloud-init's own test.</li>
+<li>A part is typed by its <code>Content-Type</code>; a part with no type, or <code>text/plain</code>, is typed by its
+  first line (<code>#!</code>, <code>#cloud-config</code>, <code>#cloud-boothook</code>, <code>#include</code> and the rest). Base64,
+  quoted-printable and gzip compressed parts are decoded first, and a multipart nested up to three
+  levels deep is flattened in order. The gzip parts of one message may inflate to 1 MiB together.
+  A nested part that cannot be read is skipped with a warning, and its siblings still run.</li>
+<li>Run: <code>text/x-shellscript</code> (and its <code>-per-boot</code>, <code>-per-instance</code> and <code>-per-once</code> forms),
+  <code>text/cloud-config</code> and <code>text/cloud-boothook</code> (its <code>#cloud-boothook</code> line dropped). Every part
+  runs on the first boot; boothooks and <code>-per-boot</code> parts run again on later boots (see
+  <a href="#later-boots">Later boots</a>).</li>
+<li>Skipped, and named in a warning: <code>text/x-include-url</code>, <code>text/x-include-once-url</code>,
+  <code>text/part-handler</code>, <code>text/jinja2</code>, <code>text/cloud-config-archive</code>, <code>text/upstart-job</code>, any other
+  type, parts sent in another transfer encoding, and <code>text/plain</code> parts whose first line names no
+  type.</li>
+<li>The <code>text/cloud-config</code> parts are merged in part order with cloud-init's default rule for
+  parts, <code>dict(replace)+list()+str()</code>: a top-level key set again takes the later value whole, so a
+  later mapping replaces the earlier one rather than merging into it. A part that sets <code>merge_how</code>
+  or <code>merge_type</code>, or a <code>Merge-Type</code> or <code>X-Merge-Type</code> header, gets a warning, and the default rule
+  is used.</li>
+<li>A cloud-config module whose value has the wrong shape (a <code>runcmd</code> mapping, say) is left out with
+  a warning, and the other modules and parts still run.</li>
+<li>The script runs the boothooks first, then the cloud-config modules up to the deferred
+  <code>write_files</code>, then each shell part, then <code>runcmd</code> and <code>final_message</code>. Each shell part is
+  written to <code>/var/lib/cloud/instance/scripts/</code> under its <code>Content-Disposition</code> file name (or
+  <code>part-NNN</code>) and run on its own: one that fails is logged and the next still runs. Whatever was at
+  that path is removed first, and a part that cannot be written is not run. Shell parts
+  run in part order, not sorted by file name as cloud-init does.</li>
+<li>Part content reaches the guest byte for byte; only the line break before each boundary belongs
+  to the framing. A shell part written with CRLF line endings therefore keeps them, and its
+  <code>#!/bin/sh\r</code> line fails as a bad interpreter, as it would under cloud-init.</li>
+</ul>
+<h3 id="later-boots">Later boots</h3>
+<p>After <code>START</code>, <code>RESET</code> or <code>SOFTRESET</code> brings an instance back to <code>RUNNING</code>, floci-oci runs what
+cloud-init's documentation says runs on every boot, and nothing else: the boothooks, the <code>bootcmd</code>
+of the (merged) cloud-config and the <code>text/x-shellscript-per-boot</code> parts, in that order, with the
+same time limit and log. A <code>#!</code> script, <code>runcmd</code>, <code>write_files</code>, <code>users</code>, <code>packages</code> and the other
+shell parts ran on the first boot and do not run again. User data with none of the every-boot
+parts runs nothing on a later boot. A restart of floci-oci that resumes a running instance is not
+a boot, so nothing runs then; one that finishes a <code>START</code> or reset the restart interrupted is, so
+the every-boot parts run once it is <code>RUNNING</code>.</p>
+<h2 id="wire-notes">Wire notes</h2>
+<ul>
+<li><code>LaunchInstance</code> and <code>UpdateInstance</code> answer <code>200</code> with the <code>Instance</code>, its <code>etag</code> and
+  <code>opc-work-request-id</code>; <code>InstanceAction</code> answers <code>200</code> with the <code>Instance</code> and its <code>etag</code>;
+  <code>TerminateInstance</code> answers <code>204</code> with <code>opc-work-request-id</code>. The SDKs record no status codes;
+  these are inferred.</li>
+<li>Every list is a bare JSON array with <code>opc-next-page</code> (unlike Container Instances' <code>{"items"}</code>).
+  <code>ListBootVolumeAttachments</code> requires both <code>availabilityDomain</code> and <code>compartmentId</code>;
+  <code>ListVolumeAttachments</code> requires <code>compartmentId</code>; <code>ListVolumes</code> and <code>ListBootVolumes</code> take every
+  filter as optional, as the SDKs declare.</li>
+<li><code>CreateVolume</code> and <code>AttachVolume</code> answer <code>200</code> with the resource and its <code>etag</code> (<code>AttachVolume</code>
+  also with <code>opc-work-request-id</code>); <code>DeleteVolume</code>, <code>DeleteBootVolume</code> and <code>DetachVolume</code> answer
+  <code>204</code> (<code>DetachVolume</code> with <code>opc-work-request-id</code>). The status codes are inferred.</li>
+<li>A volume attachment is <code>paravirtualized</code>, <code>iscsi</code> or <code>emulated</code>, as <code>type</code> asks;
+  <code>service_determined</code> is answered as <code>paravirtualized</code> (inferred) and <code>nvme</code> is
+  <code>501 MethodNotImplemented</code>. An <code>iscsi</code> attachment carries the mandatory <code>ipv4</code>, <code>iqn</code> and <code>port</code>,
+  with inferred values that no iSCSI target answers. Without a <code>device</code>, the attachment gets the
+  first free one of <code>/dev/oracleoci/oraclevdb</code> to <code>oraclevdz</code> (inferred). The attachment's
+  <code>compartmentId</code> is its instance's. The work request resource has <code>entityType: volumeattachment</code>
+  (inferred).</li>
+<li>A volume created without a size is 1024 GB (inferred from Oracle's documentation); <code>sizeInMBs</code> is rounded
+  up to whole GB. <code>vpusPerGB</code> defaults to <code>10</code>. Boot volumes and volumes carry <code>etag</code>; the etags of
+  boot volumes and volume attachments are derived from their state.</li>
+<li><code>region</code> on an <code>Instance</code> is <code>iad</code> or <code>phx</code> for us-ashburn-1 and us-phoenix-1 and the full name
+  otherwise, as the field's documentation says.</li>
+<li><code>metadata</code> and <code>extendedMetadata</code> are echoed as sent, and so are <code>launchOptions</code>, <code>agentConfig</code>,
+  <code>availabilityConfig</code>, <code>instanceOptions</code>, <code>platformConfig</code> and <code>preemptibleInstanceConfig</code>.
+  <code>sourceDetails</code> is echoed with <code>sourceType: image</code>; with only the deprecated top-level <code>imageId</code>,
+  it is built from it.</li>
+<li><code>UpdateInstance</code> refuses a <code>metadata</code> map that changes, removes or adds <code>user_data</code> or
+  <code>ssh_authorized_keys</code> with <code>400 InvalidParameter</code>, as <code>UpdateInstanceDetails</code> documents ("Any
+  request that updates, removes, or adds either of these fields will be rejected"); the status and
+  code are inferred. Send them again with their launch values.</li>
+<li>The work request resource has <code>entityType: instance</code> (<code>CREATED</code>, <code>UPDATED</code> or <code>DELETED</code>).
+  Launch's work request finishes when the instance is <code>RUNNING</code>. Update's is <code>SUCCEEDED</code> at once,
+  except for a shape change in real mode (see below).</li>
+<li>Platform images carry no <code>compartmentId</code>, which the Terraform provider expects of official
+  images.</li>
+<li>An instance action that is not emulated (<code>SENDDIAGNOSTICINTERRUPT</code>, <code>DIAGNOSTICREBOOT</code>,
+  <code>REBOOTMIGRATE</code>) is <code>501 MethodNotImplemented</code>; one outside the enum is <code>400 InvalidParameter</code>.</li>
+</ul>
+<h2 id="validation">Validation</h2>
+<ul>
+<li><code>availabilityDomain</code> must be one of the tenancy's, <code>faultDomain</code> one of <code>FAULT-DOMAIN-1</code> to <code>3</code>
+  (<code>FAULT-DOMAIN-1</code> when left out).</li>
+<li><code>shape</code> must be in the catalog below and <code>shapeConfig</code> within its range; a fixed shape takes no
+  other size.</li>
+<li>The image must be a platform image or an <code>AVAILABLE</code> custom image
+  (<code>400 RelatedResourceNotAuthorizedOrNotFound</code>).
+  A <code>sourceType: bootVolume</code> launch needs a boot volume that exists and is not <code>TERMINATED</code>
+  (<code>400 RelatedResourceNotAuthorizedOrNotFound</code>), in the launch's availability domain
+  (<code>400 InvalidParameter</code>), and attached to no instance (<code>409 Conflict</code>).</li>
+<li>A volume is 50 GB to 32768 GB and <code>vpusPerGB</code> a multiple of 10 from 0 to 120
+  (<code>400 InvalidParameter</code>; the bounds are inferred from Oracle's documentation). <code>UpdateVolume</code> and
+  <code>UpdateBootVolume</code> only grow a volume. <code>CreateVolume</code> from a backup, a replica or another volume
+  is <code>501 MethodNotImplemented</code>.</li>
+<li><code>AttachVolume</code> needs a <code>RUNNING</code> or <code>STOPPED</code> instance (<code>409 IncorrectState</code>), a volume in the
+  instance's availability domain (<code>400 InvalidParameter</code>), a <code>device</code> of the form
+  <code>/dev/oracleoci/oraclevd&lt;letters&gt;</code> (<code>400 InvalidParameter</code>) the instance does not use yet, and a
+  volume that is not attached already, unless both attachments are <code>isShareable</code>
+  (<code>409 Conflict</code>). An attached volume cannot be deleted, nor a boot volume attached to an instance
+  (<code>409 IncorrectState</code>). Terminating an instance detaches its volumes.</li>
+<li>The subnet and NSGs must exist in Networking (<code>400 RelatedResourceNotAuthorizedOrNotFound</code>), the
+  NSGs in the subnet's VCN.</li>
+<li><code>if-match</code> is checked on update, instance actions and terminate (<code>412 NoEtagMatch</code>).</li>
+<li>An action on a <code>TERMINATING</code> or <code>TERMINATED</code> instance, <code>START</code> of one that is not <code>STOPPED</code>,
+  <code>STOP</code> of one that is not <code>RUNNING</code> and <code>RESET</code> of one that is not <code>RUNNING</code> are
+  <code>409 IncorrectState</code>. <code>START</code> of a running instance and <code>STOP</code> of a stopped one change nothing
+  (inferred).</li>
+<li>A subnet, VCN or NSG an instance still uses cannot be deleted (<code>409 Conflict</code>), nor a
+  compartment that holds an instance, a preserved boot volume or a volume.</li>
+</ul>
+<h2 id="images-and-shapes">Images and shapes</h2>
+<p>Images (<code>ListImages</code> filters on <code>operatingSystem</code>, <code>operatingSystemVersion</code>, <code>displayName</code> and
+<code>shape</code>; each image runs on every shape):</p>
+<table>
+<thead>
+<tr>
+<th>Display name</th>
+<th><code>operatingSystem</code></th>
+<th><code>operatingSystemVersion</code></th>
+<th>Docker image</th>
+<th>User</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Oracle-Linux-9.5-2025.01.31-0</code></td>
+<td><code>Oracle Linux</code></td>
+<td><code>9</code></td>
+<td><code>oraclelinux:9</code></td>
+<td><code>opc</code></td>
+</tr>
+<tr>
+<td><code>Oracle-Linux-8.10-2025.01.31-0</code></td>
+<td><code>Oracle Linux</code></td>
+<td><code>8</code></td>
+<td><code>oraclelinux:8</code></td>
+<td><code>opc</code></td>
+</tr>
+<tr>
+<td><code>Canonical-Ubuntu-24.04-2025.01.31-0</code></td>
+<td><code>Canonical Ubuntu</code></td>
+<td><code>24.04</code></td>
+<td><code>ubuntu:24.04</code></td>
+<td><code>ubuntu</code></td>
+</tr>
+<tr>
+<td><code>Canonical-Ubuntu-22.04-2025.01.31-0</code></td>
+<td><code>Canonical Ubuntu</code></td>
+<td><code>22.04</code></td>
+<td><code>ubuntu:22.04</code></td>
+<td><code>ubuntu</code></td>
+</tr>
+</tbody>
+</table>
+<p>Image OCIDs are derived from the region and the name, so they are the same on every run.</p>
+<h2 id="custom-images">Custom images</h2>
+<p><code>CreateImage</code> takes an image of a <code>RUNNING</code> or <code>STOPPED</code> instance (<code>instanceId</code>) into
+<code>compartmentId</code>. The image keeps the operating system, version and default user of the platform
+image the instance came from, and its <code>baseImageId</code> is the instance's image. <code>ListImages</code> lists a
+compartment's custom images beside the platform images, and a launch with <code>sourceType: image</code> takes
+one like a platform image.</p>
+<ul>
+<li><strong>Real mode.</strong> The image is <code>PROVISIONING</code> while the instance's container, running or stopped, is
+  committed to a local Docker image, then <code>AVAILABLE</code>, and the work request (<code>entityType: image</code>)
+  <code>SUCCEEDED</code>. The commit waits for the instance's pending power or volume changes and runs before
+  later ones. The instance keeps running; OCI stops it while the image is taken. An instance whose
+  container is gone is imaged from its boot volume's committed image. When the commit fails the
+  image is <code>DELETED</code> and its work request <code>FAILED</code> (OCI has no failed image state; inferred), and a
+  restart of floci-oci during a commit ends the same way.</li>
+<li><strong>Launching from a custom image</strong> copies the image to the new boot volume first, so the instance
+  keeps its files when the image is deleted later, and every container created again for it starts
+  from that copy.</li>
+<li><strong>Mock mode.</strong> The image is <code>AVAILABLE</code> at once.</li>
+<li><code>UpdateImage</code> changes the display name, <code>operatingSystem</code>, <code>operatingSystemVersion</code> and the tags,
+  and <code>ChangeImageCompartment</code> moves the image at once (<code>200</code> with its <code>etag</code>; the SDKs declare no
+  work request). Both check <code>if-match</code>.</li>
+<li><code>DeleteImage</code> makes the image <code>DELETED</code> at once and removes its Docker image; the image stays
+  readable as <code>DELETED</code>, and <code>ListImages</code> shows it only with <code>lifecycleState=DELETED</code> (inferred). An
+  image still <code>PROVISIONING</code> cannot be deleted, nor one that an instance launched from it and still
+  <code>PROVISIONING</code> has not copied yet (<code>409 IncorrectState</code>, inferred). A launch from a boot volume
+  works after its image is deleted.</li>
+<li>A platform image belongs to Oracle: <code>UpdateImage</code>, <code>DeleteImage</code> and <code>ChangeImageCompartment</code> on
+  one are <code>404 NotAuthorizedOrNotFound</code> (inferred).</li>
+<li><code>CreateImage</code> answers <code>200</code> with the image, its <code>etag</code> and <code>opc-work-request-id</code>, <code>DeleteImage</code>
+  <code>204</code> (inferred). <code>launchMode</code> defaults to <code>PARAVIRTUALIZED</code>, the instances' own mode. The size is
+  the platform image's (inferred).</li>
+<li>Importing an image from Object Storage (<code>imageSourceDetails</code>) is <code>501 MethodNotImplemented</code>;
+  exporting one is not served.</li>
+<li>A compartment that holds a custom image that is not <code>DELETED</code> cannot be deleted.</li>
+</ul>
+<p>Shapes (the series come from the Compute service limits; the processor descriptions and the
+bounds are inferred):</p>
+<table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Flexible</th>
+<th>OCPUs</th>
+<th>Memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>VM.Standard.E4.Flex</code></td>
+<td>yes</td>
+<td>1 to 64</td>
+<td>1 GB to 64 GB per OCPU, at most 1024 GB; 16 GB per OCPU by default</td>
+</tr>
+<tr>
+<td><code>VM.Standard.E5.Flex</code></td>
+<td>yes</td>
+<td>1 to 94</td>
+<td>at most 1049 GB; 12 GB per OCPU by default</td>
+</tr>
+<tr>
+<td><code>VM.Standard.A1.Flex</code></td>
+<td>yes</td>
+<td>1 to 80</td>
+<td>at most 512 GB; 6 GB per OCPU by default</td>
+</tr>
+<tr>
+<td><code>VM.Standard3.Flex</code></td>
+<td>yes</td>
+<td>1 to 32</td>
+<td>at most 512 GB; 16 GB per OCPU by default</td>
+</tr>
+<tr>
+<td><code>VM.Standard.E2.1.Micro</code></td>
+<td>no</td>
+<td>1</td>
+<td>1 GB</td>
+</tr>
+<tr>
+<td><code>VM.Standard2.1</code></td>
+<td>no</td>
+<td>1</td>
+<td>15 GB</td>
+</tr>
+</tbody>
+</table>
+<p>A flexible shape launched without <code>shapeConfig</code> gets 1 OCPU (inferred). A boot volume is 47 GB
+unless <code>sourceDetails.bootVolumeSizeInGBs</code> says otherwise (inferred). Sizes are recorded, not
+enforced: the container's filesystem and the Docker volumes take what the Docker host has.</p>
+<h2 id="quickstart">Quickstart</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">OCI_CLI_ENDPOINT</span><span class="o">=</span>http://localhost:4599
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">IMAGE</span><span class="o">=</span><span class="k">$(</span>oci<span class="w"> </span>compute<span class="w"> </span>image<span class="w"> </span>list<span class="w"> </span>-c<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span>--operating-system<span class="w"> </span><span class="s2">"Oracle Linux"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--operating-system-version<span class="w"> </span><span class="m">9</span><span class="w"> </span>--query<span class="w"> </span><span class="s1">'data[0].id'</span><span class="w"> </span>--raw-output<span class="k">)</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>oci<span class="w"> </span>compute<span class="w"> </span>instance<span class="w"> </span>launch<span class="w"> </span>-c<span class="w"> </span><span class="s2">"</span><span class="nv">$COMPARTMENT</span><span class="s2">"</span><span class="w"> </span>--availability-domain<span class="w"> </span><span class="s2">"</span><span class="nv">$AD</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>--shape<span class="w"> </span>VM.Standard.E4.Flex<span class="w"> </span>--shape-config<span class="w"> </span><span class="s1">'{"ocpus": 1, "memoryInGBs": 4}'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span>--image-id<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--subnet-id<span class="w"> </span><span class="s2">"</span><span class="nv">$SUBNET</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span>--ssh-authorized-keys-file<span class="w"> </span>~/.ssh/id_ed25519.pub<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">  </span>--user-data-file<span class="w"> </span>./init.sh<span class="w"> </span>--wait-for-state<span class="w"> </span>RUNNING
+</code></pre></div>
+<h2 id="notes-and-limitations">Notes and limitations</h2>
+<ul>
+<li>A shape change on <code>UpdateInstance</code> sets the container's memory and CPU limits in place, so its
+  processes keep running; on OCI a running instance reboots to change shape. Its work request is
+  <code>IN_PROGRESS</code> until Docker has applied the limits. When Docker refuses them, the work request is
+  <code>FAILED</code> with Docker's error. The instance record follows the latest shape change: when it
+  succeeds the instance has the shape it asked for, and when Docker refuses it the instance takes
+  back the shape its container last took; an earlier change that a later one overtook only closes
+  its work request (inferred). A shape change still waiting when floci-oci restarts is applied
+  after the restart, and fails its work request if the instance did not survive it.</li>
+<li>The Terraform provider waits on an update's work request through its shared work request
+  client, which has no host override: an update that changes <code>shape</code>, <code>shape_config</code> or
+  <code>fault_domain</code> reaches real OCI. Display name, tags and metadata changes do not wait.</li>
+<li>Attaching or detaching a volume on a <code>RUNNING</code> instance restarts its processes (see Block
+  volumes above); on real OCI it does not.</li>
+<li>Not emulated: volume backups, clones, replicas and groups, <code>CreateBootVolume</code>, volume and boot
+  volume <code>ChangeCompartment</code>, KMS keys on volumes (<code>kmsKeyId</code> is echoed), instance configurations
+  and pools, console connections and history, image import and export, IPv6,
+  and a data path for secondary VNICs (see <a href="#secondary-vnics">Secondary VNICs</a>).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

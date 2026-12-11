@@ -1,0 +1,2078 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local Oracle Cloud (OCI) emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-oci/services/api-gateway/">
+      
+      
+        <link rel="prev" href="../functions/">
+      
+      
+        <link rel="next" href="../events/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>API Gateway - floci-oci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#api-gateway" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-oci" class="md-header__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-oci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              API Gateway
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/environment-variables/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-oci" class="md-nav__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-oci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/oci-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emulator Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity (IAM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../object-storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Object Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Networking (VCN)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../load-balancer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load Balancer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms-vault/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Vault, KMS & Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#data-plane" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data plane
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#authentication-and-authorization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authentication and authorization
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inferred-behavior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inferred behavior
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes &amp; limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nosql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NoSQL Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../containerengine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Engine (OKE)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Registry (OCIR)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../container-instances/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Instances
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../psql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database with PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mysql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MySQL HeatWave
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../autonomous-database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autonomous Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../governance-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Governance Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#data-plane" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data plane
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#authentication-and-authorization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authentication and authorization
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inferred-behavior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inferred behavior
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes &amp; limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="api-gateway">API Gateway</h1>
+<p>OCI API Gateway, API version <code>20190501</code> (SDK package <code>apigateway</code>, clients <code>GatewayClient</code>,
+<code>DeploymentClient</code> and <code>WorkRequestsClient</code>, CLI <code>oci api-gateway</code>). Real OCI serves the management
+API on <code>apigateway.{region}.oci.{domain}</code>; floci-oci serves it on port 4599 under <code>/20190501</code>.</p>
+<p>Each gateway also gets a hostname, and requests to that hostname are the data plane: floci-oci
+routes them through the gateway's deployments to stock responses, HTTP backends and Functions. No
+container is started; the service runs in-process and has no <code>mock</code> flag.</p>
+<h2 id="supported-operations">Supported operations</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Operations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Gateways</td>
+<td><code>CreateGateway</code>, <code>GetGateway</code>, <code>ListGateways</code>, <code>UpdateGateway</code>, <code>DeleteGateway</code>, <code>ChangeGatewayCompartment</code>, <code>AddGatewayLock</code>, <code>RemoveGatewayLock</code></td>
+</tr>
+<tr>
+<td>Deployments</td>
+<td><code>CreateDeployment</code>, <code>GetDeployment</code>, <code>ListDeployments</code>, <code>UpdateDeployment</code>, <code>DeleteDeployment</code>, <code>ChangeDeploymentCompartment</code>, <code>AddDeploymentLock</code>, <code>RemoveDeploymentLock</code></td>
+</tr>
+<tr>
+<td>Work requests</td>
+<td><code>ListWorkRequests</code>, <code>GetWorkRequest</code>, <code>ListWorkRequestErrors</code>, <code>ListWorkRequestLogs</code>, <code>CancelWorkRequest</code></td>
+</tr>
+<tr>
+<td>Data plane</td>
+<td>Any method on <code>&lt;gateway hostname&gt;/&lt;pathPrefix&gt;/&lt;route path&gt;</code></td>
+</tr>
+</tbody>
+</table>
+<p>APIs, SDKs, certificates, usage plans and subscribers are not implemented.</p>
+<h2 id="wire-notes">Wire notes</h2>
+<ul>
+<li><strong>Create</strong> answers with the gateway or deployment, its <code>etag</code> and <code>opc-work-request-id</code>.
+  <strong>Update</strong>, <strong>Delete</strong> and <strong>ChangeCompartment</strong> answer <code>202</code> with only <code>opc-work-request-id</code>.
+  <strong>AddLock</strong> and <strong>RemoveLock</strong> answer with the resource and its <code>etag</code>.</li>
+<li><strong>Writes finish before they return.</strong> A gateway or deployment is <code>ACTIVE</code> as soon as it is
+  created, and its work request is <code>SUCCEEDED</code> with <code>timeFinished</code> set. The work request's
+  resource has <code>entityType</code> <code>gateway</code> or <code>deployment</code> and <code>actionType</code> <code>CREATED</code>, <code>UPDATED</code> or
+  <code>DELETED</code>, which is what the Terraform provider matches. A compartment change is <code>UPDATED</code>.</li>
+<li><strong>Delete</strong> keeps the resource with <code>lifecycleState</code> <code>DELETED</code>, the state Terraform waits for.
+  A deleted resource still answers Get, refuses every other operation with
+  <code>404 NotAuthorizedOrNotFound</code>, and leaves the lists unless <code>lifecycleState=DELETED</code> is asked for.</li>
+<li><strong>Lists</strong> are <code>{"items": [...]}</code> collections paged with <code>limit</code>, <code>page</code> and <code>opc-next-page</code>.
+  <code>compartmentId</code> is required and must be a known compartment. They sort by <code>timeCreated</code>
+  (the default) or <code>displayName</code>, <code>DESC</code> by default. ListWorkRequests returns WorkRequestSummary
+  items, which carry the OCID as <code>workRequestId</code> and no resources.</li>
+<li><strong>Gateway create</strong> requires <code>compartmentId</code>, <code>endpointType</code> (<code>PUBLIC</code> or <code>PRIVATE</code>) and
+  <code>subnetId</code>. The subnet and the <code>networkSecurityGroupIds</code> must exist in Networking (otherwise
+  <code>400 RelatedResourceNotAuthorizedOrNotFound</code>), and a subnet or NSG a gateway uses cannot be
+  deleted. <code>certificateId</code>, <code>responseCacheDetails</code>, <code>caBundles</code>, <code>ipMode</code> and the address
+  configurations are stored and returned as sent; <code>ipMode</code> defaults to <code>IPV4</code> and
+  <code>responseCacheDetails</code> to <code>{"type": "NONE"}</code>. <code>ipAddresses</code> is <code>[{"ipAddress": "127.0.0.1"}]</code>.</li>
+<li><strong>Deployment create</strong> requires <code>gatewayId</code>, <code>compartmentId</code>, <code>pathPrefix</code> and <code>specification</code>.
+  The gateway must exist and not be deleted (<code>400 RelatedResourceNotAuthorizedOrNotFound</code>).
+  <code>pathPrefix</code> starts with <code>/</code>. The <code>specification</code> is stored and returned exactly as sent, so
+  every policy reads back unchanged.</li>
+<li><strong>Specification checks.</strong> Each route needs a <code>path</code> starting with <code>/</code> and a <code>backend</code> whose
+  <code>type</code> is one of the six ApiSpecificationRouteBackend types oci-go-sdk knows
+  (<code>HTTP_BACKEND</code>, <code>ORACLE_FUNCTIONS_BACKEND</code>, <code>STOCK_RESPONSE_BACKEND</code>,
+  <code>DYNAMIC_ROUTING_BACKEND</code>, <code>OAUTH2_LOGIN_BACKEND</code>, <code>OAUTH2_LOGOUT_BACKEND</code>). Any other type,
+  an unknown method, a parameter that is not a whole path segment, or a wildcard that is not the
+  last segment is <code>400 InvalidParameter</code>. A missing <code>url</code>, <code>functionId</code> or <code>status</code> is
+  <code>400 MissingParameter</code>.</li>
+<li><strong>Authentication checks.</strong> <code>requestPolicies.authentication</code> must have a <code>type</code> of
+  <code>JWT_AUTHENTICATION</code>, <code>TOKEN_AUTHENTICATION</code> or <code>CUSTOM_AUTHENTICATION</code>, and the fields oci-go-sdk
+  marks mandatory: <code>issuers</code>, <code>audiences</code> and <code>publicKeys</code> for JWT, <code>validationPolicy</code> for TOKEN,
+  <code>functionId</code> for CUSTOM, <code>uri</code> for a <code>REMOTE_JWKS</code> key set, <code>kid</code> and <code>format</code> for each static key.
+  A static key must parse (an RSA JSON Web Key with <code>n</code> and <code>e</code>, or a PEM public key or certificate),
+  and <code>maxClockSkewInSeconds</code> must be between 0 and 120. A route's <code>requestPolicies.authorization</code>
+  must be <code>ANONYMOUS</code>, <code>AUTHENTICATION_ONLY</code> or <code>ANY_OF</code>, and <code>ANY_OF</code> needs <code>allowedScope</code>.
+  A missing field is <code>400 MissingParameter</code>, anything else <code>400 InvalidParameter</code>.</li>
+<li><strong>Locks.</strong> A <code>FULL</code> lock refuses every change and the delete, a <code>DELETE</code> lock only the delete,
+  with <code>409 ResourceLocked</code>, unless the request sets <code>isLockOverride=true</code>.</li>
+<li><strong>Validation.</strong> An update or lock request is checked in full before anything changes: a <code>400</code>
+  leaves the resource, its specification and its etag as they were.</li>
+<li><strong>Conflicts.</strong> A second deployment with the same <code>pathPrefix</code> on one gateway, and deleting a
+  gateway that still has deployments, are <code>409 Conflict</code>.</li>
+</ul>
+<h2 id="data-plane">Data plane</h2>
+<p>A gateway's hostname is <code>&lt;label&gt;.apigateway.&lt;region&gt;.oci.localhost.floci.io</code>, where the label is
+26 lowercase base32 characters derived from the gateway's OCID. It has the shape OCI documents,
+<code>&lt;gatewayidentifier&gt;.apigateway.&lt;region-identifier&gt;.oci.customer-oci.com</code>, with floci-oci's
+domain, which resolves to <code>127.0.0.1</code>. A deployment's <code>endpoint</code> is
+<code>http://&lt;hostname&gt;:4599&lt;pathPrefix&gt;</code> (the scheme and port floci-oci was reached on).</p>
+<p>floci-oci tells a data-plane request apart by its <code>Host</code> header alone: any host that starts with
+<code>&lt;label&gt;.apigateway.&lt;region&gt;.</code> is routed to that gateway, whatever the domain after it. So a client
+that cannot resolve <code>localhost.floci.io</code> can call floci-oci by any address and send the gateway's
+hostname as <code>Host</code>. Data-plane requests are never signed and pass even with
+<code>FLOCI_OCI_AUTH_REQUIRE_SIGNATURE=true</code>. A route such as <code>/v2/...</code> stays on the gateway and never
+reaches the Container Registry's <code>/v2</code> API.</p>
+<p>A request goes to the gateway's <code>ACTIVE</code> deployment with the longest <code>pathPrefix</code> that matches,
+then to the most specific route of its specification: segment by segment, a literal beats
+<code>{param}</code>, and <code>{param}</code> beats a trailing <code>{param*}</code>. A route with no <code>methods</code> accepts every
+method, as does <code>ANY</code>. No match is <code>404</code> and a path that matches only with another method is <code>405</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Backend</th>
+<th>What floci-oci does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>STOCK_RESPONSE_BACKEND</code></td>
+<td>Answers with the stored <code>status</code>, <code>headers</code> and <code>body</code></td>
+</tr>
+<tr>
+<td><code>HTTP_BACKEND</code></td>
+<td>Forwards the method, headers and body to <code>url</code>, after substituting <code>${request.path[...]}</code>, <code>${request.query[...]}</code>, <code>${request.headers[...]}</code>, <code>${request.auth[...]}</code> and <code>${request.host[...]}</code>; the request's query string is passed on. Hop-by-hop headers, the fixed RFC 7230 list and any header a <code>Connection</code> header names, are dropped both ways. A <code>DELETE</code> forwards its body like <code>POST</code>, <code>PUT</code> and <code>PATCH</code>. <code>connectTimeoutInSeconds</code>, <code>sendTimeoutInSeconds</code>, <code>readTimeoutInSeconds</code> and <code>isSslVerifyDisabled</code> apply. An unreachable backend is <code>502</code>, a timeout <code>504</code></td>
+</tr>
+<tr>
+<td><code>ORACLE_FUNCTIONS_BACKEND</code></td>
+<td>Invokes the function with the request in Fn's HTTP trigger encoding (<code>Fn-Http-Method</code>, <code>Fn-Http-Request-Url</code>, <code>Fn-Http-H-*</code>); the function's <code>Fn-Http-Status</code> and <code>Fn-Http-H-*</code> set the status and headers of the answer. A missing function, a failed invocation or a disabled Functions service is <code>502</code>. In Functions mock mode the answer is the synthetic <code>{"message": "mock invocation of &lt;name&gt;"}</code></td>
+</tr>
+<tr>
+<td><code>DYNAMIC_ROUTING_BACKEND</code>, <code>OAUTH2_LOGIN_BACKEND</code>, <code>OAUTH2_LOGOUT_BACKEND</code></td>
+<td>Stored, but the route answers <code>501</code></td>
+</tr>
+</tbody>
+</table>
+<p>The context variable syntax comes from the API Gateway docs
+(<code>local/oracle/oci-docs/apigw-context-variables.md</code>): a key the table does not hold becomes the
+empty string, only the first value of a repeated parameter is used, and encoded values are
+substituted as they arrived. <code>request.auth</code> holds what the authentication policy saved (see below)
+and <code>request.host</code> the request's <code>Host</code> header. <code>request.body</code> is only passed to authorizer
+functions. <code>request.cert</code>, <code>request.subdomain</code> and <code>request.usage_plan</code> are not filled and always
+substitute the empty string.</p>
+<p><strong>CORS</strong> policies are enforced: a route's <code>requestPolicies.cors</code> replaces the deployment's. A
+preflight (<code>OPTIONS</code> with <code>Origin</code> and <code>Access-Control-Request-Method</code>) takes the policy of the
+route a request with the requested method would reach, or the deployment's when no route serves
+that method; to an allowed origin it answers <code>204</code> with <code>Access-Control-Allow-Origin</code>, <code>-Allow-Methods</code>, <code>-Allow-Headers</code>, <code>-Max-Age</code>
+and <code>-Allow-Credentials</code> from the policy; an origin the policy does not allow gets a <code>204</code> with no
+CORS headers. Other responses to an allowed origin carry <code>Access-Control-Allow-Origin</code>,
+<code>-Expose-Headers</code> and <code>-Allow-Credentials</code>. floci-oci's own <code>FLOCI_OCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS</code> never
+applies to a gateway hostname.</p>
+<p><strong>Authentication and route authorization</strong> are enforced; see the next section.</p>
+<p><strong>Every other policy is stored but not enforced</strong>: dynamic authentication (<code>dynamicAuthentication</code>),
+the <code>OAUTH2</code> validation failure policy, rate limiting, usage plans, mutual TLS, header, query and
+body validations, header and query transformations, response caching and logging. A deployment
+that sets any of them logs one warning naming them.</p>
+<h2 id="authentication-and-authorization">Authentication and authorization</h2>
+<p>The deployment's <code>requestPolicies.authentication</code> decides who the caller is, and each route's
+<code>requestPolicies.authorization</code> what that caller may reach. Sources: the oci-go-sdk models and
+Oracle's pages snapshotted under <code>local/oracle/oci-docs/</code> (<code>apigw-jwt*.md</code>,
+<code>apigw-authorizer-*.md</code>, <code>apigw-authn-authz.md</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>What floci-oci does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TOKEN_AUTHENTICATION</code>, <code>JWT_AUTHENTICATION</code></td>
+<td>Takes the token from <code>tokenHeader</code> (after the <code>tokenAuthScheme</code>, such as <code>Bearer</code>) or from <code>tokenQueryParam</code>, and validates it as a JWT: an RS256, RS384 or RS512 signature from a key with the token's <code>kid</code>, <code>exp</code> (required), <code>nbf</code> (when present), <code>iss</code> in <code>issuers</code>, <code>aud</code> in <code>audiences</code> and every <code>verifyClaims</code> entry, with <code>maxClockSkewInSeconds</code> of tolerance. TOKEN takes <code>issuers</code>, <code>audiences</code> and <code>verifyClaims</code> from <code>validationPolicy.additionalValidationPolicy</code>, and checks none of them when it is absent. Every claim is saved in <code>request.auth</code>, and the <code>scope</code> claim (a space-separated string or an array) gives the caller's access scopes</td>
+</tr>
+<tr>
+<td><code>STATIC_KEYS</code></td>
+<td>RSA JSON Web Keys (<code>kty</code>, <code>n</code>, <code>e</code>, optional <code>alg</code>) and PEM keys (<code>-----BEGIN PUBLIC KEY-----</code> or a certificate, line breaks optional)</td>
+</tr>
+<tr>
+<td><code>REMOTE_JWKS</code></td>
+<td>Fetches the JWKS at <code>uri</code> and caches it for <code>maxCacheDurationInHours</code> (1 to 24). A token whose <code>kid</code> the cached set lacks refetches it, at most once a minute. A JWKS that cannot be fetched answers every request <code>500</code>, as the docs say. <code>isSslVerifyDisabled</code> accepts any certificate</td>
+</tr>
+<tr>
+<td><code>REMOTE_DISCOVERY</code></td>
+<td>Approximated: floci-oci reads the <code>jwks_uri</code> of the OpenID Connect discovery document at <code>sourceUriDetails.uri</code> and validates the token as a JWT against that JWKS. The introspection endpoint and <code>clientDetails</code> are not used, so opaque (non-JWT) tokens are refused</td>
+</tr>
+<tr>
+<td><code>CUSTOM_AUTHENTICATION</code></td>
+<td>Invokes the authorizer function through the Functions service. With <code>parameters</code> it sends <code>{"type": "USER_DEFINED", "data": {...}}</code>, each argument the value of its context variable (an array when a header or query parameter repeats, left out when the request does not carry it); without them <code>{"type": "TOKEN", "token": ...}</code> from <code>tokenHeader</code> or <code>tokenQueryParam</code>. A <code>200</code> answer with <code>"active": true</code> authenticates the caller: <code>scope</code> (array or space-separated string) gives the access scopes and <code>context</code> fills <code>request.auth</code>. <code>"active": false</code>, or no <code>active</code>, is <code>401</code> with the answer's <code>wwwAuthenticate</code> as <code>WWW-Authenticate</code>. A <code>5xx</code> answer, any other status, a body that is not JSON or a failed invocation is <code>502</code>. Answers are cached by the <code>cacheKey</code> arguments (all but <code>request.body</code> ones by default; the token for a single-argument authorizer) until <code>expiresAt</code>, at least 60 seconds and at most an hour</td>
+</tr>
+</tbody>
+</table>
+<p>Route authorization, after authentication:</p>
+<ul>
+<li><strong>No authorization policy</strong> behaves as <code>AUTHENTICATION_ONLY</code>, as the docs say.</li>
+<li><strong><code>AUTHENTICATION_ONLY</code></strong> lets every authenticated caller through.</li>
+<li><strong><code>ANY_OF</code></strong> lets through an authenticated caller holding one of <code>allowedScope</code>; one without is <code>403</code>.</li>
+<li><strong><code>ANONYMOUS</code></strong> lets everyone through, but only when the authentication policy sets
+  <code>isAnonymousAccessAllowed: true</code>; otherwise it behaves as <code>AUTHENTICATION_ONLY</code>. A caller with a
+  valid token still gets <code>request.auth</code> filled.</li>
+</ul>
+<p>A missing or invalid token, or an authorizer's <code>"active": false</code>, is <code>401</code> with
+<code>{"code": 401, "message": "Unauthorized"}</code> and a <code>WWW-Authenticate</code> header (<code>Bearer</code> for a missing
+JWT, <code>Bearer error="invalid_token"</code> for an invalid one, the scheme following <code>tokenAuthScheme</code>). A
+request without a token never reaches an authorizer function. A <code>MODIFY_RESPONSE</code>
+<code>validationFailurePolicy</code> replaces the <code>401</code>: <code>responseCode</code> is a status or a context variable
+such as <code>request.auth[responseCode]</code> (the authorizer's <code>context</code> on an <code>"active": false</code> answer),
+<code>responseMessage</code> becomes a <code>text/plain</code> body with <code>${...}</code> context variables substituted, and
+<code>responseHeaderTransformations.setHeaders</code> adds headers. Its <code>renameHeaders</code> and <code>filterHeaders</code>
+are stored only. The field is <code>responseHeaderTransformations</code>, as in oci-go-sdk and the Python SDK;
+the docs' examples write <code>responseTransformations.headerTransformations</code>.</p>
+<p>A deployment without an authentication policy lets every request through, whatever its routes'
+authorization policies say. CORS preflights are answered before authentication.</p>
+<h2 id="quickstart">Quickstart</h2>
+<p>The subnet has to exist first: create one as in the <a href="../networking/#quickstart">Networking quickstart</a>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">E</span><span class="o">=</span><span class="s2">"--endpoint http://localhost:4599"</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nv">TENANCY</span><span class="o">=</span>ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>oci<span class="w"> </span>api-gateway<span class="w"> </span>gateway<span class="w"> </span>create<span class="w"> </span><span class="nv">$E</span><span class="w"> </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$TENANCY</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span>--endpoint-type<span class="w"> </span>PUBLIC<span class="w"> </span>--subnet-id<span class="w"> </span>&lt;subnetId&gt;<span class="w"> </span>--display-name<span class="w"> </span>demo-gw
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>cat<span class="w"> </span>&gt;<span class="w"> </span>spec.json<span class="w"> </span><span class="s">&lt;&lt;'JSON'</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="s">{"routes": [</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="s">  {"path": "/hello", "methods": ["GET"],</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="s">   "backend": {"type": "STOCK_RESPONSE_BACKEND", "status": 200, "body": "hello from floci-oci"}},</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="s">  {"path": "/fn", "methods": ["POST"],</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="s">   "backend": {"type": "ORACLE_FUNCTIONS_BACKEND", "functionId": "&lt;fnId&gt;"}}</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="s">]}</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="s">JSON</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>oci<span class="w"> </span>api-gateway<span class="w"> </span>deployment<span class="w"> </span>create<span class="w"> </span><span class="nv">$E</span><span class="w"> </span>--compartment-id<span class="w"> </span><span class="s2">"</span><span class="nv">$TENANCY</span><span class="s2">"</span><span class="w"> </span>--gateway-id<span class="w"> </span>&lt;gatewayId&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--path-prefix<span class="w"> </span>/v1<span class="w"> </span>--specification<span class="w"> </span>file://spec.json
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>oci<span class="w"> </span>api-gateway<span class="w"> </span>deployment<span class="w"> </span>get<span class="w"> </span><span class="nv">$E</span><span class="w"> </span>--deployment-id<span class="w"> </span>&lt;deploymentId&gt;<span class="w"> </span>--query<span class="w"> </span><span class="s1">'data.endpoint'</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>curl<span class="w"> </span>http://&lt;hostname&gt;:4599/v1/hello
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="c1"># Without DNS for localhost.floci.io, send the hostname as Host:</span>
+<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Host: &lt;hostname&gt;"</span><span class="w"> </span>http://localhost:4599/v1/hello
+</code></pre></div>
+<h2 id="inferred-behavior">Inferred behavior</h2>
+<p>These points are not stated by the OCI SDK models, the CLI, the Terraform provider or the
+snapshotted Oracle documentation under <code>local/oracle</code>. They are floci-oci's best reading:</p>
+<ul>
+<li>Create answers <code>200</code> with the body; Update, Delete and ChangeCompartment answer <code>202</code>.</li>
+<li>Deleting a gateway that still has deployments is refused, with <code>409 Conflict</code>.</li>
+<li>Deleted resources leave the lists unless <code>lifecycleState=DELETED</code> is requested.</li>
+<li>A resource keeps at most one lock of each type; adding a type it has replaces the message, and
+  removing a type it does not have changes nothing.</li>
+<li>The default <code>displayName</code> is <code>gateway&lt;yyyyMMddHHmm&gt;</code> or <code>deployment&lt;yyyyMMddHHmm&gt;</code>.</li>
+<li>Route precedence, and a route with no <code>methods</code> accepting every method.</li>
+<li>The data plane's own errors are <code>{"code": &lt;status&gt;, "message": "Not Found"}</code> (and <code>Method Not
+  Allowed</code>, <code>Bad Gateway</code>, <code>Gateway Timeout</code>), a preflight answers <code>204</code>, and <code>allowedOrigins</code>
+  entries may hold <code>*</code> wildcards.</li>
+<li>The request's query string reaches an HTTP backend; no forwarding headers
+  (<code>X-Forwarded-For</code>, <code>Forwarded</code>) are added.</li>
+<li>The HTTP backend timeouts default to 60 seconds to connect and 10 seconds each to send and read.</li>
+<li>Authentication: a caller without an <code>ANY_OF</code> scope is <code>403 {"code": 403, "message": "Forbidden"}</code>;
+  the <code>WWW-Authenticate</code> values for JWT failures; a token in a header with another scheme than
+  <code>tokenAuthScheme</code> counts as missing; a JWT must be signed with RS256, RS384 or RS512, and one
+  without <code>kid</code> is tried against every key; claims that are not strings are saved in
+  <code>request.auth</code> as JSON text; a <code>REMOTE_JWKS</code> cache lasts one hour when <code>maxCacheDurationInHours</code>
+  is unset; an authorizer answering a status other than <code>200</code> or <code>5xx</code> is <code>502</code>; a multi-argument
+  authorizer is not invoked when the request carries none of its arguments; a deployment without
+  an authentication policy ignores route authorization policies; the MODIFY_RESPONSE body is
+  <code>text/plain</code> and keeps the <code>WWW-Authenticate</code> header.</li>
+</ul>
+<h2 id="notes-limitations">Notes &amp; limitations</h2>
+<ul>
+<li>Gateways have no TLS front end: the data plane is served on floci-oci's own port and scheme,
+  and <code>certificateId</code> and <code>caBundles</code> are stored only.</li>
+<li><code>PUBLIC</code> and <code>PRIVATE</code> gateways behave the same; nothing checks that a public gateway sits in a
+  public subnet.</li>
+<li>A function that writes no <code>Fn-Http-Status</code> answers <code>200</code>, as with fnserver's HTTP triggers.</li>
+<li>Authorizer functions are invoked through the same HTTP trigger encoding as function backends,
+  with the authorizer input as a <code>POST</code> body. In Functions mock mode the synthetic answer has no
+  <code>active</code> field, so a <code>CUSTOM_AUTHENTICATION</code> deployment authenticates nobody: only <code>ANONYMOUS</code>
+  routes with <code>isAnonymousAccessAllowed</code> answer.</li>
+<li><code>dynamicAuthentication</code> (several authentication servers picked by a request element) and the
+  <code>OAUTH2</code> validation failure policy (the OpenID Connect login flow) are stored only.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

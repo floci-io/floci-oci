@@ -1,0 +1,2029 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local Oracle Cloud (OCI) emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-oci/services/autonomous-database/">
+      
+      
+        <link rel="prev" href="../mysql/">
+      
+      
+        <link rel="next" href="../cache/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Autonomous Database - floci-oci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#autonomous-database" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-oci" class="md-header__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-oci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Autonomous Database
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/environment-variables/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-oci" class="md-nav__button md-logo" aria-label="floci-oci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-oci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-oci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-oci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/oci-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emulator Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity (IAM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../object-storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Object Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Networking (VCN)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../load-balancer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load Balancer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms-vault/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Vault, KMS & Secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-gateway/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notifications/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notifications
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nosql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NoSQL Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../containerengine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Engine (OKE)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Registry (OCIR)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../container-instances/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Container Instances
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../psql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Database with PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mysql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MySQL HeatWave
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autonomous Database
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autonomous Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#real-mode-requirements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real mode requirements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#behaviour" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Behaviour
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clients
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-supported-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not supported yet
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OCI Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../governance-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Governance Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#real-mode-requirements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real mode requirements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#behaviour" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Behaviour
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wire-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wire notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clients
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-supported-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not supported yet
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="autonomous-database">Autonomous Database</h1>
+<p>OCI Autonomous Database (Serverless) on the Database service, API version <code>20160918</code> (SDK package
+<code>database</code>, client <code>DatabaseClient</code>, CLI <code>oci db autonomous-database</code>). Real OCI serves the API on
+<code>database.{region}.{domain}</code>; floci-oci serves it on port 4599 under the <code>/20160918</code> root it shares
+with Identity and Networking.</p>
+<p>Two modes:</p>
+<ul>
+<li><strong>Real (the default).</strong> Each Autonomous Database runs in its own
+  <a href="https://container-registry.oracle.com">Autonomous Database Free</a> container
+  (<code>container-registry.oracle.com/database/adb-free:26.11.3.1-26ai</code>). Clients connect over mTLS with
+  the wallet <code>GenerateAutonomousDatabaseWallet</code> returns, as they would to OCI.</li>
+<li><strong>Mock</strong> (<code>FLOCI_OCI_SERVICES_DATABASE_MOCK=true</code>). No container starts: a database is a record
+  that becomes <code>AVAILABLE</code> at once, with connection strings and a wallet that nothing listens
+  behind. Use it for management-plane tests, or wherever the requirements below cannot be met.</li>
+</ul>
+<h2 id="real-mode-requirements">Real mode requirements</h2>
+<div class="admonition warning">
+<p class="admonition-title">A large image and about 4 GB of memory per database</p>
+<ul>
+<li><strong>Image:</strong> about 12 GB, linux/amd64. The first create pulls it, which can take several
+  minutes; the default 5 minute pull limit is often too short. Raise
+  <code>FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS</code> (for example to <code>1800</code>), or pull the image
+  beforehand with <code>docker pull container-registry.oracle.com/database/adb-free:26.11.3.1-26ai</code>.</li>
+<li><strong>Memory:</strong> each database peaks at about 4 GB. Oracle recommends 4 CPUs and 8 GB for the
+  container.</li>
+<li><strong>Start time:</strong> about 3 minutes from a first start to <code>AVAILABLE</code>, about 20 seconds after a
+  stop and start (measured on a 6 vCPU amd64 host).</li>
+<li><strong>Docker:</strong> the container needs <code>--cap-add SYS_ADMIN</code> and <code>--device /dev/fuse</code>, which
+  floci-oci adds; it does not run privileged. The Docker host must have <code>/dev/fuse</code>. The
+  container needs a network interface but no internet access: the database ships in the image.</li>
+</ul>
+</div>
+<p>floci-oci publishes only the container's mTLS listener (container port 1522) on a host port from
+<code>FLOCI_OCI_SERVICES_DATABASE_BASE_PORT</code> to <code>FLOCI_OCI_SERVICES_DATABASE_MAX_PORT</code> (11522 to 11621).</p>
+<h2 id="supported-operations">Supported operations</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Operations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Databases</td>
+<td><code>CreateAutonomousDatabase</code>, <code>GetAutonomousDatabase</code>, <code>ListAutonomousDatabases</code>, <code>UpdateAutonomousDatabase</code>, <code>DeleteAutonomousDatabase</code></td>
+</tr>
+<tr>
+<td>Runtime</td>
+<td><code>StartAutonomousDatabase</code>, <code>StopAutonomousDatabase</code>, <code>RestartAutonomousDatabase</code></td>
+</tr>
+<tr>
+<td>Wallet</td>
+<td><code>GenerateAutonomousDatabaseWallet</code></td>
+</tr>
+<tr>
+<td>Work requests</td>
+<td><code>GetWorkRequest</code> on the core work-request client (<code>/20160918/workRequests/{id}</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="behaviour">Behaviour</h2>
+<ul>
+<li><strong>Create</strong> takes <code>source</code> <code>NONE</code> (or no <code>source</code>). Clones, backups, refreshable clones and Data
+  Guard sources answer <code>400 InvalidParameter</code>. <code>compartmentId</code> must be an active compartment, and
+  <code>subnetId</code> and <code>nsgIds</code>, when sent, must exist in Networking. <code>adminPassword</code> is required unless
+  <code>secretId</code> is sent; it must be 12 to 30 characters with an upper-case letter, a lower-case
+  letter and a number, and no double quote or the word <code>admin</code> (Oracle's documented ADMIN rule).
+  It is never stored and never returned. In real mode it reaches only the container's
+  environment, and <code>secretId</code> without <code>adminPassword</code> answers <code>501 MethodNotImplemented</code>, since
+  floci-oci does not read the password from Vault yet.</li>
+<li><strong>dbName</strong> must start with a letter and hold only letters and digits, at most 30, and must be
+  unique in the tenancy (the CLI documents both rules). Names compare case-insensitively, and a
+  terminated database frees its name (inferred). A clash answers <code>400 InvalidParameter</code>.</li>
+<li><strong>Echoed fields.</strong> Every create and update field that the AutonomousDatabase model also has comes
+  back exactly as sent: <code>dbVersion</code>, <code>characterSet</code>, <code>ncharacterSet</code>, <code>computeModel</code>,
+  <code>computeCount</code>, <code>whitelistedIps</code>, tags and the rest, so Terraform plans no diff. Sizes stay
+  consistent: <code>dataStorageSizeInGBs</code> sets <code>dataStorageSizeInTBs</code> (rounded up) and the reverse.
+  <code>systemTags</code> is always present, empty, for the same reason: Terraform reads a missing one as a
+  value still to be computed and plans an update.</li>
+<li><strong>Defaults</strong> for what a request leaves out are inferred from Oracle's Serverless documentation,
+  not pinned by the SDK: <code>dbName</code> <code>DB&lt;yyyyMMddHHmmss&gt;</code>, <code>displayName</code> the <code>dbName</code>, <code>characterSet</code>
+  <code>AL32UTF8</code>, <code>ncharacterSet</code> <code>AL16UTF16</code>, <code>computeModel</code> <code>ECPU</code> with <code>computeCount</code> 2,
+  <code>dataStorageSizeInTBs</code> 1, <code>dbWorkload</code> <code>OLTP</code>, <code>dbVersion</code> <code>19c</code>, <code>licenseModel</code>
+  <code>LICENSE_INCLUDED</code>, <code>isMtlsConnectionRequired</code> true, <code>backupRetentionPeriodInDays</code> 60.</li>
+<li><strong>Lifecycle in mock mode.</strong> A database is <code>AVAILABLE</code> on create. <code>StopAutonomousDatabase</code> needs
+  it <code>AVAILABLE</code> and leaves it <code>STOPPED</code>; <code>StartAutonomousDatabase</code> needs it <code>STOPPED</code>;
+  <code>RestartAutonomousDatabase</code> needs it <code>AVAILABLE</code>. Any other state answers <code>409 Conflict</code>
+  (inferred): nothing changes a mock database's state on its own, so the condition never clears
+  and the SDKs should not retry it, as they would <code>IncorrectState</code>.</li>
+<li>
+<p><strong>Lifecycle in real mode.</strong> Every mutation answers at once with the transient state and an
+  <code>IN_PROGRESS</code> work request; the Docker work runs in the background, and the work request ends
+  <code>SUCCEEDED</code> or <code>FAILED</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Answers</th>
+<th>Then</th>
+<th>Container</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Create</td>
+<td><code>PROVISIONING</code></td>
+<td><code>AVAILABLE</code></td>
+<td>pulled, created and started</td>
+</tr>
+<tr>
+<td>Stop</td>
+<td><code>STOPPING</code></td>
+<td><code>STOPPED</code></td>
+<td><code>docker stop</code></td>
+</tr>
+<tr>
+<td>Start</td>
+<td><code>STARTING</code></td>
+<td><code>AVAILABLE</code></td>
+<td><code>docker start</code> of the same container</td>
+</tr>
+<tr>
+<td>Restart</td>
+<td><code>RESTARTING</code></td>
+<td><code>AVAILABLE</code></td>
+<td><code>docker restart</code></td>
+</tr>
+<tr>
+<td>Delete</td>
+<td><code>TERMINATING</code></td>
+<td><code>TERMINATED</code></td>
+<td>removed</td>
+</tr>
+</tbody>
+</table>
+<p>A database is <code>AVAILABLE</code> once Docker reports the container <code>healthy</code> (the image's own
+<code>HEALTHCHECK</code>: the instance runs and the listener serves every service). A request while an
+operation is under way answers <code>409 IncorrectState</code>, which SDKs retry; in a settled state that
+does not allow it, <code>409 Conflict</code>.
+- <strong>Failures in real mode (inferred).</strong> The Autonomous Database API has no <code>FAILED</code> state, so a
+  failed operation leaves the database <code>UNAVAILABLE</code> with the reason in <code>lifecycleDetails</code>, and
+  fails its work request. That covers a container that exits, one that is not healthy within
+  <code>FLOCI_OCI_SERVICES_DATABASE_READY_TIMEOUT_SECONDS</code> (600), and a failed image pull. A first
+  start that fails removes its container, since it holds no data; <code>lifecycleDetails</code> then carries
+  the end of the container's log. <code>StartAutonomousDatabase</code> also accepts an <code>UNAVAILABLE</code>
+  database, to try again.
+- <strong>A container is never recreated.</strong> The database lives in the container's own filesystem, and a
+  new container would start an empty database with an admin password floci-oci never keeps. So
+  stop and start keep the container and its data, and its host port stays reserved while it is
+  stopped. When floci-oci stops, it stops every container (with in-memory storage, where the
+  databases are forgotten, it removes them); when it starts again it takes each container over,
+  found by name and its <code>io.floci.resource-id</code> label, reserves the host port the container
+  publishes (which replaces the stored one if they differ), and starts the ones whose database was
+  running. An operation the restart interrupted carries on under its own work request. A database
+  whose container is gone is <code>UNAVAILABLE</code> with a <code>lifecycleDetails</code> saying so (inferred): delete
+  it and create a new one. <code>POST /_floci/state/reset</code> removes every container.
+- <strong>Update in real mode</strong> changes the management-plane fields only. A new <code>dbName</code> or
+  <code>adminPassword</code> answers <code>501 MethodNotImplemented</code>: the container was created with them.
+- <strong>Delete</strong> answers <code>204</code> with <code>opc-work-request-id</code> and keeps the database readable as
+  <code>TERMINATED</code>, which Terraform and <code>--wait-for-state</code> poll. Every other operation on a terminated
+  database answers <code>404 NotAuthorizedOrNotFound</code>. In real mode a container that is already gone
+  counts as removed; when Docker cannot remove it, the database is <code>UNAVAILABLE</code> with the error in
+  <code>lifecycleDetails</code>, its work request <code>FAILED</code>, and it keeps its container and host port, so the
+  delete can be sent again (inferred).
+- <strong>Work requests.</strong> Every mutation records a work request on the core work-request client with
+  one resource of <code>entityType</code> <code>autonomousDatabase</code> (action <code>CREATED</code>, <code>UPDATED</code> or <code>DELETED</code>);
+  Terraform finds the new database's id there after a create. In mock mode it is <code>SUCCEEDED</code> at
+  once. Operation types (<code>CREATE_AUTONOMOUS_DATABASE</code> and so on) are inferred.
+- <strong>Connection strings</strong> follow the Autonomous Database Free container: the five mTLS aliases
+  <code>&lt;db&gt;_high</code>, <code>_medium</code>, <code>_low</code>, <code>_tp</code> and <code>_tpurgent</code> over TCPS, service names
+  <code>&lt;db&gt;_&lt;level&gt;.adb.oraclecloud.com</code>. In mock mode they name <code>localhost:1522</code>, change with
+  <code>dbName</code>, and nothing listens on them. In real mode they are read from the container's own
+  <code>tnsnames.ora</code> once it is healthy, with each address rewritten to the published host port
+  (<code>localhost:&lt;hostPort&gt;</code> when floci-oci runs on the host, the container's name and 1522 when it
+  runs in a container, following <code>FLOCI_OCI_DOCKER_ENDPOINT_MODE</code>). They keep the service names and
+  the match on the server certificate's DN (<code>CN=localhost</code>), which is why any host name works.
+  The container's <code>_tls</code> aliases are left out: they address its 1521 listener, which is not
+  published. The container is given the database's <code>dbName</code> as <code>DATABASE_NAME</code> and
+  <code>WORKLOAD_TYPE</code> <code>ADW</code> for <code>dbWorkload</code> <code>DW</code>, <code>ATP</code> otherwise.
+- <strong>Wallet.</strong> <code>GenerateAutonomousDatabaseWallet</code> returns a zip (<code>application/octet-stream</code>, with
+  <code>etag</code>, <code>content-length</code> and <code>last-modified</code>). <code>password</code> must be at least 8 characters with a
+  letter and a number or special character.
+- In mock mode it holds <code>tnsnames.ora</code>, <code>sqlnet.ora</code>, <code>ojdbc.properties</code> and a <code>README</code>, and
+  no keystore.
+- In real mode it is the container's own <code>tls_wallet</code> directory, once the database has been
+  <code>AVAILABLE</code> (before that, <code>409 IncorrectState</code>). <code>tnsnames.ora</code> is rewritten as the
+  connection strings are. <code>ewallet.p12</code>, <code>ewallet.pem</code>, <code>keystore.jks</code> and <code>truststore.jks</code>
+  are re-encrypted from the container's own wallet password, which floci-oci generates per
+  database and keeps only in the container's environment, to the request's <code>password</code>.
+  <code>ewallet.p12</code> keeps every bag, including the Oracle secret bag a JDK keystore would drop.
+  <code>cwallet.sso</code>, the auto-login wallet, needs no password and is passed through, so a JDBC
+  URL such as <code>jdbc:oracle:thin:@&lt;db&gt;_high?TNS_ADMIN=/path/to/wallet</code> connects as <code>ADMIN</code>
+  with the admin password. <code>generateType</code> makes no difference. The container's lock and
+  state files (<code>*.lck</code>, <code>.runstate</code>) are left out.
+- Connect with <code>cwallet.sso</code> present. Without it, the JDBC thin driver opens <code>ewallet.p12</code>
+  through the JDK's PKCS12 keystore, which cannot read the Oracle secret entry the
+  Autonomous Database Free wallet carries and fails with <code>ORA-17957: Unable to initialize
+  the key store</code>. The container's own <code>ewallet.p12</code> fails the same way, so this is not a
+  floci-oci re-encryption difference.</p>
+</li>
+</ul>
+<h2 id="wire-notes">Wire notes</h2>
+<ul>
+<li><code>ListAutonomousDatabases</code> returns a bare JSON array of <code>AutonomousDatabaseSummary</code>, paged with
+  <code>opc-next-page</code>, and requires <code>compartmentId</code>. It filters on <code>lifecycleState</code>,
+  <code>lifecycleStateNotEqualTo</code>, <code>displayName</code>, <code>dbWorkload</code>, <code>dbVersion</code>, <code>isFreeTier</code>,
+  <code>isDataGuardEnabled</code>, <code>infrastructureType</code> and <code>autonomousContainerDatabaseId</code>, sorts by
+  <code>TIMECREATED</code> (newest first) or <code>DISPLAYNAME</code> (ascending), and lists terminated databases.</li>
+<li>Create, get, update, start, stop and restart return the AutonomousDatabase body with its <code>etag</code>;
+  the mutations also return <code>opc-work-request-id</code>. Update, delete, start, stop and restart honour
+  <code>if-match</code> (<code>412 NoEtagMatch</code>).</li>
+</ul>
+<h2 id="clients">Clients</h2>
+<ul>
+<li><strong>OCI SDKs and CLI</strong> work end to end: <code>oci db autonomous-database create</code>, <code>get</code>, <code>list</code>,
+  <code>update</code>, <code>start</code>, <code>stop</code>, <code>restart</code>, <code>generate-wallet</code> and <code>delete</code>, with work requests read
+  through <code>oci work-requests work-request get</code>.</li>
+<li><strong>Terraform and OpenTofu</strong> apply, plan and destroy <code>oci_database_autonomous_database</code> and
+  <code>oci_database_autonomous_database_wallet</code> with <code>oci_database.DatabaseClient</code> in
+  <code>CLIENT_HOST_OVERRIDES</code>, with one catch: after a create or update the provider waits on the
+  <code>opc-work-request-id</code> through its core <code>WorkRequestClient</code>, which it builds outside
+  <code>CLIENT_HOST_OVERRIDES</code>, so the wait always goes to <code>https://iaas.&lt;region&gt;.oraclecloud.com</code>.
+  That host has to reach floci-oci over TLS the provider trusts: a hosts entry for it, a TLS
+  endpoint on 443 that forwards to floci-oci, and the provider's <code>custom_cert_location</code> setting
+  (<code>TF_VAR_custom_cert_location</code>) pointed at that endpoint's certificate. floci-oci's own
+  endpoint (<code>FLOCI_OCI_TLS_ENABLED=true</code>, which also binds 443) can serve it with a certificate
+  for that host in <code>FLOCI_OCI_TLS_CERT_PATH</code> and its matching private key in
+  <code>FLOCI_OCI_TLS_KEY_PATH</code> (floci-oci uses a supplied certificate only when both are set); the
+  generated one does not name it. The compat
+  suites answer the host inside their own container; see <code>compatibility-tests/README.md</code>.</li>
+</ul>
+<h2 id="not-supported-yet">Not supported yet</h2>
+<p>Clones and backups, scaling, <code>ListAutonomousDbVersions</code>, regional wallets, private endpoints, Data
+Guard, and <code>ChangeAutonomousDatabaseCompartment</code>. In real mode: walletless TLS
+(<code>isMtlsConnectionRequired</code> false is echoed, but connections still need the wallet), the ORDS,
+APEX and Database Actions URLs (the container's port 8443 is not published), the MongoDB API,
+changing <code>dbName</code> or <code>adminPassword</code>, and an admin password from a Vault <code>secretId</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
