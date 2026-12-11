@@ -186,8 +186,10 @@ must verify against its `jwk` claim, the session key, as every security token do
 [Identity](identity.md)). In `strict` mode the token's own signature, made with floci-oci's token
 key, is checked as well, and so is its `exp`, so a token minted elsewhere that claims `ptype` `instance`
 is refused. Not covered: IAM policies (dynamic groups and `request.principal`
-conditions are not evaluated), the intermediate certificates the SDK sends (ignored), and
-`purpose` (ignored, so delegation and service-principal purposes get an ordinary instance token).
+conditions are not evaluated) and the intermediate certificates the SDK sends (ignored). Only the
+instance principal purpose is emulated: a request with no `purpose` (Python, Go) or `"purpose":
+"DEFAULT"` (Java) gets a token, and any other `purpose` is `400 InvalidParameter`, since floci-oci
+cannot mint delegation or service-principal tokens.
 The token's claims besides `tenant`, `sub` and `jwk`, its one-hour lifetime and the `401` answers
 are inferred. A restart of floci-oci makes a new authority key and a new token key, so SDKs fetch
 new certificates when their token next renews, and in `strict` mode a token issued before the restart
