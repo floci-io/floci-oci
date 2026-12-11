@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -38,6 +39,10 @@ class AwsChunkedInputStreamTest {
 
     private static ChunkSigning signing(String seed, boolean trailer) {
         return new ChunkSigning(KEY, seed, DATE, SCOPE, trailer);
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.ISO_8859_1);
     }
 
     private static byte[] letters(int count) {
@@ -147,15 +152,32 @@ class AwsChunkedInputStreamTest {
     }
 
     @Test
+    void aBodyWithoutItsClosingEmptyLineIsIncomplete() throws IOException {
+        assertArrayEquals(bytes("hello"), decode(bytes("5\r\nhello\r\n0\r\n\r\n"), null));
+        assertArrayEquals(bytes("hello"),
+                decode(bytes("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n"), null));
+        for (String unclosed : List.of("5\r\nhello\r\n0\r\n",
+                "5\r\nhello\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n", "5\r\nhello\r\n")) {
+            assertThrows(AwsChunkedInputStream.IncompleteBody.class, () -> decode(bytes(unclosed), null));
+        }
+    }
+
+    @Test
+    void theTrailerCapCountsTheBytesSentNotTheTrimmedLines() {
+        String padded = "x-amz-meta-filler:" + "b".repeat(3000) + " ".repeat(1100) + "\r\n";
+        assertThrows(AwsChunkedInputStream.IncompleteBody.class,
+                () -> decode(bytes("5\r\nhello\r\n0\r\n" + padded.repeat(4) + "\r\n"), null));
+    }
+
+    @Test
     void aTrailerSectionPastItsCapIsRefusedSignedOrNot() {
         String filler = "x-amz-meta-filler:" + "b".repeat(4000) + "\r\n";
         byte[] oversized = new String(body(letters(65536), new String[] {TRAILER_CHUNK_1, TRAILER_CHUNK_2,
                 TRAILER_CHUNK_3}, TRAILER_SIGNATURE), StandardCharsets.ISO_8859_1)
                 .replace("x-amz-trailer-signature:", filler.repeat(5) + "x-amz-trailer-signature:")
                 .getBytes(StandardCharsets.ISO_8859_1);
-        IOException unsigned = assertThrows(IOException.class, () -> decode(oversized, null));
-        assertTrue(unsigned.getMessage().startsWith("IncompleteBody"));
-        IOException signed = assertThrows(IOException.class, () -> decode(oversized, signing(TRAILER_SEED, true)));
-        assertTrue(signed.getMessage().startsWith("IncompleteBody"));
+        assertThrows(AwsChunkedInputStream.IncompleteBody.class, () -> decode(oversized, null));
+        assertThrows(AwsChunkedInputStream.IncompleteBody.class,
+                () -> decode(oversized, signing(TRAILER_SEED, true)));
     }
 }

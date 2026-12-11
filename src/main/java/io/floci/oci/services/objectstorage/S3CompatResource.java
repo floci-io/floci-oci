@@ -623,6 +623,8 @@ public class S3CompatResource {
             return error(400, "XAmzContentSHA256Mismatch", e.getMessage(), resource);
         } catch (AwsChunkedInputStream.SignatureMismatch e) {
             return error(403, "SignatureDoesNotMatch", e.getMessage(), resource);
+        } catch (AwsChunkedInputStream.IncompleteBody e) {
+            return error(400, "IncompleteBody", e.getMessage(), resource);
         } catch (Exception e) {
             LOG.warnv("S3 compatibility request {0} failed: {1}", resource, e.getMessage());
             boolean malformed = e instanceof SAXException;
