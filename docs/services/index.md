@@ -25,6 +25,7 @@
 | [MySQL HeatWave](mysql.md) | `/20190415/…` | DB systems CRUD, start/stop/restart, shapes, versions, default and custom configurations, work requests, real MySQL sidecar |
 | [OCI Cache](cache.md) | `/20220315/…` | Redis and Valkey clusters CRUD, nodes, compartment moves, work requests, real Valkey or Redis sidecar |
 | [Autonomous Database](autonomous-database.md) | `/20160918/autonomousDatabases…` | Autonomous Databases CRUD, start/stop/restart, wallet generation, work requests on the core work-request client; one Autonomous Database Free container per database, or management plane only in mock mode |
+| [Autonomous Recovery Service](recovery.md) | `/20210216/…` | Recovery Service subnets CRUD, compartment moves, work requests; VCN, subnet and NSG references checked against Networking |
 | [Organizations](organizations.md) | `/20230401/…` | Child tenancies with their own home region and isolated storage, organizations, organization tenancies, transfer approval, links and link features, invitations, governance opt-in, domains and domain governance, subscriptions and subscription mappings, orders, work requests |
 | [Governance Rules](governance-rules.md) | `/20220504/…` | Governance rules (quota, tag, allowed regions), inclusion criteria, tenancy attachments, enforced rules, work requests; allowed regions enforced on region subscriptions |
 

@@ -45,6 +45,7 @@ It implements real OCI wire protocols so the official OCI SDKs, the OCI CLI, Ter
 | MySQL HeatWave | `/20190415/…` | DB systems, start/stop/restart, shapes, versions, default and custom configurations, work requests, real MySQL sidecar |
 | OCI Cache | `/20220315/…` | Redis and Valkey clusters, nodes, work requests, real Valkey or Redis sidecar |
 | Autonomous Database | `/20160918/autonomousDatabases…` | Autonomous Databases, start/stop/restart, wallet generation, work requests (Autonomous Database Free sidecar, or mock mode) |
+| Autonomous Recovery Service | `/20210216/…` | Recovery Service subnets, work requests |
 | Organizations | `/20230401/…` | Child tenancies, organizations, organization tenancies, links, invitations, domains, subscriptions, orders, work requests |
 | Governance Rules | `/20220504/…` | Governance rules, inclusion criteria, tenancy attachments, enforced rules, work requests |
 

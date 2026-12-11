@@ -37,6 +37,7 @@ public final class AllServicesDisabledProfile implements QuarkusTestProfile {
                 Map.entry("floci-oci.services.organizations.enabled", "false"),
                 Map.entry("floci-oci.services.psql.enabled", "false"),
                 Map.entry("floci-oci.services.queue.enabled", "false"),
+                Map.entry("floci-oci.services.recovery.enabled", "false"),
                 Map.entry("floci-oci.services.redis.enabled", "false"),
                 Map.entry("floci-oci.services.streaming.enabled", "false"),
                 Map.entry("floci-oci.services.vault.enabled", "false"));
