@@ -107,6 +107,29 @@ final class ComputeCloudConfig {
     }
 
     /**
+     * The script for a boot after the first: what cloud-init runs on every boot, the {@code boothooks},
+     * the {@code bootcmd} of {@code config} and the {@code text/x-shellscript-per-boot} parts in
+     * {@code perBoot}, in that order. Null when there is none of them, so that boot runs nothing.
+     */
+    static Script everyBoot(Map<String, Object> config, List<ComputeUserData.Part> boothooks,
+            List<ComputeUserData.Part> perBoot) {
+        if (boothooks.isEmpty() && perBoot.isEmpty() && config.get("bootcmd") == null) {
+            return null;
+        }
+        String label = "user_data for this boot";
+        List<String> ignored = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        lines.add("#!/bin/sh");
+        lines.add("unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME");
+        lines.add("echo " + quote("floci-oci: applying " + label));
+        parts(lines, BOOTHOOKS_DIR, "boothook", boothooks);
+        guarded(lines, ignored, "bootcmd", out -> commands(out, "bootcmd", config.get("bootcmd")));
+        parts(lines, SCRIPTS_DIR, "part", perBoot);
+        lines.add("echo " + quote("floci-oci: " + label + " applied"));
+        return new Script(String.join("\n", lines) + "\n", ignored);
+    }
+
+    /**
      * The cloud-config parts of one message merged in part order, as cloud-init's default merger for
      * parts ({@code dict(replace)+list()+str()}) does: a top-level key set again takes the later value
      * whole, mapping or not, so the earlier value's subkeys are dropped.
@@ -191,6 +214,9 @@ final class ComputeCloudConfig {
         List<String> body = new ArrayList<>();
         for (Object command : list(value, module)) {
             if (command instanceof List<?> argv) {
+                if (argv.isEmpty()) {
+                    continue;
+                }
                 List<String> words = new ArrayList<>();
                 for (Object word : argv) {
                     words.add(quote(String.valueOf(word)));

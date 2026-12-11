@@ -90,6 +90,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             "SENDDIAGNOSTICINTERRUPT", "DIAGNOSTICREBOOT", "REBOOTMIGRATE");
     private static final Set<String> FAULT_DOMAINS = Set.of("FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3");
     private static final Set<String> GONE = Set.of("TERMINATING", "TERMINATED");
+    // UpdateInstanceDetails.metadata: these cannot be changed, removed or added after launch.
+    private static final List<String> LAUNCH_ONLY_METADATA = List.of("user_data", "ssh_authorized_keys");
     // STOPPING keeps its address: a refused stop returns the instance to RUNNING with the container
     // still up. The metadata service answers RUNNING instances only, so it is never served meanwhile.
     private static final Set<String> NO_CONTAINER_ADDRESS = Set.of("STOPPED", "TERMINATING", "TERMINATED");
@@ -991,6 +993,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         Map<String, Object> securityAttributes = ComputeRequests.map(d, "securityAttributes");
         Map<String, String> metadata = ComputeRequests.stringMap(d, "metadata");
         Map<String, Object> extendedMetadata = ComputeRequests.map(d, "extendedMetadata");
+        if (metadata != null) {
+            for (String key : LAUNCH_ONLY_METADATA) {
+                if (!Objects.equals(instance.getMetadata().get(key), metadata.get(key))) {
+                    throw OciException.invalidParameter("The metadata field " + key
+                            + " cannot be changed, removed or added after the instance has launched");
+                }
+            }
+        }
         String faultDomain = ComputeRequests.string(d, "faultDomain");
         if (faultDomain != null && !FAULT_DOMAINS.contains(faultDomain)) {
             throw OciException.invalidParameter("Invalid faultDomain: " + faultDomain);
@@ -1267,7 +1277,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     return transition(instance, "RUNNING");
                 }
                 transition(instance, "STARTING");
-                submit(instance, () -> runPower(id, "STARTING", "RUNNING", this::startOrResume));
+                submit(instance, () -> {
+                    runPower(id, "STARTING", "RUNNING", this::startOrResume);
+                    startUserDataAgain(id);
+                });
             }
             case "STOP", "SOFTSTOP" -> {
                 if (Set.of("STOPPED", "STOPPING").contains(state)) {
@@ -1289,12 +1302,15 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 }
                 transition(instance, "STARTING");
                 cancelUserData(id);
-                submit(instance, () -> runPower(id, "STARTING", "RUNNING", current -> {
-                    String ip = manager.restart(current);
-                    if (ip != null) {
-                        recordIp(id, ip);
-                    }
-                }));
+                submit(instance, () -> {
+                    runPower(id, "STARTING", "RUNNING", current -> {
+                        String ip = manager.restart(current);
+                        if (ip != null) {
+                            recordIp(id, ip);
+                        }
+                    });
+                    startUserDataAgain(id);
+                });
             }
             default -> throw OciException.notImplemented("Instance action " + action + " is not emulated by floci-oci");
         }
@@ -1989,13 +2005,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 instance.setLifecycleDetails(null);
                 transition(instance, "RUNNING");
                 workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "SUCCEEDED");
+                startUserData(current);
             }
         }
         if (!stillWanted) {
             cleanUp(current);
-            return;
         }
-        startUserData(current);
     }
 
     /**
@@ -2023,6 +2038,19 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         } catch (RejectedExecutionException e) {
             userDataRuns.remove(id, run);
             LOG.warnv("Compute instance {0}: its user_data was not run: {1}", id, e.getMessage());
+        }
+    }
+
+    /**
+     * After START or a reset brought {@code id} up again: its user_data runs, which on a boot after
+     * the first is only what cloud-init runs on every boot ({@link #runUserData}). The state check and
+     * the registration {@link #cancelUserData} sees happen under the service lock, so a STOP or reset
+     * asked meanwhile either finds the run to cancel or leaves the instance not RUNNING here.
+     */
+    private synchronized void startUserDataAgain(String id) {
+        StoredInstance current = instances.get(id).orElse(null);
+        if (current != null && "RUNNING".equals(current.getLifecycleState())) {
+            startUserData(current);
         }
     }
 
@@ -2079,21 +2107,27 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
-     * Runs {@code metadata.user_data} once per instance. It is base64 (LaunchInstanceDetails), and
-     * may be gzip compressed; a {@code #!} script runs as root byte for byte, {@code #cloud-config}
-     * through {@link ComputeCloudConfig}, and a MIME multipart message (or a body of another
-     * cloud-init type) through {@link ComputeUserData}.
+     * Runs {@code metadata.user_data}. It is base64 (LaunchInstanceDetails), and may be gzip
+     * compressed; a {@code #!} script runs as root byte for byte, {@code #cloud-config} through
+     * {@link ComputeCloudConfig}, and a MIME multipart message (or a body of another cloud-init type)
+     * through {@link ComputeUserData}. The whole of it runs on the first boot only; a later boot runs
+     * what cloud-init's documentation says runs on every boot: boothooks, {@code bootcmd} and
+     * {@code text/x-shellscript-per-boot} parts.
      */
     private void runUserData(String id) {
         StoredInstance instance;
+        boolean firstBoot;
         synchronized (this) {
             instance = instances.get(id).orElse(null);
-            if (instance == null || !"RUNNING".equals(instance.getLifecycleState()) || instance.isUserDataRan()
+            if (instance == null || !"RUNNING".equals(instance.getLifecycleState())
                     || instance.getMetadata().get("user_data") == null) {
                 return;
             }
-            instance.setUserDataRan(true);
-            instances.put(id, instance);
+            firstBoot = !instance.isUserDataRan();
+            if (firstBoot) {
+                instance.setUserDataRan(true);
+                instances.put(id, instance);
+            }
         }
         byte[] payload;
         ComputeUserData.Message message;
@@ -2107,31 +2141,39 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (message == null) {
             String script = new String(payload, StandardCharsets.UTF_8);
             if (script.startsWith("#!")) {
-                manager.runUserData(instance, payload);
+                if (firstBoot) {
+                    manager.runUserData(instance, payload);
+                }
                 return;
             }
             if (script.startsWith(ComputeCloudConfig.HEADER) && !script.startsWith("#cloud-config-archive")) {
-                runCloudConfig(instance, script);
+                runCloudConfig(instance, script, firstBoot);
                 return;
             }
             message = new ComputeUserData.Message(List.of(
                     new ComputeUserData.Part(ComputeUserData.sniff(payload), "part-001", payload)), List.of());
         }
-        runMessage(instance, message);
+        runMessage(instance, message, firstBoot);
     }
 
     /**
      * Applies a MIME multipart message (or one body of another cloud-init type) as one root script:
      * boothooks, the merged cloud-config, then the shell parts in part order. Part types floci-oci
-     * does not run are named in a warning.
+     * does not run are named in a warning. A later boot runs only the message's every-boot script.
      */
-    private void runMessage(StoredInstance instance, ComputeUserData.Message message) {
+    private void runMessage(StoredInstance instance, ComputeUserData.Message message, boolean firstBoot) {
         String defaultUser = platformImageOf(instance.getImageId()).map(ComputeCatalog.Image::defaultUser).orElse(null);
         ComputeUserData.Applied applied;
         try {
             applied = ComputeUserData.apply(message, defaultUser);
         } catch (IllegalArgumentException e) {
             LOG.warnv("Compute instance {0}: {1}; user_data was not applied", instance.getId(), e.getMessage());
+            return;
+        }
+        if (!firstBoot) {
+            if (applied.everyBoot() != null) {
+                manager.runUserData(instance, applied.everyBoot().text().getBytes(StandardCharsets.UTF_8));
+            }
             return;
         }
         if (!applied.skipped().isEmpty()) {
@@ -2155,15 +2197,19 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * Applies {@code #cloud-config} user data with {@link ComputeCloudConfig}: floci-oci turns the
      * modules it honours into one root script, run like a {@code #!} script, since no cloud-init runs
-     * in the guest (there is no init system to start it).
+     * in the guest (there is no init system to start it). A later boot runs only its {@code bootcmd}.
      */
-    private void runCloudConfig(StoredInstance instance, String userData) {
+    private void runCloudConfig(StoredInstance instance, String userData, boolean firstBoot) {
         String defaultUser = platformImageOf(instance.getImageId()).map(ComputeCatalog.Image::defaultUser).orElse(null);
         ComputeCloudConfig.Script script;
         try {
-            script = ComputeCloudConfig.toScript(userData, defaultUser);
+            script = firstBoot ? ComputeCloudConfig.toScript(userData, defaultUser)
+                    : ComputeCloudConfig.everyBoot(ComputeCloudConfig.parse(userData), List.of(), List.of());
         } catch (IllegalArgumentException e) {
             LOG.warnv("Compute instance {0}: {1}; it was not applied", instance.getId(), e.getMessage());
+            return;
+        }
+        if (script == null) {
             return;
         }
         if (!script.ignored().isEmpty()) {
@@ -2448,8 +2494,16 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 submit(instance, () -> runTerminate(id, workRequestId));
             }
             case "RUNNING", "STARTING" -> {
+                // STARTING is a START or reset the restart interrupted: finishing it is a boot, so its
+                // every-boot user data runs. A RUNNING instance carries on and runs nothing.
+                boolean booting = "STARTING".equals(instance.getLifecycleState());
                 transition(instance, "STARTING");
-                submit(instance, () -> runPower(id, "STARTING", "RUNNING", this::startOrResume));
+                submit(instance, () -> {
+                    runPower(id, "STARTING", "RUNNING", this::startOrResume);
+                    if (booting) {
+                        startUserDataAgain(id);
+                    }
+                });
             }
             case "STOPPING" -> submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
             default -> {
