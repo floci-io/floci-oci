@@ -23,7 +23,9 @@ import java.util.HexFormat;
  * included, must carry the signature chained from the seed, checked when its data has been read, and a
  * {@code -TRAILER} upload must end with an {@code x-amz-trailer-signature} line over its trailer lines.
  * A failure is {@link SignatureMismatch}; the caller reads the whole body before storing it, so nothing of
- * a refused upload is kept. Trailing checksum values themselves are not checked.
+ * a refused upload is kept. Trailing checksum values themselves are not checked. A body that ends early or
+ * breaks the framing, a trailer section past its cap included, is {@link IncompleteBody}, S3's
+ * {@code 400 IncompleteBody}.
  */
 final class AwsChunkedInputStream extends InputStream {
 
@@ -41,6 +43,13 @@ final class AwsChunkedInputStream extends InputStream {
         }
     }
 
+    /** A body that ends early or breaks the aws-chunked framing. */
+    static final class IncompleteBody extends IOException {
+        IncompleteBody() {
+            super("You did not provide the number of bytes specified by the Content-Length HTTP header.");
+        }
+    }
+
     private final InputStream in;
     private final ChunkSigning signing;
     private final MessageDigest chunkDigest = SigV4Canonicalizer.sha256();
@@ -48,6 +57,7 @@ final class AwsChunkedInputStream extends InputStream {
     private boolean finished;
     private String previousSignature;
     private String chunkSignature;
+    private int lastLineBytes;
 
     AwsChunkedInputStream(InputStream in) {
         this(in, null);
@@ -162,7 +172,7 @@ final class AwsChunkedInputStream extends InputStream {
         String trailerSignature = null;
         int trailerLength = 0;
         for (String line = readLine(); !line.isEmpty(); line = readLine()) {
-            trailerLength += line.length() + 1;
+            trailerLength += lastLineBytes;
             if (trailerLength > MAX_TRAILER_LENGTH) {
                 throw incompleteBody();
             }
@@ -195,29 +205,23 @@ final class AwsChunkedInputStream extends InputStream {
         }
     }
 
+    /**
+     * The next line, trimmed and without its line break; the body may not end inside one, nor before the
+     * empty line that closes it. {@link #lastLineBytes} keeps the bytes it took, line break included.
+     */
     private String readLine() throws IOException {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
         for (int next = in.read(); next != '\n'; next = in.read()) {
-            if (next < 0) {
-                // A body that ends right after the final chunk's line break has no trailer section.
-                if (line.size() == 0 && finishedFramingAllowed()) {
-                    return "";
-                }
-                throw incompleteBody();
-            }
-            if (line.size() >= MAX_LINE_LENGTH) {
+            if (next < 0 || line.size() >= MAX_LINE_LENGTH) {
                 throw incompleteBody();
             }
             line.write(next);
         }
+        lastLineBytes = line.size() + 1;
         return line.toString(StandardCharsets.ISO_8859_1).trim();
     }
 
-    private boolean finishedFramingAllowed() {
-        return remainingInChunk == 0;
-    }
-
-    private static IOException incompleteBody() {
-        return new IOException("IncompleteBody: the aws-chunked body ended early or broke its framing");
+    private static IncompleteBody incompleteBody() {
+        return new IncompleteBody();
     }
 }

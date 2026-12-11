@@ -214,7 +214,9 @@ reaches the native API as before.
   MD5s followed by `-<parts>`. `x-amz-meta-*` maps to `opc-meta-*`.
 - `aws-chunked` uploads (`STREAMING-*` payloads, with or without trailing checksums) are
   decoded. When signature verification applies, the chunk and trailer signatures are checked too
-  (see below); trailing checksum values are not checked.
+  (see below); trailing checksum values are not checked. A body that ends early or breaks the
+  framing is `400 IncompleteBody`, as S3 answers a body shorter than its declared length, and nothing
+  is stored.
 - Errors are S3 XML (`NoSuchBucket`, `NoSuchKey`, `BucketNotEmpty`, `NoSuchUpload`, ...).
 - PutObject honours `If-None-Match: *` and `If-Match`, compared with the hex MD5 ETag
   (`412 PreconditionFailed`). CompleteMultipartUpload needs every part's ETag and the parts in
@@ -290,7 +292,7 @@ emulator's state, when the key is created, and is never returned again by list, 
   `403 SignatureDoesNotMatch`, and nothing of the upload is stored. The same check covers requests whose
   XML body is parsed (tagging, multi-object delete, complete multipart upload) and requests that ignore
   their body. `STREAMING-UNSIGNED-PAYLOAD-TRAILER` carries no chunk signatures. The trailer section may be
-  at most 16 KiB; a longer one is refused as a malformed body.
+  at most 16 KiB; a longer one is `400 IncompleteBody`.
 - A verified presigned URL whose payload hash is `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or
   `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` is `400 InvalidRequest`: a presigned request has no seed
   signature for its chunk signatures to chain from. The status and code are inferred.

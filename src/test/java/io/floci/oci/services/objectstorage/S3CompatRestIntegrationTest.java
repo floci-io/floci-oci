@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -160,6 +161,28 @@ class S3CompatRestIntegrationTest {
             .when().put("/" + bucket + "/chunked.txt")
             .then().statusCode(200);
         s3().when().get("/" + bucket + "/chunked.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    @Test
+    void aTruncatedAwsChunkedUploadIsIncompleteBody() {
+        String bucket = bucket();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        for (String truncated : List.of("a;chunk-signature=aa\r\nhello", "zz;chunk-signature=aa\r\nhello\r\n",
+                "5;chunk-signature=aa\r\nhello\r\n0;chunk-signature=bb\r\n")) {
+            s3().header("Content-Encoding", "aws-chunked")
+                    .header("x-amz-content-sha256", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD")
+                    .header("x-amz-decoded-content-length", "10")
+                    .body(truncated.getBytes(StandardCharsets.ISO_8859_1))
+                .when().put("/" + bucket + "/truncated.txt")
+                .then()
+                    .statusCode(400)
+                    .header("x-amz-request-id", notNullValue())
+                    .body("Error.Code", equalTo("IncompleteBody"))
+                    .body("Error.Message", equalTo("You did not provide the number of bytes specified by the "
+                            + "Content-Length HTTP header."));
+        }
+        s3().when().get("/" + bucket + "/truncated.txt")
+            .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
     }
 
     @Test

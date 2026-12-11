@@ -5,7 +5,6 @@ import io.floci.oci.services.objectstorage.model.StoredOsObject;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -82,7 +81,7 @@ class S3CompatParsingTest {
     @Test
     void truncatedAwsChunkedBodyFails() {
         String body = "a\r\nhello";
-        assertThrows(IOException.class, () -> new AwsChunkedInputStream(
+        assertThrows(AwsChunkedInputStream.IncompleteBody.class, () -> new AwsChunkedInputStream(
                 new ByteArrayInputStream(body.getBytes(StandardCharsets.ISO_8859_1))).readAllBytes());
     }
 
