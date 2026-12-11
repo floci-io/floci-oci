@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.oci.core.auth.SignedRequests.TENANCY;
@@ -220,7 +221,8 @@ class S3CompatSignatureStrictIntegrationTest {
             .then()
                 .statusCode(403)
                 .body("Error.Code", equalTo("AccessDenied"))
-                .body("Error.Message", equalTo("There were headers present in the request which were not signed"));
+                .body("Error.Message", equalTo("There were headers present in the request which were not signed"))
+                .body("Error.HeadersNotSigned", equalTo("x-amz-copy-source"));
         s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k")
             .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
     }
@@ -230,6 +232,138 @@ class S3CompatSignatureStrictIntegrationTest {
         String url = owner().presignedQuery("GET", HOST, "/", 60);
         given().urlEncodingEnabled(false).header("Host", HOST).when().get(url + "&X-Amz-Expires=604800")
             .then().statusCode(400).body("Error.Code", equalTo("AuthorizationQueryParametersError"));
+    }
+
+    @Test
+    void anAuthorizationHeaderWithAPresignedQueryIsInvalidArgument() {
+        String url = owner().presignedQuery("GET", HOST, "/", 60);
+        Map<String, String> header = owner().headersFor("GET", HOST, "/", null);
+        given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", header.get("Authorization"))
+            .when().get(url)
+            .then()
+                .statusCode(400)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", startsWith("Only one auth mechanism allowed"))
+                .body("Error.ArgumentName", equalTo("Authorization"));
+    }
+
+    @Test
+    void anOciOrBlankAuthorizationHeaderWithAPresignedQueryIsInvalidArgumentToo() {
+        String url = owner().presignedQuery("GET", HOST, "/", 60);
+        signed(bootstrap, "GET", url).header("Host", HOST).urlEncodingEnabled(false)
+            .when().get(url)
+            .then()
+                .statusCode(400)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.ArgumentName", equalTo("Authorization"));
+        given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", "")
+            .when().get(url)
+            .then().statusCode(400).body("Error.Code", equalTo("InvalidArgument"));
+    }
+
+    @Test
+    void aPresignedUrlCannotDeclareASignedStreamingPayload() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        for (String streaming : List.of("STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
+                "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER")) {
+            String url = owner().presignedQuery("PUT", HOST, "/" + bucket + "/k", 300, streaming);
+            given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST)
+                    .contentType("application/octet-stream").body(bytes("0\r\n\r\n"))
+                .when().put(url)
+                .then()
+                    .statusCode(400)
+                    .body("Error.Code", equalTo("InvalidRequest"))
+                    .body("Error.Message", startsWith("A presigned request cannot carry a signed streaming payload"));
+        }
+        s3(owner(), "GET", "/" + bucket + "/k", null).when().get("/" + bucket + "/k").then().statusCode(404);
+    }
+
+    @Test
+    void xmlAndBodylessWritesAreHeldToTheirChunkSignatures() {
+        String bucket = bucket();
+        S3RequestSigner streaming = owner().withContentSha256("STREAMING-AWS4-HMAC-SHA256-PAYLOAD");
+
+        String create = "/" + bucket;
+        Map<String, String> createHeaders = streaming.headersFor("PUT", HOST, create, null,
+                Map.of("content-encoding", "aws-chunked"));
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(createHeaders)
+                .header("Content-Encoding", "aws-chunked")
+                .contentType("application/octet-stream").body(tamperedLastByte(owner().awsChunkedBody(createHeaders,
+                        List.of(bytes("<CreateBucketConfiguration/>")))))
+            .when().put(create)
+            .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+        s3(owner(), "HEAD", create, null).when().head(create).then().statusCode(404);
+
+        s3(owner(), "PUT", create, null).when().put(create).then().statusCode(200);
+        s3(owner(), "PUT", create + "/keep", bytes("kept")).when().put(create + "/keep").then().statusCode(200);
+        String delete = create + "?delete=";
+        Map<String, String> deleteHeaders = streaming.headersFor("POST", HOST, delete, null,
+                Map.of("content-encoding", "aws-chunked"));
+        byte[] deleteBody = owner().awsChunkedBody(deleteHeaders,
+                List.of(bytes("<Delete><Object><Key>keep</Key></Object></Delete>")));
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(deleteHeaders)
+                .header("Content-Encoding", "aws-chunked")
+                .contentType("application/xml").body(tamperedLastByte(deleteBody))
+            .when().post(delete)
+            .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+        s3(owner(), "GET", create + "/keep", null).when().get(create + "/keep")
+            .then().statusCode(200).body(equalTo("kept"));
+
+        Map<String, String> verified = streaming.headersFor("POST", HOST, delete, null,
+                Map.of("content-encoding", "aws-chunked"));
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(verified)
+                .header("Content-Encoding", "aws-chunked")
+                .contentType("application/xml").body(owner().awsChunkedBody(verified,
+                        List.of(bytes("<Delete><Object><Key>keep</Key></Object></Delete>"))))
+            .when().post(delete)
+            .then().statusCode(200).body(containsString("<Key>keep</Key>"));
+        s3(owner(), "GET", create + "/keep", null).when().get(create + "/keep").then().statusCode(404);
+    }
+
+    /** {@code body} with the last data byte of its first chunk changed, so that chunk's signature fails. */
+    private static byte[] tamperedLastByte(byte[] body) {
+        byte[] tampered = body.clone();
+        int dataEnd = new String(tampered, StandardCharsets.ISO_8859_1).indexOf("\r\n0;chunk-signature=");
+        tampered[dataEnd - 1] ^= 1;
+        return tampered;
+    }
+
+    @Test
+    void aStreamingUploadIsHeldToItsChunkSignatures() {
+        String bucket = bucket();
+        s3(owner(), "PUT", "/" + bucket, null).when().put("/" + bucket).then().statusCode(200);
+        List<byte[]> chunks = List.of(bytes("hello, "), bytes("chunked world"));
+        S3RequestSigner streaming = owner().withContentSha256("STREAMING-AWS4-HMAC-SHA256-PAYLOAD");
+
+        Map<String, String> good = streaming.headersFor("PUT", HOST, "/" + bucket + "/good", null,
+                Map.of("content-encoding", "aws-chunked", "x-amz-decoded-content-length", "20"));
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(good)
+                .header("Content-Encoding", "aws-chunked").header("x-amz-decoded-content-length", "20")
+                .contentType("application/octet-stream").body(owner().awsChunkedBody(good, chunks))
+            .when().put("/" + bucket + "/good")
+            .then().statusCode(200);
+        s3(owner(), "GET", "/" + bucket + "/good", null).when().get("/" + bucket + "/good")
+            .then().statusCode(200).body(equalTo("hello, chunked world"));
+
+        Map<String, String> bad = streaming.headersFor("PUT", HOST, "/" + bucket + "/bad", null,
+                Map.of("content-encoding", "aws-chunked", "x-amz-decoded-content-length", "20"));
+        byte[] tampered = owner().awsChunkedBody(bad, chunks);
+        int at = new String(tampered, StandardCharsets.ISO_8859_1).indexOf("chunked world");
+        tampered[at] = 'C';
+        given().config(AS_SIGNED).urlEncodingEnabled(false).header("Host", HOST).headers(bad)
+                .header("Content-Encoding", "aws-chunked").header("x-amz-decoded-content-length", "20")
+                .contentType("application/octet-stream").body(tampered)
+            .when().put("/" + bucket + "/bad")
+            .then()
+                .statusCode(403)
+                .header("x-amz-request-id", notNullValue())
+                .body("Error.Code", equalTo("SignatureDoesNotMatch"))
+                .body("Error.Resource", equalTo("/" + bucket + "/bad"));
+        s3(owner(), "GET", "/" + bucket + "/bad", null).when().get("/" + bucket + "/bad")
+            .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
     }
 
     @Test

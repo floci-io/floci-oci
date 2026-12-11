@@ -213,8 +213,8 @@ reaches the native API as before.
 - ETags are the hex MD5 S3 clients expect; a multipart object's is the hex MD5 of the part
   MD5s followed by `-<parts>`. `x-amz-meta-*` maps to `opc-meta-*`.
 - `aws-chunked` uploads (`STREAMING-*` payloads, with or without trailing checksums) are
-  decoded. Only the seed signature over the headers is verified; chunk signatures and trailing
-  checksums are not checked yet.
+  decoded. When signature verification applies, the chunk and trailer signatures are checked too
+  (see below); trailing checksum values are not checked.
 - Errors are S3 XML (`NoSuchBucket`, `NoSuchKey`, `BucketNotEmpty`, `NoSuchUpload`, ...).
 - PutObject honours `If-None-Match: *` and `If-Match`, compared with the hex MD5 ETag
   (`412 PreconditionFailed`). CompleteMultipartUpload needs every part's ETag and the parts in
@@ -257,16 +257,22 @@ emulator's state, when the key is created, and is never returned again by list, 
   verified. The canonical request uses the raw path as sent, the sorted re-encoded query, the
   headers named in `SignedHeaders` (`host` must be one) and the `x-amz-content-sha256` value sent.
 - Every `x-amz-*` header a verified request carries must be in `SignedHeaders`, or the request is
-  `403 AccessDenied` ("There were headers present in the request which were not signed"). A presigned
+  `403 AccessDenied` ("There were headers present in the request which were not signed"), and the error
+  XML names them in `HeadersNotSigned` (`x-amz-date, x-amz-meta-a`), as S3 does. A presigned
   URL that repeats one of its `X-Amz-*` authentication parameters is
   `400 AuthorizationQueryParametersError`.
+- A request that carries both an `Authorization` header and a presigned `X-Amz-Algorithm` query is
+  `400 InvalidArgument` ("Only one auth mechanism allowed; ...") with `ArgumentName` `Authorization`, as
+  S3 answers it, in every mode but `off`. Any `Authorization` header counts, an OCI signature or a blank
+  one included. S3 also echoes the header in `ArgumentValue`; floci-oci leaves
+  it out because it holds the signature.
 - The credential scope's region is not compared with the Host: clients may sign with `us-east-1`.
 - A header-signed request more than 15 minutes from the emulator's clock is `403 RequestTimeTooSkewed`;
   an expired presigned URL is `403 AccessDenied`.
 - A signature that does not verify is `403 SignatureDoesNotMatch`, an unknown key
   `403 InvalidAccessKeyId`, a malformed header `400 AuthorizationHeaderMalformed`, and a malformed
   presigned query `400 AuthorizationQueryParametersError`. The error XML carries `Code`, `Message`,
-  `Resource` and `RequestId` (also in `x-amz-request-id`), never `StringToSign` or `CanonicalRequest`.
+  `Resource` and `RequestId` (also in `x-amz-request-id`), plus `HeadersNotSigned` where it applies, never `StringToSign` or `CanonicalRequest`.
 - When a verified request declares a hex payload digest (the `x-amz-content-sha256` header, or a
   presigned URL's `X-Amz-Content-Sha256` parameter), the body is hashed and a mismatch is
   `400 XAmzContentSHA256Mismatch`, with nothing stored. Operations that ignore the body, such as
@@ -277,8 +283,18 @@ emulator's state, when the key is created, and is never returned again by list, 
   key counts as no credentials. A browser's CORS preflight (`OPTIONS` with `Origin` and
   `Access-Control-Request-Method`, no `Authorization` header) is answered without a signature, even
   when its query is a presigned URL signed for the follow-up request.
-- Not verified yet: the per-chunk and trailer signatures of `STREAMING-*` uploads, and session tokens
-  (`X-Amz-Security-Token`), which OCI does not issue for this API.
+- A verified `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` upload
+  has every chunk signature checked, chained from the seed signature in the `Authorization` header and
+  including the final empty chunk, and the `-TRAILER` form also its `x-amz-trailer-signature`, as OCI
+  documents. A chunk or trailer signature that is missing or does not verify is
+  `403 SignatureDoesNotMatch`, and nothing of the upload is stored. The same check covers requests whose
+  XML body is parsed (tagging, multi-object delete, complete multipart upload) and requests that ignore
+  their body. `STREAMING-UNSIGNED-PAYLOAD-TRAILER` carries no chunk signatures. The trailer section may be
+  at most 16 KiB; a longer one is refused as a malformed body.
+- A verified presigned URL whose payload hash is `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or
+  `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` is `400 InvalidRequest`: a presigned request has no seed
+  signature for its chunk signatures to chain from. The status and code are inferred.
+- Not verified: session tokens (`X-Amz-Security-Token`), which OCI does not issue for this API.
 
 ```python
 import boto3

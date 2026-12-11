@@ -43,11 +43,16 @@ import java.util.function.UnaryOperator;
  * expired presigned URL {@code 403 AccessDenied}, and a signature that does not verify
  * {@code 403 SignatureDoesNotMatch}. Every {@code x-amz-*} header the request carries must be among the
  * signed headers, or a signature that verifies is still {@code 403 AccessDenied}, and a presigned query that
- * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. Credentials
+ * repeats one of its authentication parameters is {@code 400 AuthorizationQueryParametersError}. An
+ * {@code Authorization} header together with a presigned {@code X-Amz-Algorithm} query is
+ * {@code 400 InvalidArgument} in every mode but {@code off}, and a verified presigned request that declares a
+ * signed streaming payload is {@code 400 InvalidRequest}, since its chunk signatures have no seed to chain
+ * from. Credentials
  * that name no access key at all (an {@code Authorization} header in another scheme, a lone
  * {@code X-Amz-Algorithm}) count as none in the modes that do not verify them. The scope's region is not checked against the Host: OCI lets
- * clients sign with {@code us-east-1}. Chunk and trailer signatures of {@code STREAMING-*} uploads are
- * not verified, only the seed signature over the headers. No message ever repeats a signature.
+ * clients sign with {@code us-east-1}. For a verified {@code STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]}
+ * upload the outcome carries the {@link ChunkSigning} the body's chunk and trailer signatures are checked
+ * with as it is read. No message ever repeats a signature.
  */
 @ApplicationScoped
 public class SigV4Authenticator {
@@ -56,17 +61,21 @@ public class SigV4Authenticator {
 
     public static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
     public static final long MAX_PRESIGNED_EXPIRY_SECONDS = 604800;
-    static final String SIGNATURE_DOES_NOT_MATCH = "The request signature we calculated does not match the "
+    public static final String SIGNATURE_DOES_NOT_MATCH = "The request signature we calculated does not match the "
             + "signature you provided. Check your key and signing method.";
     static final String UNKNOWN_ACCESS_KEY = "The AWS Access Key Id you provided does not exist in our records.";
     static final String LEGACY_ACCESS_KEY = "The Customer Secret Key was created before floci-oci stored secrets, "
             + "so its signature cannot be verified. Create a new Customer Secret Key.";
+    static final String PRESIGNED_SIGNED_STREAMING = "A presigned request cannot carry a signed streaming "
+            + "payload; sign the request in the Authorization header to stream it.";
     private static final String MALFORMED_HEADER = "AuthorizationHeaderMalformed";
     private static final String MALFORMED_QUERY = "AuthorizationQueryParametersError";
     private static final String MISSING_QUERY_PARAMETERS = "Query-string authentication version 4 requires the "
             + "X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and "
             + "X-Amz-Expires parameters.";
     static final String HEADERS_NOT_SIGNED = "There were headers present in the request which were not signed";
+    static final String ONE_AUTH_MECHANISM = "Only one auth mechanism allowed; only the X-Amz-Algorithm query "
+            + "parameter, Signature query string parameter or the Authorization header should be specified";
     private static final List<String> QUERY_AUTH_PARAMETERS = List.of("X-Amz-Algorithm", "X-Amz-Credential",
             "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", SigV4Canonicalizer.SIGNATURE_PARAMETER,
             "X-Amz-Security-Token", "X-Amz-Content-Sha256");
@@ -118,26 +127,46 @@ public class SigV4Authenticator {
         }
     }
 
-    /** An S3 error the request is refused with. */
-    public record Rejection(int status, String code, String message) {
+    /**
+     * An S3 error the request is refused with; {@code extra} holds the elements S3 adds after the message
+     * for this code, in order.
+     */
+    public record Rejection(int status, String code, String message, Map<String, String> extra) {
+
+        public Rejection(int status, String code, String message) {
+            this(status, code, message, Map.of());
+        }
     }
 
     /**
      * The outcome for one request: no SigV4 credentials at all ({@link #anonymous()}), credentials that
-     * pass with the caller they name (null for a key no Customer Secret Key owns), or a rejection.
+     * pass with the caller they name (null for a key no Customer Secret Key owns), or a rejection. A
+     * verified signed streaming upload also carries the {@link ChunkSigning} its chunks are checked with.
      */
-    public record Outcome(boolean credentialed, AuthContext caller, Rejection rejection) {
+    public record Outcome(boolean credentialed, AuthContext caller, Rejection rejection, ChunkSigning chunkSigning) {
 
         static Outcome none() {
-            return new Outcome(false, null, null);
+            return new Outcome(false, null, null, null);
         }
 
         static Outcome accepted(AuthContext caller) {
-            return new Outcome(true, caller, null);
+            return new Outcome(true, caller, null, null);
+        }
+
+        static Outcome accepted(AuthContext caller, ChunkSigning chunkSigning) {
+            return new Outcome(true, caller, null, chunkSigning);
         }
 
         static Outcome rejected(int status, String code, String message) {
-            return new Outcome(true, null, new Rejection(status, code, message));
+            return new Outcome(true, null, new Rejection(status, code, message), null);
+        }
+
+        static Outcome rejected(Rejection rejection) {
+            return new Outcome(true, null, rejection, null);
+        }
+
+        public Optional<ChunkSigning> chunkSigningIfAny() {
+            return Optional.ofNullable(chunkSigning);
         }
 
         public boolean anonymous() {
@@ -163,7 +192,28 @@ public class SigV4Authenticator {
     private record Parsed(Signed signed, Outcome rejection) {
     }
 
+    /**
+     * The refusal of a request that carries an {@code Authorization} header, in any scheme and even blank,
+     * together with a presigned {@code X-Amz-Algorithm} query, or empty when it does not or the mode is
+     * {@code off}. {@code SignatureAuthFilter} applies it before choosing between OCI and SigV4
+     * authentication, so an OCI-signed header does not escape it.
+     */
+    public Optional<Outcome> mixedAuthRejection(S3Request request) {
+        if (mode == SignatureVerificationMode.OFF || request.header().apply("Authorization") == null
+                || request.queryParameter().apply("X-Amz-Algorithm") == null) {
+            return Optional.empty();
+        }
+        // S3 names the header in ArgumentName and echoes it in ArgumentValue; the value carries the
+        // signature, so it is left out here.
+        return Optional.of(Outcome.rejected(new Rejection(400, "InvalidArgument", ONE_AUTH_MECHANISM,
+                Map.of("ArgumentName", "Authorization"))));
+    }
+
     public Outcome authenticate(S3Request request) {
+        Optional<Outcome> mixed = mixedAuthRejection(request);
+        if (mixed.isPresent()) {
+            return mixed.get();
+        }
         String authorization = request.header().apply("Authorization");
         boolean hasHeader = authorization != null && !authorization.isBlank();
         boolean presigned = !hasHeader && (request.queryParameter().apply("X-Amz-Algorithm") != null
@@ -213,9 +263,26 @@ public class SigV4Authenticator {
         List<String> unsigned = unsignedAmzHeaders(request.headerNames(), signed.signedHeaders());
         if (!unsigned.isEmpty()) {
             LOG.debugv("Unsigned x-amz headers {0} on {1} {2}", unsigned, request.method(), request.rawPath());
-            return Outcome.rejected(403, "AccessDenied", HEADERS_NOT_SIGNED);
+            return Outcome.rejected(new Rejection(403, "AccessDenied", HEADERS_NOT_SIGNED,
+                    Map.of("HeadersNotSigned", String.join(", ", unsigned))));
         }
-        return Outcome.accepted(key.get().caller().asVerified());
+        if (signed.presigned() && ChunkSigning.isSignedStreaming(signed.payloadHash())) {
+            // A presigned URL has no seed signature in a header for chunk signatures to chain from, so a
+            // signed streaming body could not be checked; it is refused rather than stored unchecked.
+            return Outcome.rejected(400, "InvalidRequest", PRESIGNED_SIGNED_STREAMING);
+        }
+        return Outcome.accepted(key.get().caller().asVerified(), chunkSigning(signed, key.get().secret()));
+    }
+
+    /** The chunk signing of a header-signed streaming upload, or null for any other request. */
+    private static ChunkSigning chunkSigning(Signed signed, String secret) {
+        if (signed.presigned() || !ChunkSigning.isSignedStreaming(signed.payloadHash())) {
+            return null;
+        }
+        return new ChunkSigning(SigV4Canonicalizer.signingKey(secret, signed.scopeDate(), signed.region()),
+                signed.signature(), AMZ_DATE.format(signed.signedAt()),
+                SigV4Canonicalizer.credentialScope(signed.scopeDate(), signed.region()),
+                ChunkSigning.STREAMING_PAYLOAD_TRAILER.equals(signed.payloadHash()));
     }
 
     /** The {@code x-amz-*} headers present but not signed, lowercase and sorted. */

@@ -2,6 +2,7 @@ package io.floci.oci.testing;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -164,16 +165,46 @@ public final class S3RequestSigner {
         return rawPath(uri) + "?" + query + "&X-Amz-Signature=" + signature;
     }
 
+    /**
+     * The {@code aws-chunked} body of a {@code STREAMING-AWS4-HMAC-SHA256-PAYLOAD} upload whose headers came
+     * from {@link #headersFor} with that content hash: each chunk signed on the previous signature, starting
+     * from the seed in {@code headers}' {@code Authorization}, then the signed empty final chunk.
+     */
+    public byte[] awsChunkedBody(Map<String, String> headers, List<byte[]> chunks) {
+        String authorization = headers.get("Authorization");
+        String previous = authorization.substring(authorization.indexOf("Signature=") + "Signature=".length());
+        String amzDate = headers.get("x-amz-date");
+        String scopeDate = amzDate.substring(0, 8);
+        String credentialScope = scopeDate + "/" + region + "/" + SERVICE + "/aws4_request";
+        String emptyHash = sha256Hex(new byte[0]);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        List<byte[]> all = new ArrayList<>(chunks);
+        all.add(new byte[0]);
+        for (byte[] chunk : all) {
+            String stringToSign = "AWS4-HMAC-SHA256-PAYLOAD\n" + amzDate + "\n" + credentialScope + "\n" + previous
+                    + "\n" + emptyHash + "\n" + sha256Hex(chunk);
+            previous = HexFormat.of().formatHex(hmacSha256(signingKey(scopeDate), stringToSign));
+            out.writeBytes((Integer.toHexString(chunk.length) + ";chunk-signature=" + previous + "\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.writeBytes(chunk);
+            out.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
+        }
+        return out.toByteArray();
+    }
+
     private String sign(String scopeDate, String amzDate, String credentialScope, String canonicalRequest) {
         String stringToSign = ALGORITHM + "\n"
                 + amzDate + "\n"
                 + credentialScope + "\n"
                 + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(hmacSha256(signingKey(scopeDate), stringToSign));
+    }
+
+    private byte[] signingKey(String scopeDate) {
         byte[] kDate = hmacSha256(("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8), scopeDate);
         byte[] kRegion = hmacSha256(kDate, region);
         byte[] kService = hmacSha256(kRegion, SERVICE);
-        byte[] kSigning = hmacSha256(kService, "aws4_request");
-        return HexFormat.of().formatHex(hmacSha256(kSigning, stringToSign));
+        return hmacSha256(kService, "aws4_request");
     }
 
     private static String rawPath(URI uri) {

@@ -104,6 +104,13 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         boolean preflight = isCorsPreflight(ctx);
         boolean exempt = preflight || (!s3Compat && isExempt(ctx.getUriInfo().getPath()));
 
+        if (s3Compat && !preflight) {
+            Optional<SigV4Authenticator.Outcome> mixed = sigV4.get().mixedAuthRejection(s3Request(ctx));
+            if (mixed.isPresent()) {
+                abortS3(ctx, mixed.get().rejection());
+                return;
+            }
+        }
         String authorization = ctx.getHeaderString(HttpHeaders.AUTHORIZATION);
         Optional<AuthContext> auth = OciSignatureParser.parse(authorization);
         if (auth.isPresent() && !exempt) {
@@ -125,10 +132,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
             SigV4Authenticator.Outcome outcome = sigV4.get().authenticate(s3Request(ctx));
             String resource = ctx.getUriInfo().getRequestUri().getRawPath();
             if (outcome.isRejected()) {
-                LOG.debugv("Rejected the SigV4 signature of {0} {1}: {2}", ctx.getMethod(), resource,
-                        outcome.rejection().code());
-                ctx.abortWith(S3ErrorResponse.of(outcome.rejection().status(), outcome.rejection().code(),
-                        outcome.rejection().message(), resource));
+                abortS3(ctx, outcome.rejection());
                 return;
             }
             if (outcome.anonymous() && (config.auth().requireSignature()
@@ -137,6 +141,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
                 return;
             }
             auth = outcome.callerIfAny();
+            outcome.chunkSigningIfAny().ifPresent(requestContext::setChunkSigning);
         }
 
         if (auth.isPresent()) {
@@ -173,6 +178,13 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
         String requestTarget = uri.getRawPath() + (rawQuery == null || rawQuery.isEmpty() ? "" : "?" + rawQuery);
         return authenticator.get().authenticate(caller, authorization, ctx.getMethod(), requestTarget,
                 ctx::getHeaderString);
+    }
+
+    private static void abortS3(ContainerRequestContext ctx, SigV4Authenticator.Rejection rejection) {
+        String resource = ctx.getUriInfo().getRequestUri().getRawPath();
+        LOG.debugv("Rejected the SigV4 signature of {0} {1}: {2}", ctx.getMethod(), resource, rejection.code());
+        ctx.abortWith(S3ErrorResponse.of(rejection.status(), rejection.code(), rejection.message(),
+                rejection.extra(), resource));
     }
 
     /** The S3 request as the client signed it: the raw path and query, before S3CompatHostFilter rewrites them. */
