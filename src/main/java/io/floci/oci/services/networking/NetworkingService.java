@@ -1015,6 +1015,18 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
     }
 
+    @Override
+    public synchronized void requireNsgsInVcn(Collection<String> nsgIds, String vcnId, String field) {
+        requireNsgs(nsgIds);
+        if (nsgIds == null || vcnId == null || !checksReferences()) {
+            return;
+        }
+        StoredNetworkResource vcn = requireVcnInBody(vcnId);
+        for (String id : nsgIds) {
+            requireOwned(id, NetworkKind.NETWORK_SECURITY_GROUP, vcn, field);
+        }
+    }
+
     // ── VNICs ──────────────────────────────────────────────────────────────────
 
     /**

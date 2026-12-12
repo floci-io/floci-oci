@@ -244,6 +244,8 @@ public interface EmulatorConfig {
 
         RedisServiceConfig redis();
 
+        RecoveryServiceConfig recovery();
+
         EventsServiceConfig events();
 
         NotificationsServiceConfig notifications();
@@ -532,6 +534,11 @@ public interface EmulatorConfig {
             /** How long a database may take to become healthy before it is marked UNAVAILABLE. */
             @WithDefault("600")
             int readyTimeoutSeconds();
+        }
+
+        interface RecoveryServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
         }
 
         interface RedisServiceConfig {

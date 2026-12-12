@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 68 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 69 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -215,6 +215,13 @@ setup() {
     run "$TF_BIN" output -raw apigateway_gateway_state
     [ "$output" = "ACTIVE" ]
 
+    run "$TF_BIN" output -raw recovery_subnet_state
+    [ "$output" = "ACTIVE" ]
+
+    private_subnet="$("$TF_BIN" output -raw private_subnet_id)"
+    run "$TF_BIN" output -raw recovery_subnet_first_subnet
+    [ "$output" = "$private_subnet" ]
+
     run "$TF_BIN" output -raw apigateway_deployment_endpoint
     [[ "$output" == *".apigateway.us-ashburn-1.oci.localhost.floci.io"*"/tf" ]]
 }
@@ -255,7 +262,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 68 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 69 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"

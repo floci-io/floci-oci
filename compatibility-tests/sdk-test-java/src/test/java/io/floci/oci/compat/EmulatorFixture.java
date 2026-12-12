@@ -31,6 +31,7 @@ import com.oracle.bmc.ons.NotificationDataPlaneClient;
 import com.oracle.bmc.psql.PostgresqlClient;
 import com.oracle.bmc.queue.QueueAdminClient;
 import com.oracle.bmc.queue.QueueClient;
+import com.oracle.bmc.recovery.DatabaseRecoveryClient;
 import com.oracle.bmc.redis.RedisClusterClient;
 import com.oracle.bmc.secrets.SecretsClient;
 import com.oracle.bmc.streaming.StreamAdminClient;
@@ -266,6 +267,13 @@ public final class EmulatorFixture {
 
     public static LoadBalancerClient loadBalancer() {
         LoadBalancerClient client = LoadBalancerClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static DatabaseRecoveryClient recovery() {
+        DatabaseRecoveryClient client = DatabaseRecoveryClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;
