@@ -19,7 +19,7 @@
         <!-- Jackson 2, which docker-java still uses internally. floci-oci's own code is on Jackson 3
              (tools.jackson), at the version the Quarkus BOM manages. -->
         <jackson.version>2.23.0</jackson.version>
-        <floci-core.version>0.1.0</floci-core.version>
+        <floci-core.version>0.2.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
