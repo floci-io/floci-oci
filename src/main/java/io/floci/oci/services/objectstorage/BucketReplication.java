@@ -244,7 +244,8 @@ final class BucketReplication {
      * replica that cannot be saved is logged and leaves the source write standing: replication is best effort.
      */
     void replicatePut(String region, String bucketName, StoredOsObject written) {
-        activePolicyOf(region, bucketName).ifPresent(policy -> bestEffort(policy, written.getName(), "save", () -> {
+        replicatingPolicyOf(region, bucketName, written.getName()).ifPresent(policy -> bestEffort(policy,
+                written.getName(), "save", () -> {
             String destinationPartition = partition(policy.getDestinationRegionName());
             String key = ObjectStorageService.objectKey(policy.getDestinationBucketName(), written.getName());
             Optional<StoredOsObject> existing = TenancyAwareStorageBackend.getIn(objects, destinationPartition, key);
@@ -273,11 +274,28 @@ final class BucketReplication {
      * destination. Best effort, as {@link #replicatePut} is.
      */
     void replicateDelete(String region, String bucketName, String objectName) {
-        activePolicyOf(region, bucketName).ifPresent(policy -> bestEffort(policy, objectName, "delete", () -> {
+        replicatingPolicyOf(region, bucketName, objectName).ifPresent(policy -> bestEffort(policy, objectName,
+                "delete", () -> {
             TenancyAwareStorageBackend.deleteAllIn(objects, partition(policy.getDestinationRegionName()),
                     List.of(ObjectStorageService.objectKey(policy.getDestinationBucketName(), objectName)));
             synced(policy);
         }));
+    }
+
+    /**
+     * The active policy replicating {@code bucketName} of {@code region}, looked up for a write of {@code objectName}
+     * that is already stored. A policy store that cannot be read is logged and the write is not replicated, so the
+     * lookup fails the write no more than the replica itself would.
+     */
+    private Optional<StoredReplicationPolicy> replicatingPolicyOf(String region, String bucketName,
+                                                                  String objectName) {
+        try {
+            return activePolicyOf(region, bucketName);
+        } catch (StorageException e) {
+            LOG.warnv(e, "Could not read the replication policy of bucket {0} in {1}, so {2} was not replicated",
+                    bucketName, region, objectName);
+            return Optional.empty();
+        }
     }
 
     /**

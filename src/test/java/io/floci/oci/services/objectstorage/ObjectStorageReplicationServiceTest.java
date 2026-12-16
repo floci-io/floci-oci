@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -50,6 +51,8 @@ class ObjectStorageReplicationServiceTest {
     private String region = ASHBURN;
     /** Object saves and deletes in this partition fail, the way a store that cannot write its file fails them. */
     private String failingObjectPartition;
+    /** Reads of the replication policy store fail, the way a store that cannot load its entries fails them. */
+    private boolean failPolicyReads;
     private ObjectStorageService service;
     private WorkRequestService workRequests;
 
@@ -91,7 +94,15 @@ class ObjectStorageReplicationServiceTest {
                 objects,
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
-                new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
+                new TenancyAwareStorageBackend<StoredReplicationPolicy>(new InMemoryStorage<>(), partition) {
+                    @Override
+                    public List<StoredReplicationPolicy> scanForTenancy(String tenancyId, Predicate<String> keys) {
+                        if (failPolicyReads) {
+                            throw new StorageException("Simulated failed read of the replication policies");
+                        }
+                        return super.scanForTenancy(tenancyId, keys);
+                    }
+                },
                 config, workRequests, context);
     }
 
@@ -369,6 +380,37 @@ class ObjectStorageReplicationServiceTest {
         assertArrayEquals("copied".getBytes(StandardCharsets.UTF_8),
                 service.getObject(NS, "src", "seed-copy").getData());
         assertFalse(existsIn(PHOENIX, "dst", "seed-copy"));
+    }
+
+    @Test
+    void copyIntoASourceBucket_whosePolicyCannotBeRead_stillAnswersWithItsWorkRequest() {
+        replicateAshburnToPhoenix();
+        bucket(ASHBURN, "plain");
+        put("plain", "seed", "copied");
+        failPolicyReads = true;
+
+        String workRequestId = service.copyObject(NS, "plain", "seed", ASHBURN, NS, "src", "seed-copy", null, null);
+
+        assertEquals("COMPLETED", workRequests.get(workRequestId).getStatus());
+        assertArrayEquals("copied".getBytes(StandardCharsets.UTF_8),
+                service.getObject(NS, "src", "seed-copy").getData());
+        failPolicyReads = false;
+        assertFalse(existsIn(PHOENIX, "dst", "seed-copy"));
+    }
+
+    @Test
+    void putAndDelete_whosePolicyCannotBeRead_stillSucceed() {
+        replicateAshburnToPhoenix();
+        failPolicyReads = true;
+
+        put("src", "a.txt", "hello");
+        assertEquals("hello", contentIn(ASHBURN, "src", "a.txt"));
+        in(ASHBURN);
+        service.deleteObject(NS, "src", "a.txt", null, null);
+
+        failPolicyReads = false;
+        assertFalse(existsIn(ASHBURN, "src", "a.txt"));
+        assertFalse(existsIn(PHOENIX, "dst", "a.txt"));
     }
 
     // ── A replica that cannot be stored ────────────────────────────────────────
