@@ -21,6 +21,18 @@ public class StoredMultipartUpload {
     public StoredMultipartUpload() {
     }
 
+    /** A copy with its own part map, so a part is added aside and only kept once the upload is saved. */
+    public StoredMultipartUpload(StoredMultipartUpload other) {
+        this.namespace = other.namespace;
+        this.bucket = other.bucket;
+        this.object = other.object;
+        this.uploadId = other.uploadId;
+        this.timeCreated = other.timeCreated;
+        this.contentType = other.contentType;
+        this.metadata = other.metadata == null ? null : new LinkedHashMap<>(other.metadata);
+        this.parts = other.parts == null ? null : new LinkedHashMap<>(other.parts);
+    }
+
     @RegisterForReflection
     public static class Part {
 

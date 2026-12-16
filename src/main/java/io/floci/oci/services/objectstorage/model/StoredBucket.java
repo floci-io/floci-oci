@@ -3,6 +3,7 @@ package io.floci.oci.services.objectstorage.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** A bucket. Unlike most OCI resources the etag is part of the wire body as well as the header. */
@@ -28,6 +29,26 @@ public class StoredBucket {
     private boolean isReadOnly;
 
     public StoredBucket() {
+    }
+
+    /** A copy, so a change is built aside and the stored bucket only replaced once it is saved. */
+    public StoredBucket(StoredBucket other) {
+        this.namespace = other.namespace;
+        this.name = other.name;
+        this.compartmentId = other.compartmentId;
+        this.metadata = other.metadata == null ? null : new LinkedHashMap<>(other.metadata);
+        this.createdBy = other.createdBy;
+        this.timeCreated = other.timeCreated;
+        this.etag = other.etag;
+        this.publicAccessType = other.publicAccessType;
+        this.storageTier = other.storageTier;
+        this.objectEventsEnabled = other.objectEventsEnabled;
+        this.versioning = other.versioning;
+        this.id = other.id;
+        this.freeformTags = other.freeformTags == null ? null : new LinkedHashMap<>(other.freeformTags);
+        this.definedTags = other.definedTags == null ? null : new LinkedHashMap<>(other.definedTags);
+        this.replicationEnabled = other.replicationEnabled;
+        this.isReadOnly = other.isReadOnly;
     }
 
     public String getNamespace() {

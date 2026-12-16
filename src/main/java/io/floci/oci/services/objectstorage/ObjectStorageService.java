@@ -53,6 +53,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class ObjectStorageService implements CompartmentUsage, Resettable {
@@ -157,8 +158,9 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
      * @return the number of entries rewritten
      */
     int migrateSavedNamespaces() {
-        int rewritten = migrateSavedNamespaces(buckets, StoredBucket::getNamespace, StoredBucket::setNamespace)
-                + migrateSavedNamespaces(uploads, StoredMultipartUpload::getNamespace,
+        int rewritten = migrateSavedNamespaces(buckets, StoredBucket::new, StoredBucket::getNamespace,
+                StoredBucket::setNamespace)
+                + migrateSavedNamespaces(uploads, StoredMultipartUpload::new, StoredMultipartUpload::getNamespace,
                         StoredMultipartUpload::setNamespace);
         if (rewritten > 0) {
             LOG.infov("Moved {0} Object Storage buckets and uploads to their tenancy's namespace", rewritten);
@@ -166,7 +168,8 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         return rewritten;
     }
 
-    private <V> int migrateSavedNamespaces(StorageBackend<String, V> store, Function<V, String> namespaceOfEntry,
+    private <V> int migrateSavedNamespaces(StorageBackend<String, V> store, UnaryOperator<V> copy,
+                                           Function<V, String> namespaceOfEntry,
                                            BiConsumer<V, String> setNamespace) {
         int rewritten = 0;
         for (Map.Entry<String, Map<String, V>> partition
@@ -175,8 +178,10 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             Map<String, V> updates = new LinkedHashMap<>();
             partition.getValue().forEach((key, entry) -> {
                 if (!namespace.equals(namespaceOfEntry.apply(entry))) {
-                    setNamespace.accept(entry, namespace);
-                    updates.put(key, entry);
+                    // Rewritten on a copy: a save that fails keeps the stored entry as it was.
+                    V rewrittenEntry = copy.apply(entry);
+                    setNamespace.accept(rewrittenEntry, namespace);
+                    updates.put(key, rewrittenEntry);
                 }
             });
             if (!updates.isEmpty()) {
@@ -326,8 +331,10 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         // Under the bucket's replication lock, so the read-only check and a policy creation that checks this
         // bucket's versioning cannot both pass.
         return replication.writing(ociContext.region(), bucketName, () -> {
-            StoredBucket b = getBucket(namespaceName, bucketName);
-            Etags.checkIfMatch(ifMatch, b.getEtag());
+            StoredBucket current = getBucket(namespaceName, bucketName);
+            Etags.checkIfMatch(ifMatch, current.getEtag());
+            // Changed on a copy: a save that fails keeps the stored bucket as it was.
+            StoredBucket b = new StoredBucket(current);
             if (versioning != null) {
                 // Versioning can be suspended but never disabled once a bucket exists.
                 String requested = versioningValue(versioning,
@@ -775,7 +782,8 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             throw OciException.invalidParameter("uploadPartNum must be between 1 and 10000");
         }
         return underUploadLock(bucketName, uploadId, () -> {
-            StoredMultipartUpload u = getUpload(bucketName, uploadId, objectName);
+            // Changed on a copy: a save that fails keeps the stored upload without the part.
+            StoredMultipartUpload u = new StoredMultipartUpload(getUpload(bucketName, uploadId, objectName));
             String etag = Etags.newEtag();
             u.getParts().put(partNum, new StoredMultipartUpload.Part(etag, data));
             uploads.put(uploadKey(bucketName, uploadId), u);
