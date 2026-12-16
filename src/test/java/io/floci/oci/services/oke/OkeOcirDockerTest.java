@@ -35,6 +35,8 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -43,7 +45,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code iad.ocir.localhost.floci.io:<port>} reference, which k3s can only pull through the
  * {@code registries.yaml} mirror floci-oci writes. Then moves the registry to another port and
  * runs a second pod that must pull again, through the mirror floci-oci rewrote in the running
- * sidecar. Skips when no Docker engine responds.
+ * sidecar. Skips when no Docker engine responds, and skips a pod test when the k3s node reports
+ * resource pressure: the kubelet then taints it and no pod is scheduled, which says nothing about the
+ * mirror.
  */
 @QuarkusTest
 @TestProfile(OkeOcirDockerTest.RealOkeAndOcirProfile.class)
@@ -141,6 +145,7 @@ class OkeOcirDockerTest {
         while (Instant.now().isBefore(ready) && kubectl("get", "serviceaccount", "default").exitCode() != 0) {
             Thread.sleep(2000);
         }
+        awaitSchedulableNode();
         Result run = kubectl("run", POD, "--image=" + image, "--restart=Never", "--command", "--",
                 "sh", "-c", "echo pulled-from-ocir");
         assertEquals(0, run.exitCode(), run.output());
@@ -191,6 +196,7 @@ class OkeOcirDockerTest {
         while (Instant.now().isBefore(apiBack) && kubectl("get", "serviceaccount", "default").exitCode() != 0) {
             Thread.sleep(2000);
         }
+        awaitSchedulableNode();
         String image = "iad.ocir.localhost.floci.io:" + config.port() + "/" + namespace + "/" + REPOSITORY + ":1";
         Result run = kubectl("run", POD_AFTER_MOVE, "--image=" + image, "--image-pull-policy=Always",
                 "--restart=Never", "--command", "--", "sh", "-c", "sleep 3600");
@@ -219,6 +225,31 @@ class OkeOcirDockerTest {
         if (pushed != null) {
             docker("rmi", "-f", pushed);
         }
+    }
+
+    /**
+     * Waits until a k3s node is Ready and has no taints, so a pod can be scheduled. When no node is,
+     * and one is tainted for disk, memory or PID pressure, the test is skipped: the host is short of
+     * resources (seen on a shared runner whose disk was filling), not a floci-oci failure. The skip
+     * message carries the node description, so the runner's log shows what ran out.
+     */
+    private void awaitSchedulableNode() throws Exception {
+        Instant deadline = Instant.now().plus(TIMEOUT);
+        String nodes = "";
+        while (Instant.now().isBefore(deadline)) {
+            // One line per node: its Ready status, then its taint keys.
+            nodes = kubectl("get", "nodes", "-o", "jsonpath={range .items[*]}"
+                    + "{.status.conditions[?(@.type==\"Ready\")].status}{\" \"}{.spec.taints[*].key}{\"\\n\"}{end}")
+                    .output().trim();
+            if (nodes.lines().anyMatch(node -> node.strip().equals("True"))) {
+                return;
+            }
+            Thread.sleep(2000);
+        }
+        String description = kubectl("describe", "nodes").output();
+        assumeFalse(nodes.contains("pressure"), "no k3s node is schedulable and one reports resource pressure ("
+                + nodes + "), so the host is short of disk or memory\n" + description);
+        fail("no k3s node is schedulable (Ready, taints per node: " + nodes + ")\n" + description);
     }
 
     private Result kubectl(String... args) throws Exception {
