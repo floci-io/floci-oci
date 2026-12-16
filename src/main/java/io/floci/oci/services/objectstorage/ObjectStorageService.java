@@ -2,6 +2,7 @@ package io.floci.oci.services.objectstorage;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
@@ -734,7 +735,14 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             boolean replaced = TenancyAwareStorageBackend.getIn(objects, destPartition,
                     objectKey(destBucket, destObjectName)).isPresent();
             versions.writeLatest(destPartition, destination, copy);
-            replication.replicatePut(destRegion, destBucket, copy);
+            // The copy is done once it is written, so it answers with its work request even when the replica
+            // cannot be saved: on real OCI the copy and the replication are separate asynchronous work.
+            try {
+                replication.replicatePut(destRegion, destBucket, copy);
+            } catch (StorageException e) {
+                LOG.warnv(e, "Copied {0} into bucket {1} in {2}, but could not save its replica", destObjectName,
+                        destBucket, destRegion);
+            }
             if (destRegion == null || destRegion.equals(ociContext.region())) {
                 emitObjectEvent(replaced ? "updateobject" : "createobject", destBucket, copy);
             }
