@@ -105,8 +105,10 @@ public class AuthTokenService implements AuthTokenResolver {
 
     /** UpdateAuthToken: {@code description} is optional, and an empty one is kept as given. */
     public synchronized StoredAuthToken update(String userId, String tokenId, String description, String ifMatch) {
-        StoredAuthToken token = get(userId, tokenId);
-        Etags.checkIfMatch(ifMatch, token.getEtag());
+        StoredAuthToken current = get(userId, tokenId);
+        Etags.checkIfMatch(ifMatch, current.getEtag());
+        // Changed on a copy: a save that fails keeps the stored token as it was.
+        StoredAuthToken token = new StoredAuthToken(current);
         if (description != null) {
             token.setDescription(description);
         }

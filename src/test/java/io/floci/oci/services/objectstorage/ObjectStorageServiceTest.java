@@ -1,6 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -123,6 +124,58 @@ class ObjectStorageServiceTest {
         OciException e = assertThrows(OciException.class, () -> service.getBucket(NS, "missing"));
         assertEquals("BucketNotFound", e.getCode());
         assertEquals(404, e.getHttpStatus());
+    }
+
+    @Test
+    void updateBucket_thatCannotBeSaved_leavesTheBucketAsItWas() {
+        FailingSaves<StoredBucket> buckets = new FailingSaves<>();
+        ObjectStorageService failing = new ObjectStorageService(buckets, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), config, workRequests);
+        String etag = failing.createBucket(NS, "kept", COMPARTMENT, Map.of("k", "before"), null, null, null,
+                Map.of("tag", "before"), null, null).getEtag();
+
+        buckets.failing = true;
+        assertThrows(StorageException.class, () -> failing.updateBucket(NS, "kept", Map.of("k", "after"),
+                "ObjectRead", true, Map.of("tag", "after"), null, ObjectVersions.ENABLED, etag));
+        buckets.failing = false;
+
+        StoredBucket stored = failing.getBucket(NS, "kept");
+        assertEquals(etag, stored.getEtag());
+        assertEquals(Map.of("k", "before"), stored.getMetadata());
+        assertEquals("NoPublicAccess", stored.getPublicAccessType());
+        assertFalse(stored.getObjectEventsEnabled());
+        assertEquals(Map.of("tag", "before"), stored.getFreeformTags());
+        assertEquals(ObjectVersions.DISABLED, stored.getVersioning());
+    }
+
+    @Test
+    void uploadPart_thatCannotBeSaved_isNotKept() {
+        FailingSaves<StoredMultipartUpload> uploads = new FailingSaves<>();
+        ObjectStorageService failing = new ObjectStorageService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                uploads, new InMemoryStorage<>(), config, workRequests);
+        failing.createBucket(NS, "mp", COMPARTMENT, null, null, null, null, null, null, null);
+        String uploadId = failing.createMultipartUpload(NS, "mp", "big.bin", null, null).getUploadId();
+
+        uploads.failing = true;
+        assertThrows(StorageException.class,
+                () -> failing.uploadPart(NS, "mp", "big.bin", uploadId, 1, "lost".getBytes()));
+        uploads.failing = false;
+
+        assertTrue(failing.getUpload("mp", uploadId, "big.bin").getParts().isEmpty());
+    }
+
+    /** A store whose puts fail while {@code failing} is set, keeping the previous value as a failed save does. */
+    private static final class FailingSaves<V> extends InMemoryStorage<String, V> {
+
+        boolean failing;
+
+        @Override
+        public synchronized void put(String key, V value) {
+            if (failing) {
+                throw new StorageException("Simulated failed save of " + key);
+            }
+            super.put(key, value);
+        }
     }
 
     @Test

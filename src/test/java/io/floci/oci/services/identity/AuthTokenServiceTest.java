@@ -1,6 +1,7 @@
 package io.floci.oci.services.identity;
 
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.common.OciContext;
@@ -24,6 +25,7 @@ class AuthTokenServiceTest {
 
     private IdentityService identity;
     private AuthTokenService authTokens;
+    private OciContext context;
     private StoredUser user;
 
     @BeforeEach
@@ -35,7 +37,8 @@ class AuthTokenServiceTest {
         identity = new IdentityService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), config, new WorkRequestService(new InMemoryStorage<>(), config));
-        authTokens = new AuthTokenService(new InMemoryStorage<>(), identity, OciContext.fromConfig(config));
+        context = OciContext.fromConfig(config);
+        authTokens = new AuthTokenService(new InMemoryStorage<>(), identity, context);
         user = identity.createUser("alice", "Alice", null, null, null);
     }
 
@@ -92,6 +95,37 @@ class AuthTokenServiceTest {
         assertEquals("after", updated.getDescription());
         assertNotEquals(etag, updated.getEtag());
         assertEquals("after", authTokens.update(user.getId(), token.getId(), null, null).getDescription());
+    }
+
+    @Test
+    void anUpdateThatCannotBeSavedLeavesTheTokenAsItWas() {
+        FailingSaves<StoredAuthToken> store = new FailingSaves<>();
+        AuthTokenService service = new AuthTokenService(store, identity, context);
+        StoredAuthToken token = service.create(user.getId(), "before").token();
+        String etag = token.getEtag();
+
+        store.failing = true;
+        assertThrows(StorageException.class, () -> service.update(user.getId(), token.getId(), "after", etag));
+        store.failing = false;
+
+        StoredAuthToken stored = service.list(user.getId()).get(0);
+        assertEquals("before", stored.getDescription());
+        assertEquals(etag, stored.getEtag());
+        assertEquals("after", service.update(user.getId(), token.getId(), "after", etag).getDescription());
+    }
+
+    /** A store whose puts fail while {@code failing} is set, keeping the previous value as a failed save does. */
+    private static final class FailingSaves<V> extends InMemoryStorage<String, V> {
+
+        boolean failing;
+
+        @Override
+        public synchronized void put(String key, V value) {
+            if (failing) {
+                throw new StorageException("Simulated failed save of " + key);
+            }
+            super.put(key, value);
+        }
     }
 
     @Test

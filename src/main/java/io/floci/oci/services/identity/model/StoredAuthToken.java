@@ -22,6 +22,18 @@ public class StoredAuthToken {
     public StoredAuthToken() {
     }
 
+    /** A copy, so a change is built aside and the stored token only replaced once it is saved. */
+    public StoredAuthToken(StoredAuthToken other) {
+        this.id = other.id;
+        this.userId = other.userId;
+        this.userName = other.userName;
+        this.description = other.description;
+        this.timeCreated = other.timeCreated;
+        this.lifecycleState = other.lifecycleState;
+        this.tokenSha256 = other.tokenSha256;
+        this.etag = other.etag;
+    }
+
     public String getId() {
         return id;
     }
