@@ -733,8 +733,8 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             try {
                 replication.replicatePut(destRegion, destBucket, copy);
             } catch (StorageException e) {
-                LOG.warnv("Copied {0} into bucket {1} in {2}, but could not save its replica: {3}", destObjectName,
-                        destBucket, destRegion, e.getMessage());
+                LOG.warnv(e, "Copied {0} into bucket {1} in {2}, but could not save its replica", destObjectName,
+                        destBucket, destRegion);
             }
             if (destRegion == null || destRegion.equals(ociContext.region())) {
                 emitObjectEvent(replaced ? "updateobject" : "createobject", destBucket, copy);
