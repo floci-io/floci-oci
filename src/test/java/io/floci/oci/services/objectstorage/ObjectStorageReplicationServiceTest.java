@@ -1,10 +1,12 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
+import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteItem;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
@@ -44,7 +46,10 @@ class ObjectStorageReplicationServiceTest {
     private static final String PHOENIX = "us-phoenix-1";
 
     private String region = ASHBURN;
+    /** Object saves into this partition fail, the way a store that cannot write its file fails them. */
+    private String failingObjectPartition;
     private ObjectStorageService service;
+    private WorkRequestService workRequests;
 
     @BeforeEach
     void setUp() {
@@ -60,13 +65,24 @@ class ObjectStorageReplicationServiceTest {
             }
         };
         Supplier<String> partition = () -> TenancyAwareStorageBackend.regionalPartition(TENANCY, region);
+        TenancyAwareStorageBackend<StoredOsObject> objects =
+                new TenancyAwareStorageBackend<StoredOsObject>(new InMemoryStorage<>(), partition) {
+                    @Override
+                    public void putForTenancy(String tenancyId, String key, StoredOsObject value) {
+                        if (tenancyId.equals(failingObjectPartition)) {
+                            throw new StorageException("Simulated failed save of " + key);
+                        }
+                        super.putForTenancy(tenancyId, key, value);
+                    }
+                };
+        workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
         service = new ObjectStorageService(
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
+                objects,
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
                 new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
-                new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), partition),
-                config, new WorkRequestService(new InMemoryStorage<>(), config), context);
+                config, workRequests, context);
     }
 
     private void in(String regionName) {
@@ -316,6 +332,23 @@ class ObjectStorageReplicationServiceTest {
         service.copyObject(NS, "plain", "seed", ASHBURN, NS, "src", "seed-copy", null, null);
 
         assertTrue(existsIn(PHOENIX, "dst", "seed-copy"));
+    }
+
+    @Test
+    void copyIntoASourceBucket_whoseReplicaCannotBeSaved_stillAnswersWithItsWorkRequest() {
+        replicateAshburnToPhoenix();
+        bucket(ASHBURN, "plain");
+        put("plain", "seed", "copied");
+        failingObjectPartition = TenancyAwareStorageBackend.regionalPartition(TENANCY, PHOENIX);
+
+        String workRequestId = service.copyObject(NS, "plain", "seed", ASHBURN, NS, "src", "seed-copy", null, null);
+
+        StoredWorkRequest workRequest = workRequests.get(workRequestId);
+        assertEquals("COPY_OBJECT", workRequest.getOperationType());
+        assertEquals("COMPLETED", workRequest.getStatus());
+        assertArrayEquals("copied".getBytes(StandardCharsets.UTF_8),
+                service.getObject(NS, "src", "seed-copy").getData());
+        assertFalse(existsIn(PHOENIX, "dst", "seed-copy"));
     }
 
     // ── The read-only destination ──────────────────────────────────────────────
