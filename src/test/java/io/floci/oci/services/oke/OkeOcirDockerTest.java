@@ -228,27 +228,28 @@ class OkeOcirDockerTest {
     }
 
     /**
-     * Waits until the k3s node is Ready and has no taints, so a pod can be scheduled. A node that the
-     * kubelet tainted for disk, memory or PID pressure skips the test: the host is short of resources
-     * (seen on a shared runner whose disk was filling), not a floci-oci failure.
+     * Waits until a k3s node is Ready and has no taints, so a pod can be scheduled. When no node is,
+     * and one is tainted for disk, memory or PID pressure, the test is skipped: the host is short of
+     * resources (seen on a shared runner whose disk was filling), not a floci-oci failure. The skip
+     * message carries the node description, so the runner's log shows what ran out.
      */
     private void awaitSchedulableNode() throws Exception {
         Instant deadline = Instant.now().plus(TIMEOUT);
-        String ready = "";
-        String taints = "";
+        String nodes = "";
         while (Instant.now().isBefore(deadline)) {
-            ready = kubectl("get", "nodes", "-o",
-                    "jsonpath={.items[*].status.conditions[?(@.type==\"Ready\")].status}").output().trim();
-            taints = kubectl("get", "nodes", "-o", "jsonpath={.items[*].spec.taints[*].key}").output().trim();
-            if ("True".equals(ready) && taints.isEmpty()) {
+            // One line per node: its Ready status, then its taint keys.
+            nodes = kubectl("get", "nodes", "-o", "jsonpath={range .items[*]}"
+                    + "{.status.conditions[?(@.type==\"Ready\")].status}{\" \"}{.spec.taints[*].key}{\"\\n\"}{end}")
+                    .output().trim();
+            if (nodes.lines().anyMatch(node -> node.strip().equals("True"))) {
                 return;
             }
             Thread.sleep(2000);
         }
-        assumeFalse(taints.contains("pressure"), "the k3s node reports " + taints
-                + ", so the host is short of disk or memory and no pod can be scheduled");
-        fail("the k3s node is not schedulable: Ready=" + ready + ", taints=" + taints + "\n"
-                + kubectl("describe", "nodes").output());
+        String description = kubectl("describe", "nodes").output();
+        assumeFalse(nodes.contains("pressure"), "no k3s node is schedulable and one reports resource pressure ("
+                + nodes + "), so the host is short of disk or memory\n" + description);
+        fail("no k3s node is schedulable (Ready, taints per node: " + nodes + ")\n" + description);
     }
 
     private Result kubectl(String... args) throws Exception {
