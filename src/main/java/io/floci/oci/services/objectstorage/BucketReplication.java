@@ -1,6 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Regions;
@@ -28,7 +29,8 @@ import java.util.function.Supplier;
  * <p>Real OCI replicates asynchronously with an unstated lag. floci-oci replicates inside the request
  * that wrote the source, which is the zero-lag case of the same contract and keeps tests deterministic.
  * Only writes made after the policy exists are replicated, deletes included, and a replica keeps the
- * source's name, data, metadata, ETag and MD5, as Oracle's replication documentation states.
+ * source's name, data, metadata, ETag and MD5, as Oracle's replication documentation states. As on OCI, a
+ * replica that cannot be stored never fails the write it copies.
  *
  * <p>Each write to a bucket holds that bucket's lock across the write and its replica, so a source
  * object and its replica change in the same order. Policy changes hold one policy lock, then the locks
@@ -237,9 +239,13 @@ final class BucketReplication {
 
     // ── Mirroring ──────────────────────────────────────────────────────────────
 
-    /** Writes {@code written}, just stored in {@code bucketName} of {@code region}, into its destination. */
+    /**
+     * Writes {@code written}, just stored in {@code bucketName} of {@code region}, into its destination. A
+     * replica that cannot be saved is logged and leaves the source write standing: replication is best effort.
+     */
     void replicatePut(String region, String bucketName, StoredOsObject written) {
-        activePolicyOf(region, bucketName).ifPresent(policy -> {
+        replicatingPolicyOf(region, bucketName, written.getName()).ifPresent(policy -> bestEffort(policy,
+                written.getName(), "save", () -> {
             String destinationPartition = partition(policy.getDestinationRegionName());
             String key = ObjectStorageService.objectKey(policy.getDestinationBucketName(), written.getName());
             Optional<StoredOsObject> existing = TenancyAwareStorageBackend.getIn(objects, destinationPartition, key);
@@ -260,16 +266,52 @@ final class BucketReplication {
             replica.setVersionId(ObjectVersions.newVersionId());
             TenancyAwareStorageBackend.putIn(objects, destinationPartition, key, replica);
             synced(policy);
-        });
+        }));
     }
 
-    /** Deletes {@code objectName}, just deleted from {@code bucketName} of {@code region}, from its destination. */
+    /**
+     * Deletes {@code objectName}, just deleted from {@code bucketName} of {@code region}, from its
+     * destination. Best effort, as {@link #replicatePut} is.
+     */
     void replicateDelete(String region, String bucketName, String objectName) {
-        activePolicyOf(region, bucketName).ifPresent(policy -> {
+        replicatingPolicyOf(region, bucketName, objectName).ifPresent(policy -> bestEffort(policy, objectName,
+                "delete", () -> {
             TenancyAwareStorageBackend.deleteAllIn(objects, partition(policy.getDestinationRegionName()),
                     List.of(ObjectStorageService.objectKey(policy.getDestinationBucketName(), objectName)));
             synced(policy);
-        });
+        }));
+    }
+
+    /**
+     * The active policy replicating {@code bucketName} of {@code region}, looked up for a write of {@code objectName}
+     * that is already stored. A policy store that cannot be read is logged and the write is not replicated, so the
+     * lookup fails the write no more than the replica itself would.
+     */
+    private Optional<StoredReplicationPolicy> replicatingPolicyOf(String region, String bucketName,
+                                                                  String objectName) {
+        try {
+            return activePolicyOf(region, bucketName);
+        } catch (StorageException e) {
+            LOG.warnv(e, "Could not read the replication policy of bucket {0} in {1}, so {2} was not replicated",
+                    bucketName, region, objectName);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Runs one replication step. On OCI replication is asynchronous and never fails the write it copies,
+     * so a store that cannot save the replica, or the policy's sync time, is logged and the source write
+     * answers success. The replica then stays as it was until the next write of the object.
+     */
+    private static void bestEffort(StoredReplicationPolicy policy, String objectName, String action,
+                                   Runnable replication) {
+        try {
+            replication.run();
+        } catch (StorageException e) {
+            LOG.warnv(e, "Could not {0} the replica of {1} in bucket {2} in {3}, replicating bucket {4} in {5}",
+                    action, objectName, policy.getDestinationBucketName(), policy.getDestinationRegionName(),
+                    policy.getSourceBucketName(), policy.getSourceRegionName());
+        }
     }
 
     // ── Locking ────────────────────────────────────────────────────────────────
