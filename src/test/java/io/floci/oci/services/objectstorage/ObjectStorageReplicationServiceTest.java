@@ -9,6 +9,7 @@ import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteItem;
+import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteResult;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredOsObject;
 import io.floci.oci.services.objectstorage.model.StoredReplicationPolicy;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -46,7 +48,7 @@ class ObjectStorageReplicationServiceTest {
     private static final String PHOENIX = "us-phoenix-1";
 
     private String region = ASHBURN;
-    /** Object saves into this partition fail, the way a store that cannot write its file fails them. */
+    /** Object saves and deletes in this partition fail, the way a store that cannot write its file fails them. */
     private String failingObjectPartition;
     private ObjectStorageService service;
     private WorkRequestService workRequests;
@@ -73,6 +75,14 @@ class ObjectStorageReplicationServiceTest {
                             throw new StorageException("Simulated failed save of " + key);
                         }
                         super.putForTenancy(tenancyId, key, value);
+                    }
+
+                    @Override
+                    public void deleteAllForTenancy(String tenancyId, Collection<String> keys) {
+                        if (tenancyId.equals(failingObjectPartition)) {
+                            throw new StorageException("Simulated failed delete of " + keys);
+                        }
+                        super.deleteAllForTenancy(tenancyId, keys);
                     }
                 };
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
@@ -109,6 +119,16 @@ class ObjectStorageReplicationServiceTest {
     private StoredBucket bucketIn(String regionName, String name) {
         in(regionName);
         return service.getBucket(NS, name);
+    }
+
+    /** Makes every object save and delete in Phoenix, where the replicas live, fail from now on. */
+    private void failReplicaWrites() {
+        failingObjectPartition = TenancyAwareStorageBackend.regionalPartition(TENANCY, PHOENIX);
+    }
+
+    private String contentIn(String regionName, String bucket, String object) {
+        in(regionName);
+        return new String(service.getObject(NS, bucket, object).getData(), StandardCharsets.UTF_8);
     }
 
     private boolean existsIn(String regionName, String bucket, String object) {
@@ -339,7 +359,7 @@ class ObjectStorageReplicationServiceTest {
         replicateAshburnToPhoenix();
         bucket(ASHBURN, "plain");
         put("plain", "seed", "copied");
-        failingObjectPartition = TenancyAwareStorageBackend.regionalPartition(TENANCY, PHOENIX);
+        failReplicaWrites();
 
         String workRequestId = service.copyObject(NS, "plain", "seed", ASHBURN, NS, "src", "seed-copy", null, null);
 
@@ -349,6 +369,126 @@ class ObjectStorageReplicationServiceTest {
         assertArrayEquals("copied".getBytes(StandardCharsets.UTF_8),
                 service.getObject(NS, "src", "seed-copy").getData());
         assertFalse(existsIn(PHOENIX, "dst", "seed-copy"));
+    }
+
+    // ── A replica that cannot be stored ────────────────────────────────────────
+
+    @Test
+    void put_whoseReplicaCannotBeSaved_stillSucceeds() {
+        StoredReplicationPolicy policy = replicateAshburnToPhoenix();
+        failReplicaWrites();
+
+        StoredOsObject written = put("src", "a.txt", "hello");
+
+        assertEquals(written.getEtag(), service.getObject(NS, "src", "a.txt").getEtag());
+        assertEquals("hello", contentIn(ASHBURN, "src", "a.txt"));
+        assertFalse(existsIn(PHOENIX, "dst", "a.txt"));
+        in(ASHBURN);
+        assertNull(service.getReplicationPolicy(NS, "src", policy.getId()).getTimeLastSync());
+    }
+
+    @Test
+    void overwrite_whoseReplicaCannotBeSaved_stillSucceedsAndLeavesTheReplicaAsItWas() {
+        replicateAshburnToPhoenix();
+        put("src", "a.txt", "one");
+        failReplicaWrites();
+
+        put("src", "a.txt", "two");
+
+        assertEquals("two", contentIn(ASHBURN, "src", "a.txt"));
+        assertEquals("one", contentIn(PHOENIX, "dst", "a.txt"));
+    }
+
+    @Test
+    void rename_whoseReplicaCannotBeSaved_stillSucceeds() {
+        replicateAshburnToPhoenix();
+        put("src", "old", "content");
+        failReplicaWrites();
+
+        StoredOsObject renamed = service.renameObject(NS, "src", "old", "new", null, null, null);
+
+        assertEquals("new", renamed.getName());
+        assertEquals("content", contentIn(ASHBURN, "src", "new"));
+        assertFalse(existsIn(ASHBURN, "src", "old"));
+        assertFalse(existsIn(PHOENIX, "dst", "new"));
+        assertTrue(existsIn(PHOENIX, "dst", "old"));
+    }
+
+    @Test
+    void delete_whoseReplicaCannotBeDeleted_stillSucceeds() {
+        replicateAshburnToPhoenix();
+        put("src", "a.txt", "content");
+        failReplicaWrites();
+
+        in(ASHBURN);
+        service.deleteObject(NS, "src", "a.txt", null, null);
+
+        assertFalse(existsIn(ASHBURN, "src", "a.txt"));
+        assertEquals("content", contentIn(PHOENIX, "dst", "a.txt"));
+    }
+
+    @Test
+    void batchDelete_whoseReplicaCannotBeDeleted_stillDeletesEveryObject() {
+        replicateAshburnToPhoenix();
+        put("src", "a", "1");
+        put("src", "b", "2");
+        failReplicaWrites();
+
+        in(ASHBURN);
+        BatchDeleteResult result = service.batchDeleteObjects(NS, "src",
+                List.of(new BatchDeleteItem("a", null), new BatchDeleteItem("b", null)));
+
+        assertEquals(2, result.deleted().size());
+        assertTrue(result.failed().isEmpty());
+        assertFalse(existsIn(ASHBURN, "src", "a"));
+        assertFalse(existsIn(ASHBURN, "src", "b"));
+        assertTrue(existsIn(PHOENIX, "dst", "a"));
+        assertTrue(existsIn(PHOENIX, "dst", "b"));
+    }
+
+    @Test
+    void versionDelete_whosePromotedReplicaCannotBeSaved_stillSucceeds() {
+        replicateAshburnToPhoenix();
+        in(ASHBURN);
+        service.updateBucket(NS, "src", null, null, null, null, null, "Enabled", null);
+        put("src", "a.txt", "one");
+        StoredOsObject second = put("src", "a.txt", "two");
+        failReplicaWrites();
+
+        in(ASHBURN);
+        service.deleteObject(NS, "src", "a.txt", null, second.getVersionId());
+
+        assertEquals("one", contentIn(ASHBURN, "src", "a.txt"));
+        assertEquals("two", contentIn(PHOENIX, "dst", "a.txt"));
+    }
+
+    @Test
+    void multipartCommit_whoseReplicaCannotBeSaved_stillSucceeds() {
+        replicateAshburnToPhoenix();
+        String uploadId = service.createMultipartUpload(NS, "src", "big", null, null).getUploadId();
+        String etag = service.uploadPart(NS, "src", "big", uploadId, 1,
+                "part".getBytes(StandardCharsets.UTF_8)).etag();
+        failReplicaWrites();
+
+        in(ASHBURN);
+        StoredOsObject committed = service.commitMultipartUpload(NS, "src", "big", uploadId,
+                List.of(Map.of("partNum", 1, "etag", etag)));
+
+        assertEquals(committed.getEtag(), service.getObject(NS, "src", "big").getEtag());
+        assertEquals("part", contentIn(ASHBURN, "src", "big"));
+        assertFalse(existsIn(PHOENIX, "dst", "big"));
+    }
+
+    @Test
+    void writes_afterAReplicaFailure_replicateAgain() {
+        replicateAshburnToPhoenix();
+        failReplicaWrites();
+        put("src", "a.txt", "lost");
+        failingObjectPartition = null;
+
+        put("src", "a.txt", "replicated");
+
+        assertEquals("replicated", contentIn(PHOENIX, "dst", "a.txt"));
     }
 
     // ── The read-only destination ──────────────────────────────────────────────
