@@ -1,5 +1,6 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -11,7 +12,6 @@ import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.core.common.Ocids;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;

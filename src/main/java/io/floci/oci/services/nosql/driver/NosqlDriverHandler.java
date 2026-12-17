@@ -1,6 +1,6 @@
 package io.floci.oci.services.nosql.driver;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.nosql.NosqlService;
@@ -64,7 +64,7 @@ import java.util.Optional;
 public class NosqlDriverHandler {
 
     private static final Logger LOG = Logger.getLogger(NosqlDriverHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final byte[] PREPARED_MAGIC = "floci-nosql-prepared/1\n".getBytes(StandardCharsets.UTF_8);
 
     private static final byte[] MULTI_DELETE_CONTINUATION =

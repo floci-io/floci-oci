@@ -1,8 +1,8 @@
 package io.floci.oci.services.compute;
 
+import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.services.compute.model.StoredInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

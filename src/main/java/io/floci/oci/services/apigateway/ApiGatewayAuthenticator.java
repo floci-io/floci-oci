@@ -1,9 +1,9 @@
 package io.floci.oci.services.apigateway;
 
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.core.common.FunctionInvoker;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -57,7 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ApiGatewayAuthenticator implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayAuthenticator.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
     private static final Duration MIN_CACHE = Duration.ofSeconds(60);
     private static final Duration MAX_CACHE = Duration.ofHours(1);

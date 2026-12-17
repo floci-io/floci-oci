@@ -2,6 +2,7 @@ package io.floci.oci.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.oci.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

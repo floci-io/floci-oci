@@ -1,9 +1,9 @@
 package io.floci.oci.services.oke;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
@@ -380,7 +380,7 @@ class OkeServiceTest {
         cluster.setName("test-cluster");
         cluster.setHostPort(16443);
 
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         String json = mapper.writeValueAsString(cluster);
         assertTrue(json.contains("\"hostPort\":16443"), "Jackson storage serialization must include hostPort");
 

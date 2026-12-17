@@ -1,5 +1,7 @@
 package io.floci.oci.services.functions;
 
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -9,14 +11,12 @@ import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.FunctionInvoker;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -65,7 +65,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
 
     private static final Logger LOG = Logger.getLogger(FunctionsService.class);
     private static final String HTTP_HEADER_PREFIX = "Fn-Http-H-";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final StorageBackend<String, StoredApplication> applications;
     private final StorageBackend<String, StoredFunction> functions;

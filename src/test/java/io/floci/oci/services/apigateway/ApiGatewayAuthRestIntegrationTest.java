@@ -1,8 +1,8 @@
 package io.floci.oci.services.apigateway;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.common.FunctionInvoker;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
@@ -46,7 +46,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApiGatewayAuthRestIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String AUTHORIZER = "ocid1.fnfunc.oc1.iad.itauthorizer";
     private static final KeyPair KEYS = TestJwts.rsa();
     private static final KeyPair REMOTE_KEYS = TestJwts.rsa();

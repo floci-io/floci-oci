@@ -1,7 +1,7 @@
 package io.floci.oci.services.apigateway;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,7 +54,7 @@ class ApiGatewayJwksTest {
 
     @BeforeEach
     void start() throws IOException {
-        byte[] document = JacksonConfig.jsonMapper().writeValueAsBytes(
+        byte[] document = CoreJackson.jsonMapper().writeValueAsBytes(
                 Map.of("keys", List.of(TestJwts.jwk(TestJwts.rsa(), "k1"))));
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/jwks", exchange -> {

@@ -1,12 +1,13 @@
 package io.floci.oci.lifecycle;
 
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.MediaTypes;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.tls.SidecarCertificates;
-import io.floci.oci.lifecycle.inithook.InitializationHook;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;

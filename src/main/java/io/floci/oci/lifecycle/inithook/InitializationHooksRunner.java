@@ -1,6 +1,8 @@
 package io.floci.oci.lifecycle.inithook;
 
-import io.floci.oci.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
+import io.floci.oci.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -23,12 +25,15 @@ public class InitializationHooksRunner {
 
     private final HookScriptExecutor hookScriptExecutor;
     private final InitLifecycleState initLifecycleState;
+    private final String root;
 
     @Inject
     public InitializationHooksRunner(HookScriptExecutor hookScriptExecutor,
-                                     InitLifecycleState initLifecycleState) {
+                                     InitLifecycleState initLifecycleState,
+                                     EmulatorConfig config) {
         this.hookScriptExecutor = hookScriptExecutor;
         this.initLifecycleState = initLifecycleState;
+        this.root = InitializationHook.root(config.initHooks());
     }
 
     public boolean hasHooks(InitializationHook hook) {
@@ -86,9 +91,9 @@ public class InitializationHooksRunner {
      * Merges scripts from all primary (Floci) paths and then compat (LocalStack) paths.
      * First occurrence of a filename wins; merged list is sorted lexicographically.
      */
-    private static List<File> findMergedScripts(InitializationHook hook) {
+    private List<File> findMergedScripts(InitializationHook hook) {
         Map<String, File> merged = new LinkedHashMap<>();
-        for (File dir : hook.getPrimaryPaths()) {
+        for (File dir : hook.getPrimaryPaths(root)) {
             collectScripts(hook.getName(), dir, merged);
         }
         for (File dir : hook.getCompatPaths()) {

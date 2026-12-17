@@ -1,6 +1,7 @@
 package io.floci.oci.config;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.tls.CertificateMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -229,7 +230,7 @@ class TlsConfigSourceMetadataPersistenceTest {
      */
     private CertificateMetadata readMetadata(Path metadataFile) throws IOException {
         String json = Files.readString(metadataFile);
-        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+        ObjectMapper objectMapper = CoreJackson.jsonMapper();
         return objectMapper.readValue(json, CertificateMetadata.class);
     }
 }

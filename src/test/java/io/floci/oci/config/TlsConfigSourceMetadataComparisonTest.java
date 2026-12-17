@@ -1,6 +1,7 @@
 package io.floci.oci.config;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.tls.CertificateMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -228,7 +229,7 @@ class TlsConfigSourceMetadataComparisonTest {
         Path metadataFile = tlsDir.resolve("floci-selfsigned.metadata.json");
         CertificateMetadata metadata = CertificateMetadata.create(hostnames, "dev");
 
-        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+        ObjectMapper objectMapper = CoreJackson.jsonMapper();
         String json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
         Files.writeString(metadataFile, json);
     }

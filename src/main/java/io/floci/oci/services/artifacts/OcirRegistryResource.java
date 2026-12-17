@@ -1,8 +1,8 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageException;
 import io.floci.oci.core.auth.SignatureAuthFilter;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RequestContext;
@@ -89,7 +89,7 @@ public class OcirRegistryResource {
     private final ArtifactsService service;
     private final RequestContext requestContext;
     private final OcirLogin login;
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public OcirRegistryResource(ArtifactsService service, RequestContext requestContext, OcirLogin login) {

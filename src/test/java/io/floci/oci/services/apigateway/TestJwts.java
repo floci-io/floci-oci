@@ -1,6 +1,6 @@
 package io.floci.oci.services.apigateway;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
@@ -20,7 +20,7 @@ import java.util.Map;
 /** RSA keys and signed JWTs for the API Gateway authentication tests, built with java.security only. */
 final class TestJwts {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     static final String ISSUER = "https://issuer.example";
     static final String AUDIENCE = "api.floci";
 

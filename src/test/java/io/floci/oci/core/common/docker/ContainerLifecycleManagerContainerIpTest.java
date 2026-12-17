@@ -3,6 +3,7 @@ package io.floci.oci.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import org.junit.jupiter.api.BeforeEach;

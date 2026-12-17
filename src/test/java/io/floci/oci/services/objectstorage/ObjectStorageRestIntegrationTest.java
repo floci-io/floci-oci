@@ -1,7 +1,7 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestRegions;
 import io.quarkus.test.junit.QuarkusTest;

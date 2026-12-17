@@ -1,6 +1,6 @@
 package io.floci.oci.core.auth;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -44,7 +44,7 @@ public final class OciSignatureParser {
     private static final Pattern PARAM = Pattern.compile("(\\w+)=\"([^\"]*)\"");
     private static final String SECURITY_TOKEN_PREFIX = "ST$";
     private static final String RESOURCE_TENANT = "res_tenant";
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private OciSignatureParser() {
     }

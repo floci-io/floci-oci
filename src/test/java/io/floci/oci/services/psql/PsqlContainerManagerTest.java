@@ -1,12 +1,12 @@
 package io.floci.oci.services.psql;
 
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
-import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.ImageCacheService;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.psql.model.StoredDbSystem;
@@ -60,7 +60,7 @@ class PsqlContainerManagerTest {
         lenient().when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
         lenient().when(config.docker().logMaxSize()).thenReturn("10m");
         lenient().when(config.docker().logMaxFile()).thenReturn("3");
-        lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(config.docker().network()).thenReturn(Optional.empty());
         lenient().when(config.services().psql().image()).thenReturn("postgres:{major}-alpine");
         lenient().when(config.services().psql().basePort()).thenReturn(15432);
         lenient().when(config.services().psql().maxPort()).thenReturn(15531);

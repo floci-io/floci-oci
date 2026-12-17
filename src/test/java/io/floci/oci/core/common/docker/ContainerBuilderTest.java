@@ -1,5 +1,7 @@
 package io.floci.oci.core.common.docker;
 
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import org.junit.jupiter.api.Test;
@@ -29,7 +31,7 @@ class ContainerBuilderTest {
     @Test
     void withDockerNetwork_usesGlobalNetworkBeforeDetectedCurrentNetwork() {
         TestFixture fixture = new TestFixture();
-        when(fixture.services.dockerNetwork()).thenReturn(Optional.of("global_network"));
+        when(fixture.docker.network()).thenReturn(Optional.of("global_network"));
         when(fixture.currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("compose_default"));
 
         ContainerSpec spec = fixture.builder.newContainer("alpine")
@@ -163,7 +165,7 @@ class ContainerBuilderTest {
 
         TestFixture() {
             when(config.services()).thenReturn(services);
-            when(services.dockerNetwork()).thenReturn(Optional.empty());
+            when(docker.network()).thenReturn(Optional.empty());
             when(config.docker()).thenReturn(docker);
             when(docker.logMaxSize()).thenReturn("10m");
             when(docker.logMaxFile()).thenReturn("3");

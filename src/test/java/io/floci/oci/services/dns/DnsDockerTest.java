@@ -1,6 +1,6 @@
 package io.floci.oci.services.dns;
 
-import io.floci.oci.core.common.docker.ContainerDetector;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;

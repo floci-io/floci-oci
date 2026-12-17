@@ -1,11 +1,14 @@
 package io.floci.oci.lifecycle.inithook;
 
-import io.floci.oci.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
+import io.floci.oci.config.EmulatorConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Answers;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
@@ -27,6 +30,9 @@ class InitializationHooksRunnerTest {
 
     @Mock
     private InitLifecycleState initLifecycleStateMock;
+
+    @Mock(answer = Answers.RETURNS_DEEP_STUBS)
+    private EmulatorConfig config;
 
     @InjectMocks
     private InitializationHooksRunner initializationHooksRunner;
@@ -167,7 +173,7 @@ class InitializationHooksRunnerTest {
         Files.createFile(tempDir.resolve("01-setup.sh"));
         InitializationHook hook = Mockito.mock(InitializationHook.class);
         Mockito.when(hook.getName()).thenReturn("startup");
-        Mockito.when(hook.getPrimaryPaths()).thenReturn(List.of(tempDir.toFile()));
+        Mockito.when(hook.getPrimaryPaths(Mockito.anyString())).thenReturn(List.of(tempDir.toFile()));
         Mockito.when(hook.getCompatPaths()).thenReturn(List.of());
 
         Assertions.assertTrue(initializationHooksRunner.hasHooks(hook));
@@ -179,7 +185,7 @@ class InitializationHooksRunnerTest {
         Files.createFile(tempDir.resolve("01-setup.sh"));
         InitializationHook hook = Mockito.mock(InitializationHook.class);
         Mockito.when(hook.getName()).thenReturn("startup");
-        Mockito.when(hook.getPrimaryPaths()).thenReturn(List.of());
+        Mockito.when(hook.getPrimaryPaths(Mockito.anyString())).thenReturn(List.of());
         Mockito.when(hook.getCompatPaths()).thenReturn(List.of(tempDir.toFile()));
 
         Assertions.assertTrue(initializationHooksRunner.hasHooks(hook));
@@ -190,7 +196,7 @@ class InitializationHooksRunnerTest {
     void hasHooksShouldReturnFalseWhenDirectoryIsEmpty(@TempDir Path tempDir) {
         InitializationHook hook = Mockito.mock(InitializationHook.class);
         Mockito.when(hook.getName()).thenReturn("startup");
-        Mockito.when(hook.getPrimaryPaths()).thenReturn(List.of(tempDir.toFile()));
+        Mockito.when(hook.getPrimaryPaths(Mockito.anyString())).thenReturn(List.of(tempDir.toFile()));
         Mockito.when(hook.getCompatPaths()).thenReturn(List.of());
 
         Assertions.assertFalse(initializationHooksRunner.hasHooks(hook));
@@ -201,7 +207,7 @@ class InitializationHooksRunnerTest {
     void hasHooksShouldReturnFalseWhenDirectoryDoesNotExist() {
         InitializationHook hook = Mockito.mock(InitializationHook.class);
         Mockito.when(hook.getName()).thenReturn("startup");
-        Mockito.when(hook.getPrimaryPaths()).thenReturn(List.of(new File("/nonexistent/path")));
+        Mockito.when(hook.getPrimaryPaths(Mockito.anyString())).thenReturn(List.of(new File("/nonexistent/path")));
         Mockito.when(hook.getCompatPaths()).thenReturn(List.of());
 
         Assertions.assertFalse(initializationHooksRunner.hasHooks(hook));
@@ -217,7 +223,7 @@ class InitializationHooksRunnerTest {
 
         InitializationHook hook = Mockito.mock(InitializationHook.class);
         Mockito.when(hook.getName()).thenReturn("ready");
-        Mockito.when(hook.getPrimaryPaths()).thenReturn(List.of(primaryDir.toFile()));
+        Mockito.when(hook.getPrimaryPaths(Mockito.anyString())).thenReturn(List.of(primaryDir.toFile()));
         Mockito.when(hook.getCompatPaths()).thenReturn(List.of(compatDir.toFile()));
 
         initializationHooksRunner.run(hook);

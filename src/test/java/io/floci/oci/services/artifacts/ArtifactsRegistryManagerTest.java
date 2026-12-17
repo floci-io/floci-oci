@@ -1,11 +1,11 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.RegistryMirrorListener;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +46,7 @@ class ArtifactsRegistryManagerTest {
         lenient().when(config.services().artifacts().registryImage()).thenReturn("registry:2");
         lenient().when(config.services().artifacts().registryBasePort()).thenReturn(5200);
         lenient().when(config.services().artifacts().registryMaxPort()).thenReturn(5299);
-        lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(config.docker().network()).thenReturn(Optional.empty());
         lenient().when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);

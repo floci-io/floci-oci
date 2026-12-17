@@ -2,9 +2,9 @@ package io.floci.oci.services.functions;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;
@@ -44,7 +44,7 @@ import static org.mockito.Mockito.when;
  */
 class FunctionsImageResolutionTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String COMPARTMENT = "ocid1.compartment.oc1..fnimagetest";
     private static final String OCIR_IMAGE = "iad.ocir.localhost.floci.io/testns/fn-hello:1";
 

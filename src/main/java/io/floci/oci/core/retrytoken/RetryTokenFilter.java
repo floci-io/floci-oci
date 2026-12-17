@@ -1,6 +1,6 @@
 package io.floci.oci.core.retrytoken;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.OciException;
@@ -110,7 +110,7 @@ public class RetryTokenFilter implements ContainerRequestFilter, ContainerRespon
             HttpHeaders.CONTENT_TYPE.toLowerCase(Locale.ROOT), HttpHeaders.CONTENT_LENGTH.toLowerCase(Locale.ROOT),
             HttpHeaders.DATE.toLowerCase(Locale.ROOT), "access-control-allow-origin",
             "access-control-allow-credentials", "access-control-expose-headers", "vary");
-    private static final ObjectMapper CANONICAL = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper CANONICAL = CoreJackson.jsonMapperBuilder()
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
             .build();
 

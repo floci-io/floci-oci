@@ -1,14 +1,14 @@
 package io.floci.oci.services.mysql;
 
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
-import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.ImageCacheService;
 import io.floci.oci.core.common.docker.PortAllocator;
-import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.services.mysql.model.StoredMysqlDbSystem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,7 +52,7 @@ class MysqlContainerManagerTest {
         lenient().when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
         lenient().when(config.docker().logMaxSize()).thenReturn("10m");
         lenient().when(config.docker().logMaxFile()).thenReturn("3");
-        lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(config.docker().network()).thenReturn(Optional.empty());
         lenient().when(config.services().mysql().image()).thenReturn("mysql:{version}");
         lenient().when(config.services().mysql().basePort()).thenReturn(13306);
         lenient().when(config.services().mysql().maxPort()).thenReturn(13405);
