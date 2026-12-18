@@ -60,6 +60,7 @@ nav:
     - Quick Start: getting-started/quick-start.md
     - OCI CLI & SDK Setup: getting-started/oci-setup.md
   - Configuration:
+    - Shared Core Settings: configuration/shared-core.md
     - Environment Variables: configuration/environment-variables.md
     - Storage Modes: configuration/storage.md
     - Initialization Hooks: configuration/initialization-hooks.md
