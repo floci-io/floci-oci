@@ -4,8 +4,11 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 `FLOCI_OCI_*` environment variable via the standard MicroProfile Config rules
 (dots and dashes become underscores, uppercase).
 
+See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases and duration units.
+
 | Variable | Default | Description |
 |---|---|---|
+| `FLOCI_OCI_JACKSON_MAX_STRING_LENGTH` | `100000000` | Jackson JSON string-length limit; separate from the HTTP request-body limit. See [Shared Core Settings](shared-core.md#jackson-string-length) |
 | `FLOCI_OCI_PORT` | `4599` | Listen port |
 | `FLOCI_OCI_BASE_URL` | `http://localhost:4599` | Base URL used in returned URLs |
 | `FLOCI_OCI_HOSTNAME` | – | Overrides the hostname in returned URLs (multi-container setups) |
