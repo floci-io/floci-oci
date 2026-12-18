@@ -1,14 +1,14 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RegistryMirrorListener;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -114,7 +114,7 @@ public class ArtifactsRegistryManager {
                     .withEnv("REGISTRY_STORAGE_DELETE_ENABLED", "true")
                     .withPortBinding(REGISTRY_PORT, port)
                     .withNamedVolume(volume, "/var/lib/registry")
-                    .withDockerNetwork(config.services().dockerNetwork())
+                    .withDockerNetwork(config.docker().network())
                     .withLogRotation()
                     // One registry serves every tenancy and region, so it names no resource.
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels("artifacts", null, null, null))
@@ -162,7 +162,7 @@ public class ArtifactsRegistryManager {
         if (!containerDetector.isRunningInContainer()) {
             return lifecycleManager.daemonHost() + ":" + port;
         }
-        String network = config.services().dockerNetwork()
+        String network = config.docker().network()
                 .filter(n -> !n.isBlank())
                 .or(networkResolver::resolveNetworkName)
                 .orElse(null);

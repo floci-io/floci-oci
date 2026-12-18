@@ -1,5 +1,6 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.config.CoreStorageConfig;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.WalDialect;
 import io.floci.oci.config.EmulatorConfig;
@@ -33,7 +34,7 @@ class EmulatorStorageSettingsTest {
     void setUp() {
         config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
-        EmulatorConfig.WalConfig wal = mock(EmulatorConfig.WalConfig.class);
+        CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
         EmulatorConfig.ServiceStorageConfig queue = mock(EmulatorConfig.ServiceStorageConfig.class);
         when(config.storage()).thenReturn(storage);
         when(storage.persistentPath()).thenReturn(tempDir.toString());
@@ -41,7 +42,7 @@ class EmulatorStorageSettingsTest {
         when(storage.wal()).thenReturn(wal);
         when(wal.compactionIntervalMs()).thenReturn(30_000L);
         when(queue.mode()).thenReturn(Optional.of("persistent"));
-        when(queue.flushIntervalMs()).thenReturn(1_000L);
+        when(queue.flushInterval()).thenReturn(Duration.ofMillis(1_000));
         when(storage.services()).thenReturn(Map.of("queue", queue));
     }
 

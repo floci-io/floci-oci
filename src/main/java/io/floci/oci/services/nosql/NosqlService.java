@@ -1,15 +1,15 @@
 package io.floci.oci.services.nosql;
 
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -89,7 +89,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     static final String ENTITY_TABLE = "TABLE";
     private static final int ON_DEMAND_STORAGE_GB = 25;
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,255}");
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final int ISO_DATE_LENGTH = "uuuu-MM-dd".length();
 
     private final StorageBackend<String, StoredNosqlTable> tables;

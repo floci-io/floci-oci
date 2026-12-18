@@ -1,5 +1,6 @@
 package io.floci.oci.core.common.docker;
 
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;

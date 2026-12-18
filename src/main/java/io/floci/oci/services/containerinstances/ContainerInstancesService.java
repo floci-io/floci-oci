@@ -1,19 +1,19 @@
 package io.floci.oci.services.containerinstances;
 
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.KeyedSerialExecutor;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.RequestContextPropagation;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -80,7 +80,7 @@ import java.util.function.UnaryOperator;
 public class ContainerInstancesService implements Resettable, CompartmentUsage {
 
     private static final Logger LOG = Logger.getLogger(ContainerInstancesService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     static final String WR_SERVICE = "containerinstances";
     static final String API_PREFIX = "/20210415";

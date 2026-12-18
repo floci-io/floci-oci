@@ -1,6 +1,8 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.storage.PersistentPathValidator;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.config.OciIdentity;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -36,7 +38,7 @@ class PersistentPathValidatorTest {
 
     private PersistentPathValidator validator() {
         lenient().when(config.storage()).thenReturn(storageConfig);
-        return new PersistentPathValidator(registry, serviceConfigAccess, config);
+        return new PersistentPathValidator(config, new OciIdentity(), new OciStoredServices(registry, serviceConfigAccess));
     }
 
     private static ServiceDescriptor descriptor(String name, boolean enabled, String storageKey) {

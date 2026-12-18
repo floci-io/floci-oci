@@ -30,7 +30,7 @@ floci-oci:
     services:
       objectstorage:
         mode: wal
-        flush-interval-ms: 5000
+        flush-interval: 5s
 ```
 
 ## Multi-tenancy

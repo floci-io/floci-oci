@@ -1,17 +1,17 @@
 package io.floci.oci.services.oke;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.ContainerImageResolver.RegistryMirror;
 import io.floci.oci.core.common.RegistryMirrorListener;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.oke.model.StoredOkeCluster;
 import jakarta.annotation.PreDestroy;
@@ -511,11 +511,11 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
 
     /**
      * The network {@code ContainerBuilder.withDockerNetwork(Optional.empty())} attaches the sidecar
-     * to: the configured {@code services.docker-network}, else floci-oci's own. A sidecar with a
+     * to: the configured {@code docker.network}, else floci-oci's own. A sidecar with a
      * published port also sits on {@code bridge}, which floci-oci cannot reach from its network.
      */
     private Optional<String> sidecarNetwork() {
-        return config.services().dockerNetwork()
+        return config.docker().network()
                 .filter(n -> !n.isBlank())
                 .or(networkResolver::resolveNetworkName);
     }

@@ -1,6 +1,6 @@
 package io.floci.oci.services.apigateway;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -39,7 +39,7 @@ import java.util.Set;
 final class JwtValidator {
 
     private static final Logger LOG = Logger.getLogger(JwtValidator.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
     private static final Map<String, String> ALGORITHMS = Map.of(
             "RS256", "SHA256withRSA", "RS384", "SHA384withRSA", "RS512", "SHA512withRSA");

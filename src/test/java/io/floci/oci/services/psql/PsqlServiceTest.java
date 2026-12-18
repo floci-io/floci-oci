@@ -1,8 +1,8 @@
 package io.floci.oci.services.psql;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -209,7 +209,7 @@ class PsqlServiceTest {
     void theMasterPasswordIsNeitherReturnedNorStored() throws Exception {
         PsqlService.Created created = mock.createDbSystem(createDetails());
 
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         assertFalse(mapper.writeValueAsString(created.system().toWire()).contains(PASSWORD));
         assertFalse(mapper.writeValueAsString(created.system()).contains(PASSWORD));
         assertFalse(created.system().toWire().containsKey("credentials"));

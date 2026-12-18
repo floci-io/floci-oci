@@ -1,8 +1,8 @@
 package io.floci.oci.services.logging;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -38,7 +38,7 @@ class LoggingServiceTest {
         lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
         service = new LoggingService(new InMemoryStorage<>(), new InMemoryStorage<>(), workRequests, config, null,
-                null, JacksonConfig.jsonMapper());
+                null, CoreJackson.jsonMapper());
     }
 
     private String created(String workRequestId) {

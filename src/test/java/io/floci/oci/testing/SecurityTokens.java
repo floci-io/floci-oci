@@ -1,7 +1,7 @@
 package io.floci.oci.testing;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.auth.SecurityTokenAuthority;
-import io.floci.oci.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,7 +22,7 @@ import java.util.Map;
  */
 public final class SecurityTokens {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
 
     private SecurityTokens() {

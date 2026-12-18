@@ -1,6 +1,6 @@
 package io.floci.oci.services.compute;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContext;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -41,7 +41,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class ComputeMetadataController {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final ComputeService service;
     private final ComputeVnics vnics;

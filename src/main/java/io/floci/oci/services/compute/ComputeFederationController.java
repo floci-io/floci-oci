@@ -1,10 +1,10 @@
 package io.floci.oci.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.auth.OciSignatureParser;
 import io.floci.oci.core.auth.RequestAuthenticator;
 import io.floci.oci.core.auth.SignatureVerifier;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.RequestContext;
@@ -45,7 +45,7 @@ import java.util.Map;
 @ApplicationScoped
 public class ComputeFederationController {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final String DEFAULT_PURPOSE = "DEFAULT";
 
     private final ComputeService service;

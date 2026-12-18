@@ -1,12 +1,12 @@
 package io.floci.oci.services.functions;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -106,7 +106,7 @@ public class FnServerManager {
         if (!containerDetector.isRunningInContainer()) {
             return lifecycleManager.daemonHost() + ":" + port;
         }
-        String network = config.services().dockerNetwork()
+        String network = config.docker().network()
                 .filter(n -> !n.isBlank())
                 .or(networkResolver::resolveNetworkName)
                 .orElse(null);
@@ -132,7 +132,7 @@ public class FnServerManager {
                 .withPortBinding(FN_PORT, port)
                 .withBind("/var/run/docker.sock", "/var/run/docker.sock")
                 .withNamedVolume(iofsVolume, "/iofs")
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 .withLogRotation()
                 // One Fn server serves every tenancy and region, so it names no resource,

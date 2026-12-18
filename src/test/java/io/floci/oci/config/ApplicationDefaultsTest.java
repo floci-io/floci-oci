@@ -1,5 +1,7 @@
 package io.floci.oci.config;
 
+import io.floci.core.config.CoreStorageConfig;
+import io.floci.core.config.CoreTlsConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.config.WithDefault;
 import jakarta.inject.Inject;
@@ -27,13 +29,13 @@ class ApplicationDefaultsTest {
         assertEquals(annotationDefault(EmulatorConfig.class, "defaultRegion"), config.defaultRegion());
         assertEquals(annotationDefault(EmulatorConfig.class, "defaultRealm"), config.defaultRealm());
         assertEquals(annotationDefault(EmulatorConfig.class, "defaultNamespace"), "floci-local");
-        assertEquals(annotationDefault(EmulatorConfig.StorageConfig.class, "mode"),
+        assertEquals(annotationDefault(CoreStorageConfig.class, "mode"),
                 config.storage().mode());
         assertEquals(annotationDefault(EmulatorConfig.AuthConfig.class, "requireSignature"),
                 String.valueOf(config.auth().requireSignature()));
         assertEquals(annotationDefault(EmulatorConfig.AuthConfig.class, "signatureVerification"),
                 config.auth().signatureVerification().name().toLowerCase(Locale.ROOT).replace('_', '-'));
-        assertEquals(annotationDefault(EmulatorConfig.TlsConfig.class, "enabled"),
+        assertEquals(annotationDefault(CoreTlsConfig.class, "enabled"),
                 String.valueOf(config.tls().enabled()));
         assertEquals(annotationDefault(EmulatorConfig.ServicesConfig.OkeServiceConfig.class, "kubeconfigAuth"),
                 config.services().oke().kubeconfigAuth());

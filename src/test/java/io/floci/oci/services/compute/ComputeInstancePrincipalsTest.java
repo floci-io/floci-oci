@@ -1,7 +1,7 @@
 package io.floci.oci.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.oci.core.auth.OciSignatureParser;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.auth.SecurityTokenAuthority;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -122,7 +122,7 @@ class ComputeInstancePrincipalsTest {
 
         String[] parts = token.split("\\.");
         assertEquals(3, parts.length);
-        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
+        JsonNode claims = CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
         assertEquals(TENANCY, claims.get("tenant").asString());
         assertEquals(INSTANCE, claims.get("sub").asString());
         assertEquals("instance", claims.get("ptype").asString());

@@ -31,7 +31,7 @@ public class ServiceConfigAccess {
 
     public long storageFlushInterval(String storageKey) {
         return serviceStorage(storageKey)
-                .map(EmulatorConfig.ServiceStorageConfig::flushIntervalMs)
+                .map(storage -> storage.flushInterval().toMillis())
                 .orElse(DEFAULT_FLUSH_INTERVAL_MS);
     }
 

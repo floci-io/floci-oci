@@ -1,6 +1,6 @@
 package io.floci.oci.core.auth;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -38,7 +38,7 @@ public class SecurityTokenAuthority {
     private static final Logger LOG = Logger.getLogger(SecurityTokenAuthority.class);
     private static final String SIGNATURE_ALGORITHM = "SHA256withRSA";
     private static final String KEY_ID = "floci-oci-principals";
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
 
     private final SecureRandom random = new SecureRandom();

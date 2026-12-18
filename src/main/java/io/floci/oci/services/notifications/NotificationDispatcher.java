@@ -1,8 +1,8 @@
 package io.floci.oci.services.notifications;
 
+import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.RequestContextPropagation;
-import io.floci.oci.core.common.Resettable;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.services.notifications.model.DeliveryRecord;
 import jakarta.annotation.PreDestroy;

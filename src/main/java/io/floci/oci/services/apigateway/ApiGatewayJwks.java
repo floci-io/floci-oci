@@ -1,7 +1,7 @@
 package io.floci.oci.services.apigateway;
 
-import io.floci.oci.core.common.JacksonConfig;
-import io.floci.oci.core.common.Resettable;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ApiGatewayJwks implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayJwks.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REFETCH_GAP = Duration.ofMinutes(1);
 

@@ -1,18 +1,18 @@
 package io.floci.oci.services.streaming;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.EmulatorConfig.DockerEndpointMode;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.streaming.model.StoredStream.StoredEntry;
 import io.floci.oci.services.streaming.model.StoredStreamPool;
@@ -237,7 +237,7 @@ public class StreamPoolKafkaManager {
         if (!containerDetector.isRunningInContainer()) {
             return new EndpointInfo(lifecycleManager.daemonHost(), resolved.port());
         }
-        String network = config.services().dockerNetwork()
+        String network = config.docker().network()
                 .filter(n -> !n.isBlank())
                 .or(networkResolver::resolveNetworkName)
                 .orElse(null);

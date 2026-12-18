@@ -1,8 +1,8 @@
 package io.floci.oci.services.loadbalancer;
 
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
 import io.floci.oci.services.loadbalancer.model.StoredBackendSet;

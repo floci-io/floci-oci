@@ -1,8 +1,8 @@
 package io.floci.oci.services.events;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.events.model.StoredRule;
@@ -40,7 +40,7 @@ class EventsServiceTest {
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.services().events().enabled()).thenReturn(true);
-        service = new EventsService(new InMemoryStorage<>(), config, JacksonConfig.jsonMapper());
+        service = new EventsService(new InMemoryStorage<>(), config, CoreJackson.jsonMapper());
     }
 
     private Map<String, Object> ruleBody(String condition, boolean enabled) {
@@ -222,7 +222,7 @@ class EventsServiceTest {
         FunctionsService functions = mock(FunctionsService.class);
         StreamingService streaming = mock(StreamingService.class);
         NotificationsService notifications = mock(NotificationsService.class);
-        EventsService delivering = new EventsService(new InMemoryStorage<>(), config, JacksonConfig.jsonMapper(),
+        EventsService delivering = new EventsService(new InMemoryStorage<>(), config, CoreJackson.jsonMapper(),
                 functions, streaming, notifications);
         when(config.services().functions().enabled()).thenReturn(false);
         when(config.services().streaming().enabled()).thenReturn(false);

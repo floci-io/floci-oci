@@ -1,15 +1,15 @@
 package io.floci.oci.services.oke;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ContainerImageResolver.RegistryMirror;
 import io.floci.oci.core.common.docker.ContainerBuilder;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.oci.core.common.docker.DockerHostResolver;
 import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.oke.model.StoredOkeCluster;
 import org.junit.jupiter.api.BeforeEach;
@@ -478,7 +478,7 @@ class OkeClusterManagerTest {
         StoredOkeCluster cluster = new StoredOkeCluster();
         cluster.setId("ocid1.cluster.oc1.iad.confignet001");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("shared-net"));
+        when(config.docker().network()).thenReturn(Optional.of("shared-net"));
         lenient().when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("floci-net"));
         when(lifecycleManager.resolveEndpoint(anyString(), eq(6443), eq("shared-net")))
                 .thenReturn(new ContainerLifecycleManager.EndpointInfo("172.19.0.7", 6443));
@@ -591,7 +591,7 @@ class OkeClusterManagerTest {
     void networkModeAdvertisesTheSidecarContainerNameWhenFlociRunsInDocker() {
         when(config.services().oke().endpointMode()).thenReturn("network");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(config.docker().network()).thenReturn(Optional.empty());
         when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("floci_oci_default"));
         StoredOkeCluster cluster = startedCluster("ocid1.cluster.oc1.iad.netmode001", 6470);
 
@@ -603,7 +603,7 @@ class OkeClusterManagerTest {
     void networkModeFallsBackToTheHostPortOnANetworkWithoutNameLookup() {
         when(config.services().oke().endpointMode()).thenReturn("network");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        lenient().when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(config.docker().network()).thenReturn(Optional.empty());
         when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("bridge"));
         StoredOkeCluster cluster = startedCluster("ocid1.cluster.oc1.iad.netmode003", 6473);
 
@@ -614,7 +614,7 @@ class OkeClusterManagerTest {
     void networkModeUsesTheConfiguredDockerNetworkWhenItHasNameLookup() {
         when(config.services().oke().endpointMode()).thenReturn("network");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("shared-net"));
+        when(config.docker().network()).thenReturn(Optional.of("shared-net"));
         lenient().when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("bridge"));
         StoredOkeCluster cluster = startedCluster("ocid1.cluster.oc1.iad.netmode004", 6474);
 

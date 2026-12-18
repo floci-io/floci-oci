@@ -1,8 +1,8 @@
 package io.floci.oci.services.organizations;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
-import io.floci.oci.core.common.JacksonConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -42,7 +42,7 @@ import java.util.Optional;
 public class OrdersService {
 
     private static final Logger LOG = Logger.getLogger(OrdersService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     static final String PENDING = "PENDING";
     static final String ACTIVATED = "ACTIVATED";

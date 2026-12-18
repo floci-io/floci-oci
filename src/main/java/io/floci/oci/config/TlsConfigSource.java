@@ -1,6 +1,8 @@
 package io.floci.oci.config;
 
-import io.floci.oci.core.common.JacksonConfig;
+import io.floci.core.config.PreCdiConfig;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.tls.CertificateMetadata;
 import io.floci.oci.core.tls.CertificateGenerator;
 import io.floci.oci.core.tls.KeyAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
@@ -53,7 +55,7 @@ public class TlsConfigSource implements ConfigSource {
     public static final String SELF_SIGNED_KEY_NAME = "floci-selfsigned.key";
     private static final String SELF_SIGNED_METADATA_NAME = "floci-selfsigned.metadata.json";
     private static final String TLS_DIR = "tls";
-    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = CoreJackson.jsonMapper();
 
     // host.docker.internal: how Lambda containers reach Floci when it runs on the host (not in a container).
     private static final List<String> DEFAULT_SAN_HOSTNAMES = List.of(
@@ -167,23 +169,12 @@ public class TlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Resolves a property from system properties or environment variables.
-     * Environment variable names follow the MicroProfile convention:
-     * {@code floci-oci.tls.enabled} → {@code FLOCI_OCI_TLS_ENABLED}.
+     * Resolves a {@code floci-oci.*} key before CDI starts: system property, then environment variable, then a legacy
+     * key floci-oci still accepts for it ({@link PreCdiConfig}). A blank value counts as unset.
      */
     private static String resolveProperty(String key, String defaultValue) {
-        // 1. System property (highest priority)
-        String value = System.getProperty(key);
-        if (value != null && !value.isBlank())
-            return value;
-
-        // 2. Environment variable (underscore + uppercase)
-        String envKey = key.replace('.', '_').replace('-', '_').toUpperCase();
-        value = System.getenv(envKey);
-        if (value != null && !value.isBlank())
-            return value;
-
-        return defaultValue;
+        PreCdiConfig config = PreCdiConfig.current();
+        return config.get(key.substring(config.name("").length()), defaultValue);
     }
 
     private static void ensureBouncyCastleRegistered() {

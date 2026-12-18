@@ -1,10 +1,10 @@
 package io.floci.oci.core.storage;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalFormat;
 import io.floci.core.storage.WalStorage;
-import io.floci.oci.core.common.JacksonConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -152,7 +152,7 @@ class WalStorageTest {
         store.delete("d");
 
         // Read raw binary WAL and verify structure (CBOR-encoded payloads)
-        ObjectMapper cborMapper = JacksonConfig.cborMapperBuilder().build();
+        ObjectMapper cborMapper = CoreJackson.cborMapperBuilder().build();
         try (DataInputStream in = new DataInputStream(Files.newInputStream(walPath))) {
             // A new log starts with floci-core's version 1 header
             assertEquals(V1_HEADER_HEX, HexFormat.of().formatHex(in.readNBytes(WalFormat.HEADER_LENGTH)));

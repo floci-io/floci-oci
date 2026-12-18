@@ -12,7 +12,7 @@ quarkus:
     security-providers: BC
   jackson:
     # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
-    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored by floci-core (QuarkusJacksonCustomizers.MapperCustomizer).
     fail-on-null-for-primitives: false
     fail-on-trailing-tokens: false
     default-view-inclusion: true
@@ -65,7 +65,7 @@ floci-oci:
     # services:
     #   objectstorage:
     #     mode: wal
-    #     flush-interval-ms: 5000
+    #     flush-interval: 5s
   dns:
     # extra-suffixes:
     #   - objectstorage.example.internal

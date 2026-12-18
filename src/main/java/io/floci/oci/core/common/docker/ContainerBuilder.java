@@ -7,6 +7,8 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Volume;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -277,12 +279,12 @@ public class ContainerBuilder {
 
         /**
          * Sets the Docker network from a service-specific Optional, falling back to
-         * the global services.dockerNetwork() if not present.
+         * the global docker.network if not present.
          * This is the standard pattern for Floci container services.
          */
         public Builder withDockerNetwork(Optional<String> serviceNetwork) {
             Optional<String> configuredNetwork = serviceNetwork
-                    .or(() -> config.services().dockerNetwork())
+                    .or(() -> config.docker().network())
                     .filter(n -> !n.isBlank())
                     .or(() -> currentContainerNetworkResolver != null
                             ? currentContainerNetworkResolver.resolveNetworkName()

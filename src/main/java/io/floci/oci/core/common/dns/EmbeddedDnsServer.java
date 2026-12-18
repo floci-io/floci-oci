@@ -1,7 +1,7 @@
 package io.floci.oci.core.common.dns;
 
+import io.floci.core.docker.ContainerDetector;
 import io.floci.oci.config.EmulatorConfig;
-import io.floci.oci.core.common.docker.ContainerDetector;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
