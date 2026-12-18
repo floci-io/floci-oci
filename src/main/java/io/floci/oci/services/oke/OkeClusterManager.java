@@ -511,7 +511,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
 
     /**
      * The network {@code ContainerBuilder.withDockerNetwork(Optional.empty())} attaches the sidecar
-     * to: the configured {@code services.docker-network}, else floci-oci's own. A sidecar with a
+     * to: the configured {@code docker.network}, else floci-oci's own. A sidecar with a
      * published port also sits on {@code bridge}, which floci-oci cannot reach from its network.
      */
     private Optional<String> sidecarNetwork() {

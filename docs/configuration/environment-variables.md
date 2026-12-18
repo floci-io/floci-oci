@@ -106,7 +106,7 @@ All configuration lives under the `floci-oci.*` prefix; every property maps to a
 | `FLOCI_OCI_SERVICES_REDIS_MAX_PORT` | `6478` | Last host port for cluster endpoints |
 | `FLOCI_OCI_SERVICES_REDIS_READY_TIMEOUT_SECONDS` | `60` | How long a cluster may take to serve clients (answer `PING` over TLS; for a sharded cluster, have every slot assigned) before it goes `FAILED` |
 | `FLOCI_OCI_SERVICES_RECOVERY_ENABLED` | `true` | Enable/disable Autonomous Recovery Service |
-| `FLOCI_OCI_SERVICES_DOCKER_NETWORK` | – | Shared Docker network for sidecar containers |
+| `FLOCI_OCI_DOCKER_NETWORK` | – | Shared Docker network for sidecar containers |
 | `FLOCI_OCI_DOCKER_RESOURCE_NAMESPACE` | – | Namespace inserted into sidecar container/volume names (`floci-oci-<ns>-…`) so parallel emulator instances on one Docker host don't collide |
 | `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` | `300` | How long one sidecar image pull may take before the start fails. Raise it for large images on a slow connection, or pull the image beforehand |
 | `FLOCI_OCI_DOCKER_ENDPOINT_MODE` | `auto` | How a sidecar's published port is addressed in the endpoints returned to clients: `auto` (`localhost` when floci-oci runs on the host, the sidecar's container name when it runs in a container) or `published` (always the Docker daemon's host and the published port; for a remote daemon, or host-side clients of a containerised floci-oci). Only services that build their client endpoint from this setting follow it: OKE cluster endpoints do not, and are always `127.0.0.1` |
@@ -115,7 +115,7 @@ Per-service storage overrides use the map form:
 
 ```bash
 FLOCI_OCI_STORAGE_SERVICES_OBJECTSTORAGE_MODE=wal
-FLOCI_OCI_STORAGE_SERVICES_OBJECTSTORAGE_FLUSH_INTERVAL_MS=5000
+FLOCI_OCI_STORAGE_SERVICES_OBJECTSTORAGE_FLUSH_INTERVAL=5s
 ```
 
 ## Resource identity labels
@@ -141,3 +141,5 @@ so it carries every label except `io.floci.resource-id` and `io.floci.compartmen
 
 The `io.floci.*` key set is shared with floci-aws, floci-gcp and floci-az, so
 `docker ps --filter label=io.floci` lists every resource-backing container on a shared host.
+
+The shared Docker network uses `FLOCI_OCI_DOCKER_NETWORK`. The former `FLOCI_OCI_SERVICES_DOCKER_NETWORK` remains a deprecated alias; the canonical key wins when both are explicitly set at the same configuration priority.
