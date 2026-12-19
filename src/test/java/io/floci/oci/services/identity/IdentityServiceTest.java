@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -598,6 +599,27 @@ class IdentityServiceTest {
         assertEquals("FAULT-DOMAIN-1", phoenix.faultDomains(TENANCY, "Floc:PHX-AD-2").getFirst().get("name"));
         assertEquals("InvalidParameter", assertThrows(OciException.class,
                 () -> phoenix.faultDomains(TENANCY, "Floc:US-PHOENIX-1-AD-1")).getCode());
+    }
+
+    @Test
+    void anAvailabilityDomainNamesItsRegionWithinTheCallersRealmAndSubscriptions() {
+        assertEquals(Optional.of("us-ashburn-1"), service.availabilityDomainRegion("Floc:US-ASHBURN-AD-2"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Floc:PHX-AD-1"));
+        service.createRegionSubscription("PHX");
+        service.createRegionSubscription("ORD");
+
+        assertEquals(Optional.of("us-phoenix-1"), service.availabilityDomainRegion("Floc:PHX-AD-1"));
+        assertEquals(Optional.of("us-phoenix-1"), service.availabilityDomainRegion("floc:phx-ad-3"));
+        assertEquals(Optional.of("us-ashburn-1"), service.availabilityDomainRegion("Floc:US-ASHBURN-AD-2"));
+        assertEquals(Optional.of("us-chicago-1"), service.availabilityDomainRegion("Floc:US-CHICAGO-1-AD-1"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Floc:US-PHOENIX-1-AD-1"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Floc:PHX-AD-4"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Xxxx:PHX-AD-1"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Floc:UK-GOV-LONDON-1-AD-1"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion(null));
+
+        String other = adNames(identityIn(OTHER_TENANCY, "us-ashburn-1")).getFirst();
+        assertEquals(Optional.empty(), service.availabilityDomainRegion(other));
     }
 
     private IdentityService identityIn(String tenancy, String region) {

@@ -2,21 +2,27 @@ package io.floci.oci.services.compute;
 
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
+import io.floci.oci.testing.TestRegions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
 class ComputeVolumeRestIntegrationTest {
 
     private static final String AD = "Floc:US-ASHBURN-AD-1";
+    private static final String PHX_AD = "Floc:PHX-AD-1";
+    private static final String PHOENIX = "iaas.us-phoenix-1.oraclecloud.com";
+    private static final String TENANCY = "ocid1.tenancy.oc1..flocitesttenancy00000000000000000000000000000000000000000";
 
     private static String compartment;
     private static TestNetworks.Network network;
@@ -33,6 +39,7 @@ class ComputeVolumeRestIntegrationTest {
                 .when().get("/20160918/images")
                 .then().statusCode(200).extract().path("[0].id");
         }
+        TestRegions.subscribe(TENANCY, "PHX");
     }
 
     private static Map<String, Object> launchDetails(Map<String, Object> sourceDetails) {
@@ -207,5 +214,124 @@ class ComputeVolumeRestIntegrationTest {
         given().when().delete("/20160918/bootVolumes/" + bootVolumeId).then().statusCode(204);
         given().when().get("/20160918/bootVolumes/" + bootVolumeId)
             .then().statusCode(200).body("lifecycleState", equalTo("TERMINATED"));
+    }
+
+    private static Response createReplicated(String name) {
+        return given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", AD, "displayName", name,
+                        "sizeInGBs", 50, "freeformTags", Map.of("env", "it"),
+                        "blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD))))
+            .when().post("/20160918/volumes")
+            .then().statusCode(200).extract().response();
+    }
+
+    @Test
+    void aVolumeWithoutAReplicaAnswersNullReplicas() {
+        String id = createVolume("itnoreplica");
+
+        given().when().get("/20160918/volumes/" + id)
+            .then().statusCode(200)
+                .body("$", hasKey("blockVolumeReplicas"))
+                .body("blockVolumeReplicas", nullValue());
+    }
+
+    @Test
+    void aReplicaIsListedOnItsVolumeAndServedInItsOwnRegionOnly() {
+        Response created = createReplicated("itreplica");
+        String volumeId = created.path("id");
+        String replicaId = created.path("blockVolumeReplicas[0].blockVolumeReplicaId");
+        assertThat(replicaId, startsWith("ocid1.blockvolumereplica.oc1.phx."));
+        assertThat(created.path("blockVolumeReplicas[0]"), equalTo(Map.of("availabilityDomain", PHX_AD,
+                "blockVolumeReplicaId", replicaId, "displayName", "itreplica")));
+
+        given().when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("id", equalTo(replicaId))
+                .body("availabilityDomain", equalTo(PHX_AD))
+                .body("blockVolumeId", equalTo(volumeId))
+                .body("compartmentId", equalTo(compartment))
+                .body("displayName", equalTo("itreplica"))
+                .body("lifecycleState", equalTo("AVAILABLE"))
+                .body("sizeInGBs", equalTo(50))
+                .body("timeLastSynced", notNullValue())
+                .body("totalDataTransferredInGBs", equalTo(0))
+                .body("freeformTags.env", equalTo("it"));
+        given().header("Host", PHOENIX).queryParam("compartmentId", compartment).queryParam("availabilityDomain", PHX_AD)
+                .queryParam("displayName", "itreplica")
+            .when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(200).body("$", hasSize(1)).body("[0].id", equalTo(replicaId));
+        given().queryParam("compartmentId", compartment).queryParam("displayName", "itreplica")
+            .when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(200).body("$", hasSize(0));
+        given().header("Host", PHOENIX).queryParam("availabilityDomain", PHX_AD)
+            .when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(400).body("code", equalTo("MissingParameter")).body("message", equalTo("Missing compartmentId"));
+        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(400).body("code", equalTo("MissingParameter")).body("message", equalTo("Missing Parameter"));
+    }
+
+    @Test
+    void aReplicatedVolumeIsDeletedOnlyAfterItsReplicaIsRemoved() {
+        Response created = createReplicated("itremove");
+        String volumeId = created.path("id");
+        String replicaId = created.path("blockVolumeReplicas[0].blockVolumeReplicaId");
+
+        given().when().delete("/20160918/volumes/" + volumeId)
+            .then().statusCode(409).body("code", equalTo("Conflict")).body("message", equalTo("Volume " + volumeId
+                    + " cannot be deleted while volume replication is enabled. Disable volume replication before"
+                    + " deleting the volume."));
+        given().contentType("application/json")
+                .body(Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD, "displayName", "renamed"))))
+            .when().put("/20160918/volumes/" + volumeId)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter")).body("message", equalTo("Parameters are"
+                    + " invalid or incorrectly formatted. Update volume requires at least one parameter to update."));
+        given().contentType("application/json")
+                .body(Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD),
+                        Map.of("availabilityDomain", PHX_AD))))
+            .when().put("/20160918/volumes/" + volumeId)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter")).body("message", equalTo("The maximum"
+                    + " number of volume replicas you can specify is one. Remove all of the volume replicas from the"
+                    + " list except for one and retry the operation.."));
+
+        String etag = given().when().get("/20160918/volumes/" + volumeId).then().extract().header("etag");
+        given().contentType("application/json").body(Map.of("blockVolumeReplicas", List.of()))
+            .when().put("/20160918/volumes/" + volumeId)
+            .then().statusCode(200)
+                .header("etag", equalTo(etag))
+                .body("blockVolumeReplicas[0].blockVolumeReplicaId", equalTo(replicaId));
+        given().when().get("/20160918/volumes/" + volumeId)
+            .then().statusCode(200).header("etag", not(etag)).body("blockVolumeReplicas", nullValue());
+        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(200).body("lifecycleState", equalTo("TERMINATED"));
+        given().when().delete("/20160918/volumes/" + volumeId).then().statusCode(204);
+    }
+
+    @Test
+    void aReplicaIsActivatedAsAVolumeInItsRegionAndStaysAvailable() {
+        Response created = createReplicated("itactivate");
+        String replicaId = created.path("blockVolumeReplicas[0].blockVolumeReplicaId");
+
+        given().header("Host", PHOENIX).contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", PHX_AD, "displayName", "itactivated",
+                        "sourceDetails", Map.of("type", "blockVolumeReplica", "id", replicaId)))
+            .when().post("/20160918/volumes")
+            .then().statusCode(200)
+                .body("id", startsWith("ocid1.volume.oc1.phx."))
+                .body("availabilityDomain", equalTo(PHX_AD))
+                .body("sizeInGBs", equalTo(50))
+                .body("sourceDetails", equalTo(Map.of("type", "blockVolumeReplica", "id", replicaId)));
+        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(200).body("lifecycleState", equalTo("AVAILABLE"));
+        given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", AD,
+                        "blockVolumeReplicas", List.of(Map.of("availabilityDomain", "Xxxx:NOWHERE-AD-1"))))
+            .when().post("/20160918/volumes")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"))
+                .body("message", equalTo("availabilityDomain of volume replica is invalid or incorrectly formatted."));
     }
 }
