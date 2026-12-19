@@ -6,6 +6,7 @@ import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.compute.model.StoredBlockVolumeReplica;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredInstance;
@@ -23,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,6 +39,8 @@ class ComputeVolumeServiceTest {
     private static final String COMPARTMENT = "ocid1.compartment.oc1..unittestcompartment";
     private static final String AD = "Floc:US-ASHBURN-AD-1";
     private static final String AD2 = "Floc:US-ASHBURN-AD-2";
+    private static final String AD3 = "Floc:US-ASHBURN-AD-3";
+    private static final String PHX_AD = "Floc:PHX-AD-1";
     private static final String SUBNET = "ocid1.subnet.oc1.iad.unittestsubnet";
     private static final String IMAGE = ComputeCatalog.IMAGES.get(0).id("oc1", "iad");
 
@@ -52,13 +56,16 @@ class ComputeVolumeServiceTest {
     private final InMemoryStorage<String, StoredBootVolumeAttachment> bootVolumeAttachments = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredVolume> volumes = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments = new InMemoryStorage<>();
+    private final InMemoryStorage<String, StoredBlockVolumeReplica> replicas = new InMemoryStorage<>();
+    // The region requests address; a test switches it to read a replica where it lives.
+    private String region = "us-ashburn-1";
 
     @BeforeEach
     void setUp() {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
-        lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
+        lenient().when(config.defaultRegion()).thenAnswer(call -> region);
         lenient().when(config.hostname()).thenReturn(Optional.empty());
         lenient().when(config.services().compute().mock()).thenReturn(false);
         lenient().when(config.services().compute().terminatedRetentionSeconds()).thenReturn(3600L);
@@ -77,8 +84,20 @@ class ComputeVolumeServiceTest {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootVolumeAttachments, volumes,
                 volumeAttachments, new InMemoryStorage<>(), config, null, workRequests,
                 withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                ad -> ad.equalsIgnoreCase(AD) || ad.equalsIgnoreCase(AD2), (tenancy, region, task) -> task.run(),
+                ad -> regionOf(ad).filter(r -> r.equals(region)).isPresent(), replicas,
+                ad -> resolver.apply(ad), (tenancy, region, task) -> task.run(),
                 new MutableClock(), Runnable::run);
+    }
+
+    /** How the service finds a replica's region: Identity's lookup unless a test swaps it. */
+    private Function<String, Optional<String>> resolver = ComputeVolumeServiceTest::regionOf;
+
+    /** The region of one of the caller's availability domains, as Identity answers it. */
+    private static Optional<String> regionOf(String ad) {
+        if (ad.equalsIgnoreCase(AD) || ad.equalsIgnoreCase(AD2) || ad.equalsIgnoreCase(AD3)) {
+            return Optional.of("us-ashburn-1");
+        }
+        return ad.equalsIgnoreCase(PHX_AD) ? Optional.of("us-phoenix-1") : Optional.empty();
     }
 
     private static Map<String, Object> launchDetails() {
@@ -155,7 +174,7 @@ class ComputeVolumeServiceTest {
         String etag = volume.getEtag();
 
         StoredVolume updated = mock.updateVolume(volume.getId(), Map.of("sizeInGBs", 2048, "displayName", "big",
-                "vpusPerGB", 20), etag);
+                "vpusPerGB", 20), etag).volume();
         assertEquals(2048L, updated.getSizeInGBs());
         assertEquals("big", updated.getDisplayName());
         assertEquals(20L, updated.getVpusPerGB());
@@ -511,5 +530,238 @@ class ComputeVolumeServiceTest {
 
     private static StoredInstance argThatId(String id) {
         return argThat(instance -> instance != null && id.equals(instance.getId()));
+    }
+
+    // ── Block volume replicas ──────────────────────────────────────────────────
+
+    private static Map<String, Object> replicated(String replicaDomain) {
+        Map<String, Object> details = volumeDetails();
+        details.put("freeformTags", Map.of("team", "dr"));
+        details.put("blockVolumeReplicas", List.of(Map.of("availabilityDomain", replicaDomain)));
+        return details;
+    }
+
+    @Test
+    void aReplicaInAnotherRegionLivesThereAndTakesTheVolumesNameCompartmentAndTags() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+
+        List<StoredBlockVolumeReplica> listed = mock.replicasOf(volume.getId());
+        assertEquals(1, listed.size());
+        StoredBlockVolumeReplica replica = listed.get(0);
+        assertTrue(replica.id().startsWith("ocid1.blockvolumereplica.oc1.phx."), replica.id());
+        assertEquals("us-phoenix-1", replica.region());
+        assertEquals(PHX_AD, replica.availabilityDomain());
+        assertEquals("AVAILABLE", replica.lifecycleState());
+        assertEquals("data", replica.displayName());
+        assertEquals(COMPARTMENT, replica.compartmentId());
+        assertEquals(Map.of("team", "dr"), replica.freeformTags());
+        assertEquals(volume.getId(), replica.blockVolumeId());
+        assertEquals(volume.getSizeInGBs(), replica.sizeInGBs());
+        assertEquals(replica.timeCreated(), replica.timeLastSynced());
+
+        refused(404, "NotAuthorizedOrNotFound", () -> mock.getBlockVolumeReplica(replica.id()));
+        assertEquals(List.of(), mock.listBlockVolumeReplicas(COMPARTMENT, null, null, null, null, null, null));
+        region = "us-phoenix-1";
+        assertEquals(replica, mock.getBlockVolumeReplica(replica.id()));
+        assertEquals(List.of(replica), mock.listBlockVolumeReplicas(COMPARTMENT, PHX_AD, null, "data", "AVAILABLE",
+                null, null));
+        assertEquals(List.of(), mock.listBlockVolumeReplicas(COMPARTMENT, PHX_AD, null, "other", null, null, null));
+        assertEquals(List.of(), mock.listBlockVolumeReplicas(COMPARTMENT, null, "ocid1.volumegroupreplica.x", null,
+                null, null, null));
+        assertEquals(List.of(), mock.listBlockVolumeReplicas("ocid1.compartment.oc1..other", null, null, null, null,
+                null, null));
+    }
+
+    @Test
+    void aReplicaInAnotherDomainOfTheSameRegionKeepsTheNameItWasGiven() {
+        Map<String, Object> details = volumeDetails();
+        details.put("blockVolumeReplicas", List.of(Map.of("availabilityDomain", AD3, "displayName", "standby")));
+        StoredVolume volume = mock.createVolume(details);
+
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+        assertTrue(replica.id().startsWith("ocid1.blockvolumereplica.oc1.iad."), replica.id());
+        assertEquals("standby", replica.displayName());
+        assertEquals(replica, mock.getBlockVolumeReplica(replica.id()));
+    }
+
+    @Test
+    void createRefusesTwoReplicasAndABadDomainAsOciWordsIt() {
+        Map<String, Object> two = volumeDetails();
+        two.put("blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD),
+                Map.of("availabilityDomain", PHX_AD, "displayName", "second")));
+        assertEquals(ComputeService.TOO_MANY_REPLICAS, refused(400, "InvalidParameter",
+                () -> mock.createVolume(two)).getMessage());
+        for (Object entry : List.of(Map.of("availabilityDomain", "Xxxx:NOWHERE-AD-1"), Map.of("displayName", "x"),
+                Map.of("availabilityDomain", " "), "not-a-replica")) {
+            Map<String, Object> bad = volumeDetails();
+            bad.put("blockVolumeReplicas", List.of(entry));
+            assertEquals(ComputeService.BAD_REPLICA_DOMAIN, refused(400, "InvalidParameter",
+                    () -> mock.createVolume(bad)).getMessage(), String.valueOf(entry));
+        }
+        assertEquals(List.of(), mock.listVolumes(COMPARTMENT, null, null, null, null, null));
+        assertEquals(List.of(), replicas.scan(k -> true));
+    }
+
+    @Test
+    void withIdentityDisabledAReplicaOfAnyNamedDomainLivesInTheRequestsRegionButABlankOneIsRefused() {
+        resolver = ad -> Optional.of(region);
+
+        StoredVolume volume = mock.createVolume(replicated("Xxxx:NOWHERE-AD-1"));
+
+        assertEquals(region, mock.replicasOf(volume.getId()).get(0).region());
+        Map<String, Object> blank = volumeDetails();
+        blank.put("blockVolumeReplicas", List.of(Map.of("availabilityDomain", " ")));
+        assertEquals(ComputeService.BAD_REPLICA_DOMAIN, refused(400, "InvalidParameter",
+                () -> mock.createVolume(blank)).getMessage());
+    }
+
+    @Test
+    void removingAReplicaTerminatesItAndAnswersTheVolumeAsItWasBefore() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+        String etag = mock.getVolume(volume.getId()).getEtag();
+
+        ComputeService.VolumeAnswer removed = mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of()),
+                etag);
+
+        assertEquals(List.of(replica), removed.replicas());
+        assertEquals(etag, removed.volume().getEtag());
+        assertEquals(List.of(), mock.replicasOf(volume.getId()));
+        assertNotEquals(etag, mock.getVolume(volume.getId()).getEtag());
+        region = "us-phoenix-1";
+        assertEquals("TERMINATED", mock.getBlockVolumeReplica(replica.id()).lifecycleState());
+        assertEquals(List.of(), mock.listBlockVolumeReplicas(COMPARTMENT, null, null, null, "AVAILABLE", null, null));
+    }
+
+    @Test
+    void addingAReplicaAnswersTheVolumeAsItWasBeforeAndTheNextReadShowsIt() {
+        StoredVolume volume = mock.createVolume(volumeDetails());
+        String etag = volume.getEtag();
+
+        ComputeService.VolumeAnswer added = mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas",
+                List.of(Map.of("availabilityDomain", PHX_AD, "displayName", "again")), "displayName", "renamed"), null);
+
+        assertEquals(List.of(), added.replicas());
+        assertEquals("data", added.volume().getDisplayName());
+        assertEquals(etag, added.volume().getEtag());
+        assertEquals("renamed", mock.getVolume(volume.getId()).getDisplayName());
+        assertEquals("again", mock.replicasOf(volume.getId()).get(0).displayName());
+    }
+
+    @Test
+    void anUnchangedReplicaIsNoChangeAndAloneIsRefused() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+        List<Map<String, Object>> renamed = List.of(Map.of("availabilityDomain", PHX_AD.toLowerCase(),
+                "displayName", "renamed"));
+
+        assertEquals(ComputeService.NOTHING_TO_UPDATE, refused(400, "InvalidParameter",
+                () -> mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", renamed), null)).getMessage());
+        ComputeService.VolumeAnswer kept = mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", renamed,
+                "displayName", "data2"), null);
+
+        assertEquals("data2", kept.volume().getDisplayName());
+        assertEquals(List.of(replica), kept.replicas());
+        assertEquals(List.of(replica), mock.replicasOf(volume.getId()));
+        mock.updateVolume(volume.getId(), Map.of("displayName", "data3"), null);
+        assertEquals(List.of(replica), mock.replicasOf(volume.getId()));
+    }
+
+    @Test
+    void aReplicaInAnotherDomainReplacesTheCurrentOne() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica old = mock.replicasOf(volume.getId()).get(0);
+
+        mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", AD3))),
+                null);
+
+        StoredBlockVolumeReplica now = mock.replicasOf(volume.getId()).get(0);
+        assertEquals(AD3, now.availabilityDomain());
+        assertNotEquals(old.id(), now.id());
+        assertEquals("TERMINATED", replicas.get(old.id()).orElseThrow().lifecycleState());
+    }
+
+    @Test
+    void aReplicatedVolumeCannotBeDeletedUntilItsReplicaIsRemoved() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+
+        OciException e = refused(409, "Conflict", () -> mock.deleteVolume(volume.getId(), null));
+        assertEquals("Volume " + volume.getId() + " cannot be deleted while volume replication is enabled. Disable"
+                + " volume replication before deleting the volume.", e.getMessage());
+        assertEquals("AVAILABLE", mock.getVolume(volume.getId()).getLifecycleState());
+
+        mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of()), null);
+        mock.deleteVolume(volume.getId(), null);
+        assertEquals("TERMINATED", mock.getVolume(volume.getId()).getLifecycleState());
+    }
+
+    @Test
+    void activatingAReplicaMakesAVolumeOfItsSizeAndKeepsTheReplica() {
+        Map<String, Object> details = replicated(PHX_AD);
+        details.put("sizeInGBs", 60);
+        StoredVolume source = mock.createVolume(details);
+        StoredBlockVolumeReplica replica = mock.replicasOf(source.getId()).get(0);
+        Map<String, Object> activate = new HashMap<>();
+        activate.put("compartmentId", COMPARTMENT);
+        activate.put("availabilityDomain", PHX_AD);
+        activate.put("sourceDetails", Map.of("type", "blockVolumeReplica", "id", replica.id()));
+
+        refused(404, "NotAuthorizedOrNotFound", () -> mock.createVolume(activate));
+        region = "us-phoenix-1";
+        StoredVolume activated = mock.createVolume(activate);
+
+        assertTrue(activated.getId().startsWith("ocid1.volume.oc1.phx."), activated.getId());
+        assertEquals(60L, activated.getSizeInGBs());
+        assertEquals(Map.of("type", "blockVolumeReplica", "id", replica.id()), activated.getSourceDetails());
+        assertEquals("AVAILABLE", mock.getBlockVolumeReplica(replica.id()).lifecycleState());
+    }
+
+    @Test
+    void activationRefusesAnotherDomainASmallerSizeAGoneReplicaAndOtherSources() {
+        StoredVolume source = mock.createVolume(replicated(AD3));
+        StoredBlockVolumeReplica replica = mock.replicasOf(source.getId()).get(0);
+        Map<String, Object> activate = new HashMap<>();
+        activate.put("compartmentId", COMPARTMENT);
+        activate.put("availabilityDomain", AD);
+        activate.put("sourceDetails", Map.of("type", "blockVolumeReplica", "id", replica.id()));
+        refused(400, "InvalidParameter", () -> mock.createVolume(activate));
+
+        activate.put("availabilityDomain", AD3.toUpperCase());
+        activate.put("sizeInGBs", 100);
+        refused(400, "InvalidParameter", () -> mock.createVolume(activate));
+        activate.remove("sizeInGBs");
+        activate.put("sourceDetails", Map.of("type", "blockVolumeReplica"));
+        refused(400, "MissingParameter", () -> mock.createVolume(activate));
+        activate.put("sourceDetails", Map.of("type", "volumeBackup", "id", "ocid1.volumebackup.oc1.iad.x"));
+        refused(501, "MethodNotImplemented", () -> mock.createVolume(activate));
+        Map<String, Object> backup = volumeDetails();
+        backup.put("volumeBackupId", "ocid1.volumebackup.oc1.iad.x");
+        refused(501, "MethodNotImplemented", () -> mock.createVolume(backup));
+
+        mock.updateVolume(source.getId(), Map.of("blockVolumeReplicas", List.of()), null);
+        activate.put("sourceDetails", Map.of("type", "blockVolumeReplica", "id", replica.id()));
+        refused(409, "IncorrectState", () -> mock.createVolume(activate));
+    }
+
+    @Test
+    void listingReplicasNeedsACompartmentWordedAsOciWordsIt() {
+        assertEquals("Missing compartmentId", refused(400, "MissingParameter",
+                () -> mock.listBlockVolumeReplicas(null, PHX_AD, null, null, null, null, null)).getMessage());
+        assertEquals("Missing Parameter", refused(400, "MissingParameter",
+                () -> mock.listBlockVolumeReplicas(null, null, null, null, null, null, null)).getMessage());
+    }
+
+    @Test
+    void aLiveReplicaKeepsItsCompartmentInUseAndAResetForgetsIt() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+
+        assertEquals(List.of("volume " + volume.getId(), "block volume replica " + replica.id()),
+                mock.resourcesIn(TENANCY, COMPARTMENT));
+        mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of()), null);
+        assertEquals(List.of("volume " + volume.getId()), mock.resourcesIn(TENANCY, COMPARTMENT));
+
+        mock.clear();
+        assertEquals(List.of(), replicas.scan(k -> true));
     }
 }
