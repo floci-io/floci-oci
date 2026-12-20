@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
@@ -668,10 +669,45 @@ class ComputeVolumeServiceTest {
     }
 
     @Test
-    void aReplicaInAnotherDomainReplacesTheCurrentOne() {
+    void aReplicaCannotBeReplacedInOneUpdateEvenByOneInTheVolumesOwnDomain() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+        String etag = mock.getVolume(volume.getId()).getEtag();
+        String exists = "A volume replica " + replica.id() + " already exists for volume " + volume.getId()
+                + " in a different Availability Domain.";
+
+        for (String domain : List.of(AD3, AD)) {
+            Map<String, Object> replace = Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", domain,
+                    "displayName", "second")), "displayName", "renamed");
+            assertEquals(exists, refused(409, "Conflict",
+                    () -> mock.updateVolume(volume.getId(), replace, null)).getMessage());
+        }
+
+        assertEquals(List.of(replica), mock.replicasOf(volume.getId()));
+        assertEquals(etag, mock.getVolume(volume.getId()).getEtag());
+        assertEquals("data", mock.getVolume(volume.getId()).getDisplayName());
+    }
+
+    @Test
+    void aReplicaInTheVolumesOwnDomainIsAcceptedByACreateButNotAddedByAnUpdate() {
+        StoredVolume created = mock.createVolume(replicated(AD));
+        assertEquals(AD, mock.replicasOf(created.getId()).get(0).availabilityDomain());
+
+        StoredVolume plain = mock.createVolume(volumeDetails());
+        Map<String, Object> add = Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain",
+                AD.toLowerCase())));
+        assertEquals("Target AD " + AD.toLowerCase() + " cannot be the same as the source volume",
+                refused(400, "InvalidParameter", () -> mock.updateVolume(plain.getId(), add, null)).getMessage());
+        assertEquals(List.of(), mock.replicasOf(plain.getId()));
+        assertEquals(plain.getEtag(), mock.getVolume(plain.getId()).getEtag());
+    }
+
+    @Test
+    void aReplicaIsReplacedByRemovingItAndThenAddingAnother() {
         StoredVolume volume = mock.createVolume(replicated(PHX_AD));
         StoredBlockVolumeReplica old = mock.replicasOf(volume.getId()).get(0);
 
+        mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of()), null);
         mock.updateVolume(volume.getId(), Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", AD3))),
                 null);
 
@@ -679,6 +715,46 @@ class ComputeVolumeServiceTest {
         assertEquals(AD3, now.availabilityDomain());
         assertNotEquals(old.id(), now.id());
         assertEquals("TERMINATED", replicas.get(old.id()).orElseThrow().lifecycleState());
+    }
+
+    @Test
+    void wronglyTypedReplicaFieldsAreRefusedOnACreateAndAnUpdate() {
+        Map<String, Object> details = volumeDetails();
+        details.put("blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD, "displayName", 7)));
+        assertEquals("displayName must be a string", refused(400, "InvalidParameter",
+                () -> mock.createVolume(details)).getMessage());
+
+        StoredVolume volume = mock.createVolume(volumeDetails());
+        Map<String, Object> update = Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD,
+                "xrrKmsKeyId", Map.of("id", "k"))));
+        assertEquals("xrrKmsKeyId must be a string", refused(400, "InvalidParameter",
+                () -> mock.updateVolume(volume.getId(), update, null)).getMessage());
+        assertEquals(List.of(), mock.replicasOf(volume.getId()));
+    }
+
+    @Test
+    void aStoredReplicaKeepsNoDerivedLiveField() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+
+        String json = CoreJackson.jsonMapper().writeValueAsString(replica);
+
+        assertFalse(json.contains("\"live\""), json);
+        assertTrue(json.contains("\"lifecycleState\""), json);
+    }
+
+    @Test
+    void replicasByVolumeGroupsTheLiveReplicasOfEveryVolume() {
+        StoredVolume first = mock.createVolume(replicated(PHX_AD));
+        StoredVolume second = mock.createVolume(replicated(AD3));
+        StoredVolume gone = mock.createVolume(replicated(AD2));
+        mock.updateVolume(gone.getId(), Map.of("blockVolumeReplicas", List.of()), null);
+
+        Map<String, List<StoredBlockVolumeReplica>> byVolume = mock.replicasByVolume();
+
+        assertEquals(Map.of(first.getId(), mock.replicasOf(first.getId()), second.getId(),
+                mock.replicasOf(second.getId())), byVolume);
+        assertEquals(PHX_AD, byVolume.get(first.getId()).get(0).availabilityDomain());
     }
 
     @Test

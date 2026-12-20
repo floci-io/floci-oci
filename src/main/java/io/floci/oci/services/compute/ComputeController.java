@@ -241,7 +241,10 @@ public class ComputeController {
         String compartmentId = ComputeRequests.string(body, "compartmentId");
         try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
             StoredVolume volume = service.createVolume(body);
-            return Response.ok(volumeWire(volume, service.replicasOf(volume.getId())))
+            // An activated volume is still hydrating when OCI answers its create; with no data to
+            // copy, hydration finishes at once, so only this answer says so.
+            return Response.ok(volumeWire(volume, service.replicasOf(volume.getId()),
+                            volume.getSourceDetails() == null))
                     .header("etag", volume.getEtag()).build();
         }
     }
@@ -264,8 +267,10 @@ public class ComputeController {
                                 @QueryParam("limit") Integer limit,
                                 @QueryParam("page") String page) {
         compartments.requireInQuery(compartmentId);
+        Map<String, List<StoredBlockVolumeReplica>> replicas = service.replicasByVolume();
         return paged(service.listVolumes(compartmentId, availabilityDomain, displayName, lifecycleState, sortBy,
-                sortOrder).stream().map(v -> volumeWire(v, service.replicasOf(v.getId()))).toList(), limit, page);
+                sortOrder).stream().map(v -> volumeWire(v, replicas.getOrDefault(v.getId(), List.of()))).toList(),
+                limit, page);
     }
 
     @PUT
@@ -558,12 +563,18 @@ public class ComputeController {
      * replica, as OCI answers it.
      */
     static Map<String, Object> volumeWire(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {
+        return volumeWire(volume, replicas, true);
+    }
+
+    /** Volume, with {@code isHydrated} as given. */
+    static Map<String, Object> volumeWire(StoredVolume volume, List<StoredBlockVolumeReplica> replicas,
+                                          boolean hydrated) {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("id", volume.getId());
         json.put("availabilityDomain", volume.getAvailabilityDomain());
         json.put("compartmentId", volume.getCompartmentId());
         json.put("displayName", volume.getDisplayName());
-        json.put("isHydrated", true);
+        json.put("isHydrated", hydrated);
         if (volume.getKmsKeyId() != null) {
             json.put("kmsKeyId", volume.getKmsKeyId());
         }

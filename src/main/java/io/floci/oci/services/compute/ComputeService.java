@@ -63,6 +63,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * OCI Compute instances ({@code /20160918}, oci-go-sdk/core ComputeClient), with the VNIC and boot
@@ -113,6 +114,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             + " at least one parameter to update.";
     static final String REPLICATION_ENABLED = "Volume %s cannot be deleted while volume replication is enabled."
             + " Disable volume replication before deleting the volume.";
+    // UpdateVolume's replica refusals, as OCI words them (probed 2026-12-20).
+    static final String REPLICA_EXISTS = "A volume replica %s already exists for volume %s in a different"
+            + " Availability Domain.";
+    static final String REPLICA_IN_OWN_DOMAIN = "Target AD %s cannot be the same as the source volume";
     private static final Pattern DEVICE = Pattern.compile("/dev/oracleoci/oraclevd[a-z]{1,2}");
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").withZone(ZoneOffset.UTC);
@@ -1493,7 +1498,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * CreateVolume: AVAILABLE at once. Without a size it gets {@link #DEFAULT_VOLUME_GBS} (inferred
      * from Oracle's documentation, as are the size and performance bounds). A replica the request asks
-     * for in {@code blockVolumeReplicas} is AVAILABLE at once too. A volume activated from a replica
+     * for in {@code blockVolumeReplicas} is AVAILABLE at once too; OCI accepts one even in the volume's
+     * own availability domain, unlike an update. A volume activated from a replica
      * ({@code sourceDetails} of type {@code blockVolumeReplica}) takes the replica's size; one made from
      * a backup or another volume is not emulated.
      */
@@ -1607,9 +1613,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
             String region = availabilityDomainRegion.apply(domain)
                     .orElseThrow(() -> OciException.invalidParameter(BAD_REPLICA_DOMAIN));
-            requested.add(new ReplicaRequest(domain, region,
-                    replica.get("displayName") instanceof String name ? name : null,
-                    replica.get("xrrKmsKeyId") instanceof String key ? key : null));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> fields = (Map<String, Object>) replica;
+            requested.add(new ReplicaRequest(domain, region, ComputeRequests.string(fields, "displayName"),
+                    ComputeRequests.string(fields, "xrrKmsKeyId")));
         }
         return requested;
     }
@@ -1636,10 +1643,15 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * the tenancy's regions since each lives in its own.
      */
     public synchronized List<StoredBlockVolumeReplica> replicasOf(String volumeId) {
+        return replicasByVolume().getOrDefault(volumeId, List.of());
+    }
+
+    /** {@link #replicasOf} for every volume at once, from one read of the tenancy's replicas. */
+    public synchronized Map<String, List<StoredBlockVolumeReplica>> replicasByVolume() {
         return TenancyAwareStorageBackend.scanTenancy(replicas, ociContext.tenancyId()).stream()
-                .filter(r -> volumeId.equals(r.blockVolumeId()) && r.isLive())
+                .filter(StoredBlockVolumeReplica::isLive)
                 .sorted(Timestamps.byTime(StoredBlockVolumeReplica::timeCreated))
-                .toList();
+                .collect(Collectors.groupingBy(StoredBlockVolumeReplica::blockVolumeId, Collectors.toList()));
     }
 
     /** GetBlockVolumeReplica: served in the replica's own region only, 404 anywhere else as on OCI. */
@@ -1705,11 +1717,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * UpdateVolumeDetails: the name, the tags, the size (it only grows), the performance and the
-     * replica. {@code blockVolumeReplicas} replaces the replica: an empty list removes it (TERMINATED at
-     * once), a replica in the domain the current one is in is no change (OCI renames none), and a member
-     * left out keeps it. As OCI answers a change to the replica, the answer is then the volume as it was
-     * before the update, with its old {@code etag}; the next read shows the change. An update whose only
-     * member is an unchanged replica is 400, as on OCI.
+     * replica. {@code blockVolumeReplicas} adds or removes the replica: an empty list removes it
+     * (TERMINATED at once), a replica in the domain the current one is in is no change (OCI renames
+     * none), and a member left out keeps it. As OCI answers a change to the replica, the answer is then
+     * the volume as it was before the update, with its old {@code etag}; the next read shows the change.
+     * An update whose only member is an unchanged replica is 400, as on OCI. Also as on OCI, a replica
+     * cannot be replaced in one update (409, checked first), and one added by an update cannot be in the
+     * volume's own domain (400) although a create accepts it there.
      */
     public synchronized VolumeAnswer updateVolume(String id, Map<String, Object> details, String ifMatch) {
         StoredVolume volume = getVolume(id);
@@ -1737,6 +1751,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         List<ReplicaRequest> requestedReplicas = replicaRequests(d);
         List<StoredBlockVolumeReplica> current = replicasOf(id);
         boolean replicasChange = requestedReplicas != null && !sameDomains(requestedReplicas, current);
+        if (replicasChange && !requestedReplicas.isEmpty()) {
+            if (!current.isEmpty()) {
+                throw OciException.conflict(String.format(REPLICA_EXISTS, current.get(0).id(), id));
+            }
+            // OCI's message names the domain; the probe sent it spelled as the volume's, so which of the
+            // two OCI echoes is not known.
+            String domain = requestedReplicas.get(0).availabilityDomain();
+            if (domain.equalsIgnoreCase(volume.getAvailabilityDomain())) {
+                throw OciException.invalidParameter(String.format(REPLICA_IN_OWN_DOMAIN, domain));
+            }
+        }
         if (requestedReplicas != null && !replicasChange && d.keySet().stream().allMatch("blockVolumeReplicas"::equals)) {
             throw OciException.invalidParameter(NOTHING_TO_UPDATE);
         }

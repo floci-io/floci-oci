@@ -801,15 +801,16 @@ public class IdentityService {
 
     /**
      * The region of one of the caller's availability domains, ignoring case: one in a region the
-     * tenancy is subscribed to (all of them in its realm), since it has none anywhere else. Empty for
-     * any other name.
+     * tenancy is subscribed to (all of them in its realm), since it has none anywhere else. The home
+     * region counts even when the region table does not know it. Empty for any other name.
      */
     public Optional<String> availabilityDomainRegion(String name) {
         if (name == null) {
             return Optional.empty();
         }
-        return Regions.all().stream()
-                .map(Regions.Region::name)
+        return Stream.concat(Stream.of(tenancies.homeRegionOrDefault(tenancyId())),
+                        Regions.all().stream().map(Regions.Region::name))
+                .distinct()
                 .filter(region -> availabilityDomainNames(region).stream().anyMatch(name::equalsIgnoreCase))
                 .filter(this::isSubscribed)
                 .findFirst();

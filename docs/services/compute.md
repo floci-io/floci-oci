@@ -274,15 +274,16 @@ the every-boot parts run once it is `RUNNING`.
 
 A volume has at most one replica, given in `blockVolumeReplicas` on `CreateVolume` or
 `UpdateVolume` with the replica's `availabilityDomain`, which may be in another region of the
-realm or in another availability domain of the volume's region. What follows was checked against
-real OCI (us-ashburn-1 to us-phoenix-1) unless it says inferred.
+realm, in another availability domain of the volume's region, or, on a create only, in the volume's
+own availability domain. What follows was checked against real OCI (us-ashburn-1 to us-phoenix-1)
+unless it says inferred.
 
 - The replica lives in the region of its availability domain, which the tenancy must be subscribed
   to: `GetBlockVolumeReplica` answers it only there (`404 NotAuthorizedOrNotFound` from any other
   region) and `ListBlockVolumeReplicas` lists it only there. Its OCID carries that region's code.
 - It takes the volume's `displayName` unless it was given one, and the volume's `compartmentId`,
   size and tags. `totalDataTransferredInGBs` is `0`.
-- On OCI a replica is `PROVISIONING` for one to six minutes; here it is `AVAILABLE` at once, with
+- On OCI a replica is `PROVISIONING` for one to nine minutes; here it is `AVAILABLE` at once, with
   `timeLastSynced` set to its creation time. The volume lists it at once as
   `{availabilityDomain, blockVolumeReplicaId, displayName}` (and `kmsKeyId` when one was given).
   A volume without a replica answers `blockVolumeReplicas: null`, as OCI does.
@@ -291,10 +292,15 @@ real OCI (us-ashburn-1 to us-phoenix-1) unless it says inferred.
   `400 InvalidParameter` ("availabilityDomain of volume replica is invalid or incorrectly
   formatted.").
 - `UpdateVolume` with `blockVolumeReplicas: []` removes the replica, which is `TERMINATED` at once
-  (OCI shows it `TERMINATING` first); a list naming another availability domain replaces it
-  (inferred). An update that changes the replica answers the volume as it was before the change,
-  with its old `etag`, as OCI does; the next read shows the change. A list naming the replica's
-  current availability domain changes nothing, and an update whose only member is such a list is
+  (OCI shows it `TERMINATING` first). A replica cannot be replaced in one update: a list naming
+  another availability domain while the volume has a replica is `409 Conflict` ("A volume replica
+  ... already exists for volume ... in a different Availability Domain."), even when that domain is
+  the volume's own, and nothing changes; remove the replica first, then add the new one. An update
+  that adds a replica in the volume's own availability domain is `400 InvalidParameter` ("Target AD
+  ... cannot be the same as the source volume"), although a create accepts one there. An update
+  that changes the replica answers the volume as it was before the change, with its old `etag`, as
+  OCI does; the next read shows the change. A list naming the replica's current availability
+  domain changes nothing, and an update whose only member is such a list is
   `400 InvalidParameter` ("... Update volume requires at least one parameter to update."). An
   update that leaves `blockVolumeReplicas` out keeps the replica.
 - `DeleteVolume` of a volume with a replica is `409 Conflict` ("Volume ... cannot be deleted while
@@ -303,9 +309,10 @@ real OCI (us-ashburn-1 to us-phoenix-1) unless it says inferred.
   (`block_volume_replicas_deletion = true` with an empty `block_volume_replicas`) before it
   destroys the volume, as on OCI.
 - `CreateVolume` with `sourceDetails: {type: blockVolumeReplica, id}`, sent to the replica's
-  region, activates it: the new volume echoes `sourceDetails`, has `isHydrated: false` and the
-  replica's size unless it asks for more, and the replica stays `AVAILABLE`. A replica that is not
-  found in the request's region is `404 NotAuthorizedOrNotFound`; one that is not `AVAILABLE` is
+  region, activates it: the new volume echoes `sourceDetails` and has the replica's size unless it
+  asks for more, and the replica stays `AVAILABLE`. The create answers `isHydrated: false`, as OCI
+  does; with no data to copy, hydration finishes at once, so later reads answer `true` (inferred).
+  A replica that is not found in the request's region is `404 NotAuthorizedOrNotFound`; one that is not `AVAILABLE` is
   `409 IncorrectState`, a volume in another availability domain than the replica's or smaller than
   it `400 InvalidParameter` (all inferred). No data is copied: the new volume starts empty.
 - A replica keeps its compartment in use, so the compartment cannot be deleted until the replica

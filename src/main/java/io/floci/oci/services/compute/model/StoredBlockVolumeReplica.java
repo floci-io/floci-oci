@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
@@ -22,6 +23,7 @@ public record StoredBlockVolumeReplica(String id, String region, String availabi
                 sizeInGBs, kmsKeyId, state, timeCreated, timeLastSynced, freeformTags, definedTags);
     }
 
+    @JsonIgnore
     public boolean isLive() {
         return !"TERMINATING".equals(lifecycleState) && !"TERMINATED".equals(lifecycleState);
     }

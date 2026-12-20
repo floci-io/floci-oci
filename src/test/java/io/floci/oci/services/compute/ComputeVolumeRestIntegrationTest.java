@@ -233,6 +233,9 @@ class ComputeVolumeRestIntegrationTest {
             .then().statusCode(200)
                 .body("$", hasKey("blockVolumeReplicas"))
                 .body("blockVolumeReplicas", nullValue());
+        given().queryParam("compartmentId", compartment).queryParam("displayName", "itnoreplica")
+            .when().get("/20160918/volumes")
+            .then().statusCode(200).body("[0]", hasKey("blockVolumeReplicas")).body("[0].blockVolumeReplicas", nullValue());
     }
 
     @Test
@@ -268,6 +271,9 @@ class ComputeVolumeRestIntegrationTest {
         given().queryParam("compartmentId", compartment).queryParam("displayName", "itreplica")
             .when().get("/20160918/blockVolumeReplicas")
             .then().statusCode(200).body("$", hasSize(0));
+        given().queryParam("compartmentId", compartment).queryParam("displayName", "itreplica")
+            .when().get("/20160918/volumes")
+            .then().statusCode(200).body("[0].blockVolumeReplicas[0].blockVolumeReplicaId", equalTo(replicaId));
         given().header("Host", PHOENIX).queryParam("availabilityDomain", PHX_AD)
             .when().get("/20160918/blockVolumeReplicas")
             .then().statusCode(400).body("code", equalTo("MissingParameter")).body("message", equalTo("Missing compartmentId"));
@@ -298,6 +304,12 @@ class ComputeVolumeRestIntegrationTest {
                     + " number of volume replicas you can specify is one. Remove all of the volume replicas from the"
                     + " list except for one and retry the operation.."));
 
+        given().contentType("application/json")
+                .body(Map.of("blockVolumeReplicas", List.of(Map.of("availabilityDomain", AD))))
+            .when().put("/20160918/volumes/" + volumeId)
+            .then().statusCode(409).body("code", equalTo("Conflict")).body("message", equalTo("A volume replica "
+                    + replicaId + " already exists for volume " + volumeId + " in a different Availability Domain."));
+
         String etag = given().when().get("/20160918/volumes/" + volumeId).then().extract().header("etag");
         given().contentType("application/json").body(Map.of("blockVolumeReplicas", List.of()))
             .when().put("/20160918/volumes/" + volumeId)
@@ -316,15 +328,19 @@ class ComputeVolumeRestIntegrationTest {
         Response created = createReplicated("itactivate");
         String replicaId = created.path("blockVolumeReplicas[0].blockVolumeReplicaId");
 
-        given().header("Host", PHOENIX).contentType("application/json")
+        String activated = given().header("Host", PHOENIX).contentType("application/json")
                 .body(Map.of("compartmentId", compartment, "availabilityDomain", PHX_AD, "displayName", "itactivated",
                         "sourceDetails", Map.of("type", "blockVolumeReplica", "id", replicaId)))
             .when().post("/20160918/volumes")
             .then().statusCode(200)
+                .body("isHydrated", equalTo(false))
                 .body("id", startsWith("ocid1.volume.oc1.phx."))
                 .body("availabilityDomain", equalTo(PHX_AD))
                 .body("sizeInGBs", equalTo(50))
-                .body("sourceDetails", equalTo(Map.of("type", "blockVolumeReplica", "id", replicaId)));
+                .body("sourceDetails", equalTo(Map.of("type", "blockVolumeReplica", "id", replicaId)))
+                .extract().path("id");
+        given().header("Host", PHOENIX).when().get("/20160918/volumes/" + activated)
+            .then().statusCode(200).body("isHydrated", equalTo(true));
         given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
             .then().statusCode(200).body("lifecycleState", equalTo("AVAILABLE"));
         given().contentType("application/json")

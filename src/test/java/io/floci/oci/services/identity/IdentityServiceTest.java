@@ -622,6 +622,14 @@ class IdentityServiceTest {
         assertEquals(Optional.empty(), service.availabilityDomainRegion(other));
     }
 
+    @Test
+    void anAvailabilityDomainOfAHomeRegionOutsideTheTableNamesThatRegion() {
+        lenient().when(config.defaultRegion()).thenReturn("xx-floci-1");
+
+        assertEquals(Optional.of("xx-floci-1"), service.availabilityDomainRegion("Floc:XX-FLOCI-1-AD-2"));
+        assertEquals(Optional.empty(), service.availabilityDomainRegion("Floc:XX-FLOCI-2-AD-2"));
+    }
+
     private IdentityService identityIn(String tenancy, String region) {
         return new IdentityService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), config,
