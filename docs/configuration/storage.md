@@ -21,6 +21,10 @@ after the response, such as the periodic flush in `hybrid` mode, cannot change a
 Whether a client retries the 500 depends on its SDK and retry policy (the OCI SDKs' default policies
 retry it).
 
+## WAL recovery archives
+
+When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
+
 ## Per-service overrides
 
 ```yaml
