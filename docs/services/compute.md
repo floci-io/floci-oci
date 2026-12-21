@@ -281,6 +281,8 @@ unless it says inferred.
 - The replica lives in the region of its availability domain, which the tenancy must be subscribed
   to: `GetBlockVolumeReplica` answers it only there (`404 NotAuthorizedOrNotFound` from any other
   region) and `ListBlockVolumeReplicas` lists it only there. Its OCID carries that region's code.
+  `GetBlockVolumeReplica` answers an `etag` header, as the Go SDK's response declares, and it
+  changes when the replica does.
 - It takes the volume's `displayName` unless it was given one, and the volume's `compartmentId`,
   size and tags. `totalDataTransferredInGBs` is `0`.
 - On OCI a replica is `PROVISIONING` for one to nine minutes; here it is `AVAILABLE` at once, with
@@ -303,6 +305,8 @@ unless it says inferred.
   domain changes nothing, and an update whose only member is such a list is
   `400 InvalidParameter` ("... Update volume requires at least one parameter to update."). An
   update that leaves `blockVolumeReplicas` out keeps the replica.
+- A create or update whose volume or replica cannot be saved leaves both as they were: a create
+  keeps no volume, and an update keeps the volume's fields, its `etag` and its replica.
 - `DeleteVolume` of a volume with a replica is `409 Conflict` ("Volume ... cannot be deleted while
   volume replication is enabled. Disable volume replication before deleting the volume."). The
   Terraform provider's delete sends no replica change, so a configuration removes the replica
@@ -320,7 +324,9 @@ unless it says inferred.
 - `ListBlockVolumeReplicas` needs `compartmentId`: without it the answer is
   `400 MissingParameter` with "Missing compartmentId" when `availabilityDomain` or
   `volumeGroupReplicaId` is given and "Missing Parameter" otherwise. Volume group replicas are not
-  emulated, so a `volumeGroupReplicaId` filter matches nothing.
+  emulated, so a `volumeGroupReplicaId` filter matches nothing. As the operation's contract in
+  the Go SDK has it, `displayName` matches exactly, `lifecycleState` in any case (`available`
+  lists the `AVAILABLE` replicas), and the `DISPLAYNAME` sort is case-sensitive (not probed).
 
 ## Wire notes
 

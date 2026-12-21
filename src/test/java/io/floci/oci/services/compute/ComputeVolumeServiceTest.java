@@ -2,6 +2,7 @@ package io.floci.oci.services.compute;
 
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
@@ -55,9 +56,9 @@ class ComputeVolumeServiceTest {
     private final InMemoryStorage<String, StoredVnicAttachment> vnicAttachments = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredBootVolume> bootVolumes = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredBootVolumeAttachment> bootVolumeAttachments = new InMemoryStorage<>();
-    private final InMemoryStorage<String, StoredVolume> volumes = new InMemoryStorage<>();
+    private final FailingSaves<StoredVolume> volumes = new FailingSaves<>();
     private final InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments = new InMemoryStorage<>();
-    private final InMemoryStorage<String, StoredBlockVolumeReplica> replicas = new InMemoryStorage<>();
+    private final FailingSaves<StoredBlockVolumeReplica> replicas = new FailingSaves<>();
     // The region requests address; a test switches it to read a replica where it lives.
     private String region = "us-ashburn-1";
 
@@ -839,5 +840,107 @@ class ComputeVolumeServiceTest {
 
         mock.clear();
         assertEquals(List.of(), replicas.scan(k -> true));
+    }
+
+    @Test
+    void aCreateWhoseReplicaCannotBeStoredKeepsNoVolume() {
+        replicas.failing = true;
+        assertThrows(StorageException.class, () -> mock.createVolume(replicated(PHX_AD)));
+        replicas.failing = false;
+
+        assertEquals(List.of(), volumes.scan(k -> true));
+        assertEquals(List.of(), replicas.scan(k -> true));
+    }
+
+    @Test
+    void anUpdateWhoseNewReplicaCannotBeStoredLeavesTheVolumeAsItWas() {
+        StoredVolume volume = mock.createVolume(volumeDetails());
+        String etag = volume.getEtag();
+        long size = volume.getSizeInGBs();
+
+        replicas.failing = true;
+        assertThrows(StorageException.class, () -> mock.updateVolume(volume.getId(), Map.of("displayName", "renamed",
+                "sizeInGBs", size + 100, "freeformTags", Map.of("k", "v"),
+                "blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD))), etag));
+        replicas.failing = false;
+
+        StoredVolume stored = mock.getVolume(volume.getId());
+        assertEquals(etag, stored.getEtag());
+        assertEquals("data", stored.getDisplayName());
+        assertEquals(size, stored.getSizeInGBs());
+        assertEquals(Map.of(), stored.getFreeformTags());
+        assertEquals(List.of(), replicas.scan(k -> true));
+    }
+
+    @Test
+    void anUpdateWhoseReplicaRemovalCannotBeStoredKeepsTheVolumeAndItsReplica() {
+        StoredVolume volume = mock.createVolume(replicated(PHX_AD));
+        StoredBlockVolumeReplica replica = mock.replicasOf(volume.getId()).get(0);
+        String etag = mock.getVolume(volume.getId()).getEtag();
+
+        replicas.failing = true;
+        assertThrows(StorageException.class, () -> mock.updateVolume(volume.getId(),
+                Map.of("displayName", "renamed", "blockVolumeReplicas", List.of()), etag));
+        replicas.failing = false;
+
+        StoredVolume stored = mock.getVolume(volume.getId());
+        assertEquals(etag, stored.getEtag());
+        assertEquals("data", stored.getDisplayName());
+        assertEquals(List.of(replica), mock.replicasOf(volume.getId()));
+    }
+
+    @Test
+    void anUpdateWhoseVolumeCannotBeStoredChangesNothing() {
+        StoredVolume volume = mock.createVolume(volumeDetails());
+        String etag = volume.getEtag();
+
+        volumes.failing = true;
+        assertThrows(StorageException.class, () -> mock.updateVolume(volume.getId(),
+                Map.of("displayName", "renamed", "blockVolumeReplicas", List.of(Map.of("availabilityDomain", PHX_AD))),
+                etag));
+        volumes.failing = false;
+
+        StoredVolume stored = mock.getVolume(volume.getId());
+        assertEquals(etag, stored.getEtag());
+        assertEquals("data", stored.getDisplayName());
+        assertEquals(List.of(), replicas.scan(k -> true));
+    }
+
+    @Test
+    void listingReplicasMatchesTheNameExactlyAndTheStateInAnyCaseAndSortsNamesCaseSensitively() {
+        for (String name : List.of("b-replica", "B-replica", "a-replica")) {
+            Map<String, Object> details = replicated(PHX_AD);
+            details.put("displayName", name);
+            mock.createVolume(details);
+        }
+        region = "us-phoenix-1";
+
+        assertEquals(List.of("b-replica"), names(mock.listBlockVolumeReplicas(COMPARTMENT, null, null, "b-replica",
+                null, null, null)));
+        assertEquals(List.of(), names(mock.listBlockVolumeReplicas(COMPARTMENT, null, null, "A-REPLICA",
+                null, null, null)));
+        assertEquals(3, mock.listBlockVolumeReplicas(COMPARTMENT, null, null, null, "available", null, null).size());
+        assertEquals(List.of("B-replica", "a-replica", "b-replica"), names(mock.listBlockVolumeReplicas(COMPARTMENT,
+                null, null, null, "Available", "DISPLAYNAME", "ASC")));
+        assertEquals(List.of("b-replica", "a-replica", "B-replica"), names(mock.listBlockVolumeReplicas(COMPARTMENT,
+                null, null, null, null, "DISPLAYNAME", "DESC")));
+    }
+
+    private static List<String> names(List<StoredBlockVolumeReplica> listed) {
+        return listed.stream().map(StoredBlockVolumeReplica::displayName).toList();
+    }
+
+    /** A store whose puts fail while {@code failing} is set, keeping the previous value as a failed save does. */
+    private static final class FailingSaves<V> extends InMemoryStorage<String, V> {
+
+        boolean failing;
+
+        @Override
+        public synchronized void put(String key, V value) {
+            if (failing) {
+                throw new StorageException("Simulated failed save of " + key);
+            }
+            super.put(key, value);
+        }
     }
 }

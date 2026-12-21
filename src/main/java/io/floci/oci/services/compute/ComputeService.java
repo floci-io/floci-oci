@@ -1501,7 +1501,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * for in {@code blockVolumeReplicas} is AVAILABLE at once too; OCI accepts one even in the volume's
      * own availability domain, unlike an update. A volume activated from a replica
      * ({@code sourceDetails} of type {@code blockVolumeReplica}) takes the replica's size; one made from
-     * a backup or another volume is not emulated.
+     * a backup or another volume is not emulated. A create whose replica cannot be stored keeps no
+     * volume either.
      */
     public synchronized StoredVolume createVolume(Map<String, Object> details) {
         Map<String, Object> d = details != null ? details : Map.of();
@@ -1557,8 +1558,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         volume.setEtag(Etags.newEtag());
         volumes.put(volume.getId(), volume);
         if (requestedReplicas != null) {
-            for (ReplicaRequest requested : requestedReplicas) {
-                addReplica(volume, requested, now);
+            // A volume has at most one replica, so a failed replica write is the only one: forgetting
+            // the volume leaves the store as it was before the create.
+            try {
+                for (ReplicaRequest requested : requestedReplicas) {
+                    addReplica(volume, requested, now);
+                }
+            } catch (RuntimeException e) {
+                throw undoing(e, () -> volumes.delete(volume.getId()));
             }
         }
         LOG.infov("createVolume {0} ({1}), {2} GB", volume.getDisplayName(), volume.getId(), String.valueOf(size));
@@ -1665,7 +1672,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /**
      * ListBlockVolumeReplicas: the replicas in this region. {@code compartmentId} is required, worded as
      * OCI words it: "Missing compartmentId" beside another filter, "Missing Parameter" with none.
-     * floci-oci has no volume group replicas, so a {@code volumeGroupReplicaId} matches nothing.
+     * floci-oci has no volume group replicas, so a {@code volumeGroupReplicaId} matches nothing. As the
+     * operation's contract has it (list_block_volume_replicas_request_response.go), {@code displayName}
+     * matches exactly, {@code lifecycleState} in any case, and the DISPLAYNAME sort is case-sensitive.
      */
     public synchronized List<StoredBlockVolumeReplica> listBlockVolumeReplicas(String compartmentId,
                                                                                String availabilityDomain,
@@ -1675,14 +1684,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                                                                                String sortBy, String sortOrder) {
         requireReplicaListCompartment(compartmentId, availabilityDomain, volumeGroupReplicaId);
         Comparator<StoredBlockVolumeReplica> order = order(sortBy, sortOrder, StoredBlockVolumeReplica::displayName,
-                StoredBlockVolumeReplica::timeCreated);
+                StoredBlockVolumeReplica::timeCreated, Comparator.naturalOrder());
         String region = ociContext.region();
         return replicas.scan(k -> true).stream()
                 .filter(r -> region.equals(r.region()) && compartmentId.equals(r.compartmentId()))
                 .filter(r -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(r.availabilityDomain()))
                 .filter(r -> volumeGroupReplicaId == null)
                 .filter(r -> displayName == null || displayName.equals(r.displayName()))
-                .filter(r -> lifecycleState == null || lifecycleState.equals(r.lifecycleState()))
+                .filter(r -> lifecycleState == null || lifecycleState.equalsIgnoreCase(r.lifecycleState()))
                 .sorted(order)
                 .toList();
     }
@@ -1723,7 +1732,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * the volume as it was before the update, with its old {@code etag}; the next read shows the change.
      * An update whose only member is an unchanged replica is 400, as on OCI. Also as on OCI, a replica
      * cannot be replaced in one update (409, checked first), and one added by an update cannot be in the
-     * volume's own domain (400) although a create accepts it there.
+     * volume's own domain (400) although a create accepts it there. An update that cannot be stored,
+     * the volume's or its replica's, leaves the volume and its replica as they were.
      */
     public synchronized VolumeAnswer updateVolume(String id, Map<String, Object> details, String ifMatch) {
         StoredVolume volume = getVolume(id);
@@ -1765,39 +1775,60 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (requestedReplicas != null && !replicasChange && d.keySet().stream().allMatch("blockVolumeReplicas"::equals)) {
             throw OciException.invalidParameter(NOTHING_TO_UPDATE);
         }
-        StoredVolume before = volume.copy();
+        // The stored volume is left untouched until the copy is saved, so a failed save changes nothing.
+        StoredVolume before = volume;
+        StoredVolume updated = volume.copy();
         if (displayName != null) {
-            volume.setDisplayName(displayName);
+            updated.setDisplayName(displayName);
         }
         if (freeformTags != null) {
-            volume.setFreeformTags(freeformTags);
+            updated.setFreeformTags(freeformTags);
         }
         if (definedTags != null) {
-            volume.setDefinedTags(definedTags);
+            updated.setDefinedTags(definedTags);
         }
         if (size != null) {
-            volume.setSizeInGBs(size);
+            updated.setSizeInGBs(size);
         }
         if (vpus != null) {
-            volume.setVpusPerGB(vpus);
+            updated.setVpusPerGB(vpus);
         }
         if (autoTune instanceof Boolean enabled) {
-            volume.setAutoTuneEnabled(enabled);
+            updated.setAutoTuneEnabled(enabled);
         }
-        volume.setEtag(Etags.newEtag());
-        volumes.put(id, volume);
+        updated.setEtag(Etags.newEtag());
+        volumes.put(id, updated);
         if (!replicasChange) {
-            return new VolumeAnswer(volume, current);
+            return new VolumeAnswer(updated, current);
         }
-        for (StoredBlockVolumeReplica replica : current) {
-            TenancyAwareStorageBackend.putIn(replicas, replicaPartition(replica), replica.id(),
-                    replica.withLifecycleState("TERMINATED"));
-        }
-        Instant now = clock.instant();
-        for (ReplicaRequest requested : requestedReplicas) {
-            addReplica(volume, requested, now);
+        // A replica cannot be replaced in one update, so this is one write, a removal or an addition:
+        // when it fails, putting the volume back leaves the store as the client last saw it.
+        try {
+            for (StoredBlockVolumeReplica replica : current) {
+                TenancyAwareStorageBackend.putIn(replicas, replicaPartition(replica), replica.id(),
+                        replica.withLifecycleState("TERMINATED"));
+            }
+            Instant now = clock.instant();
+            for (ReplicaRequest requested : requestedReplicas) {
+                addReplica(updated, requested, now);
+            }
+        } catch (RuntimeException e) {
+            throw undoing(e, () -> volumes.put(id, before));
         }
         return new VolumeAnswer(before, current);
+    }
+
+    /**
+     * {@code failure}, after {@code undo} has run: the write that failed is the one a client hears of,
+     * so a failed undo is kept as suppressed.
+     */
+    private static RuntimeException undoing(RuntimeException failure, Runnable undo) {
+        try {
+            undo.run();
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+        return failure;
     }
 
     private static boolean sameDomains(List<ReplicaRequest> requested, List<StoredBlockVolumeReplica> current) {
@@ -2843,11 +2874,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /** TIMECREATED sorts descending and DISPLAYNAME ascending unless sortOrder says otherwise. */
     private static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
                                            Function<T, String> created) {
+        return order(sortBy, sortOrder, name, created, String.CASE_INSENSITIVE_ORDER);
+    }
+
+    /** {@link #order}, with names compared by {@code names}. */
+    private static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
+                                           Function<T, String> created, Comparator<String> names) {
         ComputeRequests.requireEnum(sortBy, Set.of("TIMECREATED", "DISPLAYNAME"), "sortBy");
         ComputeRequests.requireEnum(sortOrder, Set.of("ASC", "DESC"), "sortOrder");
         boolean byName = "DISPLAYNAME".equals(sortBy);
         Comparator<T> order = byName
-                ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), String.CASE_INSENSITIVE_ORDER)
+                ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), names)
                 : Timestamps.byTime(created);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
         return descending ? order.reversed() : order;

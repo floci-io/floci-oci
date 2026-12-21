@@ -291,10 +291,12 @@ public class ComputeController {
 
     // ── Block volume replicas ──────────────────────────────────────────────────
 
+    /** GetBlockVolumeReplica, with its {@code etag} header (get_block_volume_replica_request_response.go). */
     @GET
     @Path("/blockVolumeReplicas/{blockVolumeReplicaId}")
     public Response getBlockVolumeReplica(@PathParam("blockVolumeReplicaId") String id) {
-        return Response.ok(blockVolumeReplicaWire(service.getBlockVolumeReplica(id))).build();
+        StoredBlockVolumeReplica replica = service.getBlockVolumeReplica(id);
+        return Response.ok(blockVolumeReplicaWire(replica)).header("etag", ComputeService.etagOf(replica)).build();
     }
 
     /** ListBlockVolumeReplicas: a bare array (list_block_volume_replicas_request_response.go). */

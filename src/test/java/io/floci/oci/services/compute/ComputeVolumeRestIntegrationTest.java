@@ -251,9 +251,10 @@ class ComputeVolumeRestIntegrationTest {
             .then().statusCode(404)
                 .header("opc-request-id", notNullValue())
                 .body("code", equalTo("NotAuthorizedOrNotFound"));
-        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+        String replicaEtag = given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
             .then().statusCode(200)
                 .header("opc-request-id", notNullValue())
+                .header("etag", notNullValue())
                 .body("id", equalTo(replicaId))
                 .body("availabilityDomain", equalTo(PHX_AD))
                 .body("blockVolumeId", equalTo(volumeId))
@@ -263,11 +264,21 @@ class ComputeVolumeRestIntegrationTest {
                 .body("sizeInGBs", equalTo(50))
                 .body("timeLastSynced", notNullValue())
                 .body("totalDataTransferredInGBs", equalTo(0))
-                .body("freeformTags.env", equalTo("it"));
+                .body("freeformTags.env", equalTo("it"))
+                .extract().header("etag");
+        given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(200).header("etag", equalTo(replicaEtag));
         given().header("Host", PHOENIX).queryParam("compartmentId", compartment).queryParam("availabilityDomain", PHX_AD)
                 .queryParam("displayName", "itreplica")
             .when().get("/20160918/blockVolumeReplicas")
             .then().statusCode(200).body("$", hasSize(1)).body("[0].id", equalTo(replicaId));
+        given().header("Host", PHOENIX).queryParam("compartmentId", compartment).queryParam("displayName", "itreplica")
+                .queryParam("lifecycleState", "available")
+            .when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(200).body("$", hasSize(1)).body("[0].id", equalTo(replicaId));
+        given().header("Host", PHOENIX).queryParam("compartmentId", compartment).queryParam("displayName", "ItReplica")
+            .when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(200).body("$", hasSize(0));
         given().queryParam("compartmentId", compartment).queryParam("displayName", "itreplica")
             .when().get("/20160918/blockVolumeReplicas")
             .then().statusCode(200).body("$", hasSize(0));
@@ -286,6 +297,8 @@ class ComputeVolumeRestIntegrationTest {
         Response created = createReplicated("itremove");
         String volumeId = created.path("id");
         String replicaId = created.path("blockVolumeReplicas[0].blockVolumeReplicaId");
+        String replicaEtag = given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
+            .then().statusCode(200).header("etag", notNullValue()).extract().header("etag");
 
         given().when().delete("/20160918/volumes/" + volumeId)
             .then().statusCode(409).body("code", equalTo("Conflict")).body("message", equalTo("Volume " + volumeId
@@ -319,7 +332,7 @@ class ComputeVolumeRestIntegrationTest {
         given().when().get("/20160918/volumes/" + volumeId)
             .then().statusCode(200).header("etag", not(etag)).body("blockVolumeReplicas", nullValue());
         given().header("Host", PHOENIX).when().get("/20160918/blockVolumeReplicas/" + replicaId)
-            .then().statusCode(200).body("lifecycleState", equalTo("TERMINATED"));
+            .then().statusCode(200).header("etag", not(replicaEtag)).body("lifecycleState", equalTo("TERMINATED"));
         given().when().delete("/20160918/volumes/" + volumeId).then().statusCode(204);
     }
 
