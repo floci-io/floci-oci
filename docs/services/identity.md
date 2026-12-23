@@ -203,7 +203,7 @@ checks the signature is `FLOCI_OCI_AUTH_SIGNATURE_VERIFICATION`:
 |---|---|---|
 | `off` (default) | parsed only | parsed only |
 | `known-keys` | an uploaded or trusted key must verify; an unknown key passes unverified | must verify against the token's `jwk` |
-| `strict` | the key must be uploaded or trusted, and verify | must verify against the token's `jwk` |
+| `strict` | the key must be uploaded or trusted, and verify | must have a trusted issuer, not be expired, and verify against the token's `jwk` |
 
 A request that fails gets `401 NotAuthenticated` with the standard error body and `opc-request-id`.
 The message is the catalog's ("The required authentication information was not provided or was
@@ -255,9 +255,12 @@ Neither is a CORS preflight: an `OPTIONS` request with `Origin` and `Access-Cont
   [Functions](functions.md#resource-principals) the same way; OKE workloads get none yet, and in
   `strict` mode a resource principal token minted elsewhere is refused. In `known-keys` mode a
   principal token is checked against its `jwk` only.
-- A user session token (`oci session authenticate`) is checked against its `jwk` only, in every mode.
-  Oracle's token issuer key is not available and floci-oci issues no session tokens, so the JWT's own
-  signature is **not** verified and anyone can mint one naming any tenancy.
+- A user session token (`oci session authenticate`) in `strict` mode: the JWT's own RS256 signature
+  must be by a key in `FLOCI_OCI_AUTH_TRUSTED_PUBLIC_KEYS`, and its `exp` must not have passed.
+  floci-oci issues no session tokens and Oracle's issuer key is not available, so a session from
+  `oci session authenticate` is refused with "the security token was not issued by a trusted key".
+  Use an API key, or sign the session token yourself with a trusted key. In `known-keys` mode it is
+  checked against its `jwk` only, so anyone can mint one naming any tenancy.
 
 SigV4 on the Amazon S3 Compatibility API follows the same mode, verified with the Customer Secret
 Key's stored secret: see [S3 Compatibility API authentication](object-storage.md#s3-compatibility-api-authentication).

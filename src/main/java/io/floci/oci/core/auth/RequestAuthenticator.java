@@ -31,12 +31,14 @@ import java.util.function.Function;
  *       through Identity, or listed in {@code trusted-public-keys}), must verify. An unknown API key
  *       passes unverified.</li>
  *   <li>{@code strict}: an API key must be known and verify, and an instance or resource principal
- *       security token must also be one floci-oci issued ({@link SecurityTokenAuthority}) and not be
- *       past its {@code exp}.</li>
+ *       security token must also be one floci-oci issued ({@link SecurityTokenAuthority}). floci-oci
+ *       issues no user session tokens, so one of those must be signed by a trusted public key. Neither
+ *       may be past its {@code exp}.</li>
  * </ul>
  *
  * A trusted public key verifies any keyId whose fingerprint is that key's, whatever tenancy and user it
- * names, so the first {@code UploadApiKey} of a strict emulator can be signed.
+ * names, so the first {@code UploadApiKey} of a strict emulator can be signed. Vouching for a session
+ * token of any tenancy and user gives its holder nothing more.
  */
 @ApplicationScoped
 public class RequestAuthenticator {
@@ -117,7 +119,7 @@ public class RequestAuthenticator {
             return Authentication.accepted(caller);
         }
         if (mode == SignatureVerificationMode.STRICT && caller.kind() == PrincipalKind.SECURITY_TOKEN) {
-            String rejection = principalTokenRejection(OciSignatureParser.securityToken(authorization).orElse(""));
+            String rejection = tokenRejection(OciSignatureParser.securityToken(authorization).orElse(""));
             if (rejection != null) {
                 return Authentication.rejected(rejection);
             }
@@ -141,16 +143,17 @@ public class RequestAuthenticator {
     }
 
     /**
-     * Why an instance or resource principal token is refused in {@code strict} mode, or null when it is
-     * not one or floci-oci issued it and it has not expired. A user session token is left to its
-     * {@code jwk} check: floci-oci issues none, so there is no issuer to check it against.
+     * Why a security token is refused in {@code strict} mode before its {@code jwk} is used, or null when
+     * its issuer is trusted and it has not expired. The {@code jwk} only proves who holds the session key:
+     * without the issuer's signature, anyone can name any tenancy and user beside a key of their own.
      */
-    private String principalTokenRejection(String token) {
-        if (!OciSignatureParser.isPrincipalToken(token)) {
-            return null;
-        }
-        if (!tokens.issued(token)) {
-            return "the security token was not issued by floci-oci";
+    private String tokenRejection(String token) {
+        if (OciSignatureParser.isPrincipalToken(token)) {
+            if (!tokens.issued(token)) {
+                return "the security token was not issued by floci-oci";
+            }
+        } else if (trustedKeys.values().stream().noneMatch(key -> SecurityTokenAuthority.signedBy(token, key))) {
+            return "the security token was not issued by a trusted key";
         }
         Optional<Long> expiry = OciSignatureParser.numericClaim(token, "exp");
         if (expiry.isEmpty()) {

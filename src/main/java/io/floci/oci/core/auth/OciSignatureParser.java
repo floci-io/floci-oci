@@ -36,7 +36,8 @@ import java.util.regex.Pattern;
  *
  * Only the structure is validated here. {@link RequestAuthenticator} verifies the signature when
  * {@code floci-oci.auth.signature-verification} is not {@code off}, and in {@code strict} mode also
- * checks that a principal token was issued by floci-oci ({@link SecurityTokenAuthority}).
+ * checks that a principal token was issued by floci-oci ({@link SecurityTokenAuthority}) and a user
+ * session token by a trusted public key.
  */
 public final class OciSignatureParser {
 

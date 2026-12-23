@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
@@ -64,13 +65,18 @@ public class SecurityTokenAuthority {
 
     /** Whether {@code jwt} carries a valid RS256 signature by floci-oci's token key. Claims are not checked. */
     public boolean issued(String jwt) {
+        return signedBy(jwt, keys().getPublic());
+    }
+
+    /** Whether {@code jwt} carries a valid RS256 signature by {@code issuer}. Claims are not checked. */
+    static boolean signedBy(String jwt, PublicKey issuer) {
         String[] segments = jwt == null ? new String[0] : jwt.split("\\.", -1);
         if (segments.length != 3) {
             return false;
         }
         try {
             Signature verifier = Signature.getInstance(SIGNATURE_ALGORITHM);
-            verifier.initVerify(keys().getPublic());
+            verifier.initVerify(issuer);
             verifier.update((segments[0] + "." + segments[1]).getBytes(StandardCharsets.US_ASCII));
             return verifier.verify(Base64.getUrlDecoder().decode(segments[2]));
         } catch (IllegalArgumentException | GeneralSecurityException e) {

@@ -1,5 +1,6 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.oci.core.auth.SignatureVerificationStrictIntegrationTest;
 import io.floci.oci.testing.OciRequestSigner;
 import io.floci.oci.testing.SecurityTokens;
 import io.quarkus.test.junit.QuarkusTest;
@@ -72,10 +73,11 @@ class OcirMountStrictDockerTest {
         return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
     }
 
-    /** A JSON request in the other tenancy, signed with a session token as {@code oci session} does. */
+    /** A JSON request in the other tenancy, signed with a session token that a trusted key issued. */
     private RequestSpecification asOtherTenancy(String method, String target, String body) {
-        String token = SecurityTokens.session(OTHER_TENANCY, "ocid1.user.oc1..mountsession",
-                (RSAPublicKey) sessionKey.getPublic());
+        String token = SecurityTokens.issuedSession(OTHER_TENANCY, "ocid1.user.oc1..mountsession",
+                (RSAPublicKey) sessionKey.getPublic(), Instant.now().plusSeconds(600),
+                SignatureVerificationStrictIntegrationTest.TRUSTED);
         Map<String, String> headers = OciRequestSigner.of("ST$" + token, sessionKey.getPrivate())
                 .sign(method, target, "localhost", Instant.now(), body.getBytes(StandardCharsets.UTF_8),
                         "application/json");
@@ -194,6 +196,8 @@ class OcirMountStrictDockerTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci-oci.auth.signature-verification", "strict",
+                    "floci-oci.auth.trusted-public-keys",
+                    SignatureVerificationStrictIntegrationTest.TRUSTED_PUBLIC.toString(),
                     "floci-oci.services.artifacts.mock", "false");
         }
     }

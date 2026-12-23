@@ -7,6 +7,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.PrivateKey;
+import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.Arrays;
@@ -47,6 +50,27 @@ public final class SecurityTokens {
         return jwt("{\"sub\":\"" + userId + "\",\"tenant\":\"" + tenancyId + "\",\"ttype\":\"login\","
                 + "\"iss\":\"authService.oracle.com\",\"aud\":\"oci\",\"iat\":1793000000,\"exp\":1793003600,"
                 + "\"jwk\":\"" + jwk + "\"}");
+    }
+
+    /** A session token bound to {@code sessionKey} and signed RS256 by {@code issuer}, expiring at {@code expiry}. */
+    public static String issuedSession(String tenancyId, String userId, RSAPublicKey sessionKey, Instant expiry,
+                                       PrivateKey issuer) {
+        Map<String, Object> claims = new LinkedHashMap<>();
+        claims.put("sub", userId);
+        claims.put("tenant", tenancyId);
+        claims.put("ttype", "login");
+        claims.put("exp", expiry.getEpochSecond());
+        claims.put("jwk", SecurityTokenAuthority.jwk(sessionKey));
+        String unsigned = unsigned(claims);
+        String signingInput = unsigned.substring(0, unsigned.lastIndexOf('.'));
+        try {
+            Signature signer = Signature.getInstance("SHA256withRSA");
+            signer.initSign(issuer);
+            signer.update(signingInput.getBytes(StandardCharsets.US_ASCII));
+            return signingInput + "." + URL.encodeToString(signer.sign());
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
