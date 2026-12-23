@@ -239,8 +239,10 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
 
     public synchronized StoredContainerRepository updateRepository(String repositoryId, Map<String, Object> body,
                                                                    String ifMatch) {
-        StoredContainerRepository r = getRepository(repositoryId);
-        Etags.checkIfMatch(ifMatch, r.getEtag());
+        StoredContainerRepository current = getRepository(repositoryId);
+        Etags.checkIfMatch(ifMatch, current.getEtag());
+        // Changed on a copy: a save that fails keeps the stored repository as it was.
+        StoredContainerRepository r = new StoredContainerRepository(current);
         Map<String, Object> b = body == null ? Map.of() : body;
         if (b.get("isPublic") instanceof Boolean isPublic) {
             r.setPublicRepository(isPublic);
@@ -274,8 +276,10 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
 
     public synchronized StoredContainerRepository changeCompartment(String repositoryId, String compartmentId,
                                                                     String ifMatch) {
-        StoredContainerRepository r = getRepository(repositoryId);
-        Etags.checkIfMatch(ifMatch, r.getEtag());
+        StoredContainerRepository current = getRepository(repositoryId);
+        Etags.checkIfMatch(ifMatch, current.getEtag());
+        // Changed on a copy: a save that fails keeps the stored repository as it was.
+        StoredContainerRepository r = new StoredContainerRepository(current);
         if (compartmentId == null || compartmentId.isBlank()) {
             throw OciException.missingParameter("compartmentId is required");
         }
@@ -298,8 +302,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                     repositoryId, digest);
             return;
         }
-        StoredContainerRepository r = current.get();
-        // Copy on write throughout: image reads walk these collections outside this lock.
+        // Copy on write throughout: image reads walk these collections outside this lock, and a save that
+        // fails keeps the stored repository as it was.
+        StoredContainerRepository r = new StoredContainerRepository(current.get());
         if (digest != null && !r.getPushedDigests().contains(digest)) {
             List<String> pushed = new ArrayList<>(r.getPushedDigests());
             pushed.add(digest);
@@ -525,6 +530,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * hid come back when they still point at it, and {@code version}, when given, is tagged onto it
      * in the registry. An immutable repository takes no new tag, as on a push, so a restore there
      * with {@code version} is {@code 409 Conflict}.
+     *
+     * <p>{@code version} is hidden before it is tagged, so a restore that then cannot be saved leaves the
+     * image DELETED with no visible tag on it, and the same restore can be tried again.
      */
     public synchronized Map<String, Object> restoreImage(String imageId, String version, String ifMatch) {
         Located found = locate(imageId);
@@ -543,7 +551,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         String digest = found.image().digest();
         if (version != null) {
-            tagManifest(found.repository(), digest, version);
+            tagHidden(found.repository().getId(), digest, version);
         }
         Set<String> restoredVersions = new TreeSet<>();
         StoredContainerRepository updated = update(found.repository().getId(), r -> {
@@ -607,6 +615,26 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         return v;
     }
 
+    /** Hides {@code version}, then tags the manifest with it; a failed tag brings back what was visible. */
+    private void tagHidden(String repositoryId, String digest, String version) {
+        StoredContainerRepository before = getRepository(repositoryId);
+        update(repositoryId, r -> {
+            Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
+            hidden.put(version, digest);
+            r.setHiddenTags(hidden);
+        });
+        try {
+            tagManifest(before, digest, version);
+        } catch (RuntimeException e) {
+            try {
+                repositories.put(repositoryId, before);
+            } catch (RuntimeException notSaved) {
+                e.addSuppressed(notSaved);
+            }
+            throw e;
+        }
+    }
+
     /** Points tag {@code version} at manifest {@code digest} by putting the manifest again under the tag. */
     private void tagManifest(StoredContainerRepository r, String digest, String version) {
         if (mock() || registry == null) {
@@ -638,7 +666,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     }
 
     private StoredContainerRepository update(String repositoryId, Consumer<StoredContainerRepository> change) {
-        StoredContainerRepository r = getRepository(repositoryId);
+        // Changed on a copy: a save that fails keeps the stored repository as it was.
+        StoredContainerRepository r = new StoredContainerRepository(getRepository(repositoryId));
         change.accept(r);
         repositories.put(repositoryId, r);
         return r;
@@ -656,7 +685,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         for (String child : image.childDigests()) {
             deleteManifest(r, child);
         }
-        repositories.get(r.getId()).ifPresent(stored -> {
+        repositories.get(r.getId()).ifPresent(current -> {
+            StoredContainerRepository stored = new StoredContainerRepository(current);
             List<String> pushed = new ArrayList<>(stored.getPushedDigests());
             pushed.remove(digest);
             pushed.removeAll(image.childDigests());
