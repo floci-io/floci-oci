@@ -154,6 +154,59 @@ class MonitoringRestIntegrationTest {
     }
 
     @Test
+    void alarmStatusAndHistoryFilters() {
+        String topicId = given().contentType("application/json")
+                .body(Map.of("name", "it-filters-" + System.nanoTime(), "compartmentId", compartment))
+            .when().post("/20181201/topics").then().statusCode(200).extract().path("topicId");
+        List<Map<String, Object>> datapoints = List.of(6, 5, 4, 3, 2).stream()
+                .map(minutes -> Map.<String, Object>of("value", 97, "timestamp",
+                        Instant.now().minus(Duration.ofMinutes(minutes)).toString()))
+                .toList();
+        given().contentType("application/json")
+                .body(Map.of("metricData", List.of(Map.of("namespace", "it_app", "compartmentId", compartment,
+                        "name", "Filtered", "datapoints", datapoints, "dimensions",
+                        Map.of("serviceName", "it-billing", "entityId", "ocid1.instance.oc1.iad.entity",
+                                "resourceId", "ocid1.instance.oc1.iad.resource")))))
+            .when().post("/20180401/metrics").then().statusCode(200).body("failedMetricsCount", equalTo(0));
+        String alarmId = given().contentType("application/json").body(alarmBody("Filtered[1m].max() > 90", topicId))
+            .when().post("/20180401/alarms").then().statusCode(200).extract().path("id");
+        await().atMost(Duration.ofSeconds(15)).until(() -> given().when()
+                .get("/20180401/alarms/" + alarmId + "/history")
+                .then().statusCode(200).extract().<Integer>path("entries.size()"), equalTo(2));
+
+        Map<String, String> matching = Map.of("serviceName", "it-billing",
+                "entityId", "ocid1.instance.oc1.iad.entity", "resourceId", "ocid1.instance.oc1.iad.resource");
+        matching.forEach((filter, value) -> {
+            given().queryParam("compartmentId", compartment).queryParam(filter, value)
+                .when().get("/20180401/alarms/status")
+                .then().statusCode(200).body("id", contains(alarmId));
+            given().queryParam("compartmentId", compartment).queryParam(filter, value + "-other")
+                .when().get("/20180401/alarms/status")
+                .then().statusCode(200).body("size()", equalTo(0));
+        });
+
+        String history = "/20180401/alarms/" + alarmId + "/history";
+        given().when().get(history).then().body("entries.historyType", everyItem(nullValue()));
+        given().queryParam("alarmHistorytype", "STATE_HISTORY").when().get(history)
+            .then().statusCode(200)
+                .body("entries.summary", contains("The alarm state is FIRING"))
+                .body("entries[0].timestampTriggered", nullValue());
+        given().queryParam("alarmHistorytype", "STATE_TRANSITION_HISTORY").queryParam("limit", 1).when().get(history)
+            .then().statusCode(200)
+                .header("opc-next-page", nullValue())
+                .body("entries.summary", contains("State transitioned from OK to Firing"))
+                .body("entries[0].timestampTriggered", notNullValue());
+        given().queryParam("alarmHistorytype", "STATE_HISTORY")
+                .queryParam("timestampLessThan", Instant.now().minus(Duration.ofHours(1)).toString())
+            .when().get(history).then().statusCode(200).body("entries.size()", equalTo(0));
+        given().queryParam("alarmHistorytype", "RULE_HISTORY").when().get(history)
+            .then().statusCode(200).body("alarmId", equalTo(alarmId)).body("entries.size()", equalTo(0));
+        given().queryParam("alarmHistorytype", "NOPE").when().get(history)
+            .then().statusCode(400).header("opc-request-id", notNullValue())
+                .body("code", equalTo("InvalidParameter"));
+    }
+
+    @Test
     void alarmCrudAndSuppressions() {
         String streamId = given().contentType("application/json")
                 .body(Map.of("name", "it-alarm-stream-" + System.nanoTime(), "partitions", 1, "compartmentId", compartment))

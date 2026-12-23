@@ -201,15 +201,21 @@ public class MonitoringController {
                                      @QueryParam("compartmentIdInSubtree") Boolean inSubtree,
                                      @QueryParam("displayName") String displayName,
                                      @QueryParam("resourceId") String resourceId,
+                                     @QueryParam("serviceName") String serviceName,
+                                     @QueryParam("entityId") String entityId,
                                      @QueryParam("status") String status,
                                      @QueryParam("sortBy") String sortBy, @QueryParam("sortOrder") String sortOrder,
                                      @QueryParam("limit") Integer limit, @QueryParam("page") String page) {
         requireCompartment(compartmentId);
         Instant now = Instant.now();
+        Map<String, String> dimensions = new LinkedHashMap<>();
+        dimensions.put("resourceId", resourceId);
+        dimensions.put("serviceName", serviceName);
+        dimensions.put("entityId", entityId);
+        dimensions.values().removeIf(Objects::isNull);
         List<Map<String, Object>> items = new ArrayList<>();
         for (StoredAlarm alarm : service.listAlarms(compartmentId, inSubtree, displayName, null, null, null)) {
-            if (resourceId != null && alarm.getStreams().values().stream()
-                    .noneMatch(s -> resourceId.equals(MonitoringService.asMap(s.get("dimensions")).get("resourceId")))) {
+            if (!evaluator.watches(alarm, dimensions)) {
                 continue;
             }
             String current = evaluator.suspended(alarm, now) ? "SUSPENDED" : alarm.getStatus();
@@ -246,14 +252,20 @@ public class MonitoringController {
                                     @QueryParam("timestampGreaterThanOrEqualTo") String from,
                                     @QueryParam("timestampLessThan") String until,
                                     @QueryParam("limit") Integer limit, @QueryParam("page") String page) {
+        if (type != null && !AlarmEvaluator.HISTORY_TYPES.contains(type)) {
+            throw OciException.invalidParameter("alarmHistorytype must be one of " + AlarmEvaluator.HISTORY_TYPES);
+        }
         StoredAlarm alarm = service.getAlarm(alarmId);
         Instant start = from == null ? null : MonitoringService.parseTime(from, "timestampGreaterThanOrEqualTo");
         Instant end = until == null ? null : MonitoringService.parseTime(until, "timestampLessThan");
         List<Map<String, Object>> entries = new ArrayList<>();
         for (Map<String, Object> entry : alarm.getHistory()) {
             Instant at = Instant.parse(String.valueOf(entry.get("timestamp")));
-            if ((start == null || !at.isBefore(start)) && (end == null || at.isBefore(end))) {
-                entries.add(entry);
+            if ((type == null || type.equals(AlarmEvaluator.historyType(entry)))
+                    && (start == null || !at.isBefore(start)) && (end == null || at.isBefore(end))) {
+                Map<String, Object> wire = new LinkedHashMap<>(entry);
+                wire.remove(AlarmEvaluator.HISTORY_TYPE);
+                entries.add(wire);
             }
         }
         // Newest first.

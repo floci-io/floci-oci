@@ -226,7 +226,12 @@ class MonitoringServiceTest {
         StoredAlarm firing = service.getAlarm(alarm.getId());
         assertEquals("FIRING", firing.getStatus());
         assertEquals("CRITICAL", firing.getFiringSeverity());
-        assertEquals(1, firing.getHistory().size());
+        assertEquals(List.of("The alarm state is FIRING", "State transitioned from OK to Firing"),
+                firing.getHistory().stream().map(entry -> entry.get("summary")).toList());
+        assertEquals(List.of("STATE_HISTORY", "STATE_TRANSITION_HISTORY"),
+                firing.getHistory().stream().map(AlarmEvaluator::historyType).toList());
+        assertFalse(firing.getHistory().get(0).containsKey("timestampTriggered"));
+        assertEquals("STATE_TRANSITION_HISTORY", AlarmEvaluator.historyType(Map.of("summary", "stored before types")));
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(notifications).publishInternal(eq(TOPIC), eq("high cpu"), message.capture(), eq("application/json"));
         assertTrue(message.getValue().contains("\"type\":\"OK_TO_FIRING\""), message.getValue());
@@ -245,6 +250,49 @@ class MonitoringServiceTest {
         evaluator.evaluate(service.getAlarm(alarm.getId()), now.plus(3, ChronoUnit.MINUTES));
         Map<String, Object> recovered = streamState(service.getAlarm(alarm.getId()), Map.of("host", "a"));
         assertEquals("OK", recovered.get("status"));
+    }
+
+    private static Map<String, Object> metric(Map<String, String> dimensions, Instant at, double value) {
+        Map<String, Object> metric = metric("unused", at, value);
+        metric.put("dimensions", dimensions);
+        return metric;
+    }
+
+    @Test
+    void anAlarmWatchesTheStreamsItsQuerySelectsWhetherOrNotTheyFire() {
+        StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m]{tier = \"web\"}.groupBy(tier).max() > 80"));
+        post(metric(Map.of("tier", "web", "serviceName", "billing", "entityId", "one"), minutesAgo(4), 5),
+                metric(Map.of("tier", "web", "serviceName", "search", "entityId", "two"), minutesAgo(4), 5),
+                metric(Map.of("tier", "db", "serviceName", "ledger"), minutesAgo(4), 5));
+
+        for (double value : new double[]{5, 95}) {
+            post(metric(Map.of("tier", "web", "serviceName", "billing", "entityId", "one"), minutesAgo(4), value));
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now);
+            StoredAlarm stored = service.getAlarm(alarm.getId());
+            assertEquals(value > 80 ? "FIRING" : "OK", stored.getStatus());
+            assertTrue(evaluator.watches(stored, Map.of()));
+            assertTrue(evaluator.watches(stored, Map.of("serviceName", "billing", "entityId", "one")));
+            assertFalse(evaluator.watches(stored, Map.of("serviceName", "billing", "entityId", "two")),
+                    "one stream must have both");
+            assertFalse(evaluator.watches(stored, Map.of("serviceName", "ledger")), "the query leaves it out");
+        }
+    }
+
+    @Test
+    void anAlarmKeepsItsLatestThousandTransitions() {
+        StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
+        post(metric("a", minutesAgo(4), 95));
+        // Each round fires at now and clears two minutes later, when the point has left the window.
+        for (int i = 0; i < AlarmEvaluator.MAX_STATE_CHANGES / 2 + 1; i++) {
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now);
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now.plus(2, ChronoUnit.MINUTES));
+        }
+
+        List<String> types = service.getAlarm(alarm.getId()).getHistory().stream()
+                .map(AlarmEvaluator::historyType).toList();
+        assertEquals(AlarmEvaluator.MAX_STATE_CHANGES,
+                types.stream().filter("STATE_TRANSITION_HISTORY"::equals).count());
+        assertEquals(2 * AlarmEvaluator.MAX_STATE_CHANGES, types.size());
     }
 
     @Test

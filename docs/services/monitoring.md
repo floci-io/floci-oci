@@ -114,8 +114,14 @@ Alarm messages follow Oracle's [alarm message format](https://docs.oracle.com/ia
 - **Per stream:** with `isNotificationsPerMetricDimensionEnabled`, each metric stream gets its
   own messages.
 
-ListAlarmsStatus reports `OK`, `FIRING` or `SUSPENDED`. GetAlarmHistory lists state changes,
-newest first. RetrieveDimensionStates lists each tracked stream.
+ListAlarmsStatus reports `OK`, `FIRING` or `SUSPENDED`. Its `resourceId`, `serviceName` and
+`entityId` filters keep the alarms whose query selects a metric stream, firing or not, with exactly
+those values in the dimensions of those names; one stream must have them all. RetrieveDimensionStates
+lists each stream that has fired.
+
+GetAlarmHistory lists entries newest first. Each state change adds a `STATE_HISTORY` entry and a
+`STATE_TRANSITION_HISTORY` entry, and `alarmHistorytype` returns one kind only. The latest 1000 state
+changes are kept.
 
 ## Suppressions
 
@@ -149,6 +155,8 @@ These are floci-oci's choices where Oracle's documentation is silent:
 - The aggregation window `(t - interval, t]`.
 - `rate()` and `increment()` are worked out inside one window.
 - The system-generated `alarmSummary` text.
+- The dimension names behind the `serviceName` and `entityId` filters, taken from the parameter names.
+- A `STATE_HISTORY` entry is recorded when the state changes, not at every evaluation.
 - The 14 day retention.
 - Where the absence detection period starts: one interval after the stream's last data point.
 - A dimension name in a filter is any name ingestion accepts (printable ASCII without spaces), ended by
@@ -161,6 +169,6 @@ Not emulated:
 - The `ONS_OPTIMIZED` layout, which is sent as `RAW`.
 - Evaluation of recurrence `suppressionConditions`: a suppression with conditions applies
   across its whole window.
-- The `serviceName` and `entityId` filters of ListAlarmsStatus.
+- Rule history: `RULE_HISTORY` and `RULE_TRANSITION_HISTORY` return no entries.
 - Service metrics: only custom metrics exist.
 - Gzip-encoded PostMetricData bodies.

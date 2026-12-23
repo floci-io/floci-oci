@@ -56,7 +56,15 @@ public class AlarmEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AlarmEvaluator.class);
     private static final Duration MINUTE = Duration.ofMinutes(1);
-    static final int MAX_HISTORY = 1000;
+    /** The latest state changes an alarm keeps; each is a state entry and a transition entry. */
+    static final int MAX_STATE_CHANGES = 1000;
+    /** The key a stored history entry keeps its type under; it is not part of the wire entry. */
+    static final String HISTORY_TYPE = "historyType";
+    private static final String STATE_HISTORY = "STATE_HISTORY";
+    private static final String STATE_TRANSITION_HISTORY = "STATE_TRANSITION_HISTORY";
+    /** {@code GetAlarmHistoryAlarmHistorytypeEnum}; floci-oci records no rule history. */
+    static final List<String> HISTORY_TYPES = List.of(STATE_HISTORY, STATE_TRANSITION_HISTORY, "RULE_HISTORY",
+            "RULE_TRANSITION_HISTORY");
 
     private final MonitoringService service;
     private final EmulatorConfig config;
@@ -152,6 +160,29 @@ public class AlarmEvaluator {
         }
     }
 
+    /** The metric streams of the alarm's compartments, namespace and resource group, before its queries narrow them. */
+    private List<StoredMetricStream> metricStreams(Map<String, Object> spec) {
+        return service.streams((String) spec.get("metricCompartmentId"),
+                Boolean.TRUE.equals(spec.get("metricCompartmentIdInSubtree")), (String) spec.get("namespace"),
+                (String) spec.get("resourceGroup"));
+    }
+
+    /**
+     * Whether one stream the alarm watches has every one of {@code dimensions}: a metric stream one of its
+     * queries selects, firing or not, or a stream whose state it still keeps after its metric expired.
+     */
+    boolean watches(StoredAlarm alarm, Map<String, String> dimensions) {
+        if (dimensions.isEmpty() || alarm.getStreams().values().stream().anyMatch(state ->
+                MonitoringService.asMap(state.get("dimensions")).entrySet().containsAll(dimensions.entrySet()))) {
+            return true;
+        }
+        List<StoredMetricStream> matching = metricStreams(alarm.getSpec()).stream()
+                .filter(stream -> stream.getDimensions().entrySet().containsAll(dimensions.entrySet())).toList();
+        return !matching.isEmpty() && rules(alarm.getSpec()).stream()
+                .flatMap(rule -> Mql.parse((String) rule.get("query")).terms().stream())
+                .anyMatch(term -> matching.stream().anyMatch(s -> MetricQueryEngine.selects(term.metric(), s)));
+    }
+
     /** Computes the new state into {@code alarm} and the messages into {@code outgoing}; false when unchanged. */
     private boolean evaluate(StoredAlarm alarm, Instant now, List<Outgoing> outgoing) {
         Map<String, Object> spec = alarm.getSpec();
@@ -170,9 +201,7 @@ public class AlarmEvaluator {
                 ? MonitoringService.isoDuration(s, "evaluationSlackDuration") : Duration.ofMinutes(3);
         long evaluatedAt = Math.floorDiv(now.minus(slack).toEpochMilli(), MINUTE.toMillis()) * MINUTE.toMillis();
 
-        List<StoredMetricStream> streams = service.streams((String) spec.get("metricCompartmentId"),
-                Boolean.TRUE.equals(spec.get("metricCompartmentIdInSubtree")), (String) spec.get("namespace"),
-                (String) spec.get("resourceGroup"));
+        List<StoredMetricStream> streams = metricStreams(spec);
         List<StoredAlarmSuppression> dimensionSuppressions = dimensionSuppressions(alarm, now);
         Map<String, Map<String, Object>> previous = alarm.getStreams();
 
@@ -243,7 +272,9 @@ public class AlarmEvaluator {
             if ("FIRING".equals(after)) {
                 alarm.setTimestampTriggered(now.toString());
             }
-            history(alarm, now, "The alarm state changed from " + before + " to " + after + ".");
+            history(alarm, now, STATE_HISTORY, "The alarm state is " + after);
+            history(alarm, now, STATE_TRANSITION_HISTORY, "State transitioned from " + stateName(before)
+                    + " to " + stateName(after));
         }
         if (perDimension) {
             // Each stream keeps its own repeat deadline, so one stream changing never delays another's reminder.
@@ -434,14 +465,31 @@ public class AlarmEvaluator {
         return every != null && now.toEpochMilli() - alarm.getLastNotified() >= every.toMillis();
     }
 
-    private static void history(StoredAlarm alarm, Instant now, String summary) {
+    /**
+     * The GetAlarmHistory type of a stored entry. Every entry stored before types were kept records a
+     * state transition.
+     */
+    static String historyType(Map<String, Object> entry) {
+        return entry.get(HISTORY_TYPE) instanceof String type ? type : STATE_TRANSITION_HISTORY;
+    }
+
+    /** A state as Oracle's transition example spells it: {@code State transitioned from OK to Firing}. */
+    private static String stateName(String status) {
+        return "FIRING".equals(status) ? "Firing" : status;
+    }
+
+    private static void history(StoredAlarm alarm, Instant now, String type, String summary) {
         Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put(HISTORY_TYPE, type);
         entry.put("alarmSummary", summary(alarm));
         entry.put("summary", summary);
         entry.put("timestamp", now.toString());
-        entry.put("timestampTriggered", alarm.getTimestampTriggered());
+        // AlarmHistoryEntry: "Available for state transition entries only".
+        if (STATE_TRANSITION_HISTORY.equals(type)) {
+            entry.put("timestampTriggered", alarm.getTimestampTriggered());
+        }
         alarm.getHistory().add(entry);
-        while (alarm.getHistory().size() > MAX_HISTORY) {
+        while (alarm.getHistory().size() > 2 * MAX_STATE_CHANGES) {
             alarm.getHistory().remove(0);
         }
     }
