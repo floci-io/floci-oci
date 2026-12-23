@@ -188,23 +188,21 @@ copy_busybox_to_ocir() {
 
     # Pods run on the k3s node, so the image is the node's architecture, not this container's.
     # The cluster is ACTIVE once its API answers, which can be before the node has registered.
-    local arch="" attempt=0
+    local arch="" deadline=$((SECONDS + 150))
     until [ -n "$arch" ]; do
         arch="$(env KUBECONFIG="$kubeconfig" kubectl get nodes --request-timeout=30s \
             -o jsonpath='{.items[0].status.nodeInfo.architecture}' 2>/dev/null || true)"
         [ -n "$arch" ] && break
-        attempt=$((attempt + 1))
-        [ "$attempt" -le 60 ] || { echo "no k3s node registered" >&2; return 1; }
+        [ "$SECONDS" -lt "$deadline" ] || { echo "no k3s node registered" >&2; return 1; }
         sleep 2
     done
     ocir_login "$namespace"
     copy_busybox_to_ocir "$namespace/$repository" 1 "$arch"
 
     # The controllers create the default service account a pod needs a little after the API answers.
-    local i=0
+    deadline=$((SECONDS + 150))
     until env KUBECONFIG="$kubeconfig" kubectl get serviceaccount default --request-timeout=30s > /dev/null 2>&1; do
-        i=$((i + 1))
-        [ "$i" -le 60 ] || { echo "no default service account" >&2; return 1; }
+        [ "$SECONDS" -lt "$deadline" ] || { echo "no default service account" >&2; return 1; }
         sleep 2
     done
     # k3s's containerd pulls the OCIR reference through the registries.yaml mirror floci-oci

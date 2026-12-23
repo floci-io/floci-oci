@@ -17,19 +17,31 @@ _common_setup() {
     fi
 }
 
+# The longest a CLI command may take. The CLI's own --wait-for-state gives up only after 20 minutes,
+# the whole CI job. BATS_TEST_TIMEOUT does not help: bats kills the test's direct children, and
+# what `run` and $(...) started lives on and keeps bats waiting.
+OCI_COMMAND_LIMIT=330
+
+# oci_limited <oci args...>: the CLI against the emulator, stopped at OCI_COMMAND_LIMIT. macOS has
+# no `timeout`, so a host-local run there has no limit.
+oci_limited() {
+    local limit=()
+    if command -v timeout > /dev/null; then limit=(timeout --kill-after=10 "$OCI_COMMAND_LIMIT"); fi
+    ${limit[@]+"${limit[@]}"} oci --endpoint "$ENDPOINT" --config-file "$OCI_CLI_CONFIG_FILE" \
+        --output json --no-retry --connection-timeout 5 --read-timeout 90 "$@"
+}
+
 # For bats `run`: folds stderr into stdout so error-path tests can match the
 # service error code in $output. --config-file isolates from ~/.oci/config;
 # --endpoint routes every client (and satisfies the CLI's endpoint-required
 # gate for kms, streaming and functions-invoke); --no-retry fails fast.
 oci_cmd() {
-    oci --endpoint "$ENDPOINT" --config-file "$OCI_CLI_CONFIG_FILE" \
-        --output json --no-retry --connection-timeout 5 --read-timeout 90 "$@" 2>&1
+    oci_limited "$@" 2>&1
 }
 
 # For command substitution: stderr discarded so stdout stays pure JSON for jq.
 oci_json() {
-    oci --endpoint "$ENDPOINT" --config-file "$OCI_CLI_CONFIG_FILE" \
-        --output json --no-retry --connection-timeout 5 --read-timeout 90 "$@" 2>/dev/null
+    oci_limited "$@" 2>/dev/null
 }
 
 # jq over the last `run` output.
@@ -42,16 +54,16 @@ unique_name() {
 }
 
 # wait_for_state <expected> <jq-filter> <timeout-seconds> <oci args...>
-# Polls `oci_json <args>` until the filtered value equals <expected>.
+# Polls `oci_json <args>` until the filtered value equals <expected>. The time each call takes
+# counts: one that never gets an answer holds for its 90 second read timeout.
 wait_for_state() {
     local expected="$1" filter="$2" timeout="$3"
     shift 3
-    local elapsed=0 state=""
-    while [ "$elapsed" -lt "$timeout" ]; do
+    local deadline=$((SECONDS + timeout)) state=""
+    while [ "$SECONDS" -lt "$deadline" ]; do
         state="$(oci_json "$@" | jq -r "$filter" 2>/dev/null || true)"
         [ "$state" = "$expected" ] && return 0
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     echo "timed out after ${timeout}s waiting for $expected (last state: $state)" >&2
     return 1

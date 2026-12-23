@@ -54,13 +54,12 @@ teardown_file() {
     [ "$status" -eq 0 ]
     [ "$(json_get '.data.items[0].id')" = "$container_id" ]
 
-    local logs="" elapsed=0
-    while [[ "$logs" != *hello-from-cli* ]] && [ "$elapsed" -lt 30 ]; do
+    local logs="" deadline=$((SECONDS + 60))
+    while [[ "$logs" != *hello-from-cli* ]] && [ "$SECONDS" -lt "$deadline" ]; do
         oci_cmd container-instances container retrieve-logs --container-id "$container_id" \
             --file "$BATS_TEST_TMPDIR/logs.txt" > /dev/null
         logs="$(cat "$BATS_TEST_TMPDIR/logs.txt" 2>/dev/null || true)"
         sleep 1
-        elapsed=$((elapsed + 1))
     done
     [[ "$logs" == *hello-from-cli* ]]
 }

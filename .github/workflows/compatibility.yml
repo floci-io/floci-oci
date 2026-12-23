@@ -92,6 +92,10 @@ jobs:
     needs: build-native
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    env:
+      # The build summary asks the Docker daemon for the build record when the job ends. When the
+      # daemon is stuck that never returns, the job is killed, and its log is lost.
+      DOCKER_BUILD_SUMMARY: 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +143,9 @@ jobs:
           sparse-checkout: compatibility-tests
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Removing the builder also waits on the daemon, and the runner is thrown away anyway.
+          cleanup: false
 
       - name: Build test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -154,6 +161,8 @@ jobs:
 
       - name: Run tests
         id: tests
+        # Below the job's limit, so a stuck suite fails here and the steps after it still run.
+        timeout-minutes: 12
         run: |
           mkdir -p test-results
           docker run --rm --network compat-net \
@@ -167,9 +176,10 @@ jobs:
         with:
           paths: test-results/*.xml
 
-      - name: Dump floci-oci logs
+      - name: Dump the emulator and Docker state
         if: failure()
-        run: docker logs floci-oci
+        timeout-minutes: 5
+        run: compatibility-tests/dump-docker-state.sh
 
   # Opt-in (workflow_dispatch with strict: true): the same native image with
   # signature-verification=strict and require-signature=true. A key pair made here is the one
@@ -180,6 +190,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.strict
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    env:
+      # The build summary asks the Docker daemon for the build record when the job ends. When the
+      # daemon is stuck that never returns, the job is killed, and its log is lost.
+      DOCKER_BUILD_SUMMARY: 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -239,6 +253,9 @@ jobs:
           sparse-checkout: compatibility-tests
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Removing the builder also waits on the daemon, and the runner is thrown away anyway.
+          cleanup: false
 
       - name: Build test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -250,6 +267,8 @@ jobs:
 
       - name: Run tests
         id: tests
+        # Below the job's limit, so a stuck suite fails here and the steps after it still run.
+        timeout-minutes: 12
         run: |
           mkdir -p test-results
           docker run --rm --network compat-net \
@@ -266,6 +285,7 @@ jobs:
         with:
           paths: test-results/*.xml
 
-      - name: Dump floci-oci logs
+      - name: Dump the emulator and Docker state
         if: failure()
-        run: docker logs floci-oci
+        timeout-minutes: 5
+        run: compatibility-tests/dump-docker-state.sh
