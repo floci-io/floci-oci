@@ -226,7 +226,12 @@ class MonitoringServiceTest {
         StoredAlarm firing = service.getAlarm(alarm.getId());
         assertEquals("FIRING", firing.getStatus());
         assertEquals("CRITICAL", firing.getFiringSeverity());
-        assertEquals(1, firing.getHistory().size());
+        assertEquals(List.of("The alarm state is FIRING", "State transitioned from OK to Firing"),
+                firing.getHistory().stream().map(entry -> entry.get("summary")).toList());
+        assertEquals(List.of("STATE_HISTORY", "STATE_TRANSITION_HISTORY"),
+                firing.getHistory().stream().map(AlarmEvaluator::historyType).toList());
+        assertFalse(firing.getHistory().get(0).containsKey("timestampTriggered"));
+        assertEquals("STATE_TRANSITION_HISTORY", AlarmEvaluator.historyType(Map.of("summary", "stored before types")));
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(notifications).publishInternal(eq(TOPIC), eq("high cpu"), message.capture(), eq("application/json"));
         assertTrue(message.getValue().contains("\"type\":\"OK_TO_FIRING\""), message.getValue());

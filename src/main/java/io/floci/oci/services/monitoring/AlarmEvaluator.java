@@ -57,6 +57,13 @@ public class AlarmEvaluator {
     private static final Logger LOG = Logger.getLogger(AlarmEvaluator.class);
     private static final Duration MINUTE = Duration.ofMinutes(1);
     static final int MAX_HISTORY = 1000;
+    /** The key a stored history entry keeps its type under; it is not part of the wire entry. */
+    static final String HISTORY_TYPE = "historyType";
+    private static final String STATE_HISTORY = "STATE_HISTORY";
+    private static final String STATE_TRANSITION_HISTORY = "STATE_TRANSITION_HISTORY";
+    /** {@code GetAlarmHistoryAlarmHistorytypeEnum}; floci-oci records no rule history. */
+    static final List<String> HISTORY_TYPES = List.of(STATE_HISTORY, STATE_TRANSITION_HISTORY, "RULE_HISTORY",
+            "RULE_TRANSITION_HISTORY");
 
     private final MonitoringService service;
     private final EmulatorConfig config;
@@ -243,7 +250,9 @@ public class AlarmEvaluator {
             if ("FIRING".equals(after)) {
                 alarm.setTimestampTriggered(now.toString());
             }
-            history(alarm, now, "The alarm state changed from " + before + " to " + after + ".");
+            history(alarm, now, STATE_HISTORY, "The alarm state is " + after);
+            history(alarm, now, STATE_TRANSITION_HISTORY, "State transitioned from " + stateName(before)
+                    + " to " + stateName(after));
         }
         if (perDimension) {
             // Each stream keeps its own repeat deadline, so one stream changing never delays another's reminder.
@@ -434,12 +443,29 @@ public class AlarmEvaluator {
         return every != null && now.toEpochMilli() - alarm.getLastNotified() >= every.toMillis();
     }
 
-    private static void history(StoredAlarm alarm, Instant now, String summary) {
+    /**
+     * The GetAlarmHistory type of a stored entry. Every entry stored before types were kept records a
+     * state transition.
+     */
+    static String historyType(Map<String, Object> entry) {
+        return entry.get(HISTORY_TYPE) instanceof String type ? type : STATE_TRANSITION_HISTORY;
+    }
+
+    /** A state as Oracle's transition example spells it: {@code State transitioned from OK to Firing}. */
+    private static String stateName(String status) {
+        return "FIRING".equals(status) ? "Firing" : status;
+    }
+
+    private static void history(StoredAlarm alarm, Instant now, String type, String summary) {
         Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put(HISTORY_TYPE, type);
         entry.put("alarmSummary", summary(alarm));
         entry.put("summary", summary);
         entry.put("timestamp", now.toString());
-        entry.put("timestampTriggered", alarm.getTimestampTriggered());
+        // AlarmHistoryEntry: "Available for state transition entries only".
+        if (STATE_TRANSITION_HISTORY.equals(type)) {
+            entry.put("timestampTriggered", alarm.getTimestampTriggered());
+        }
         alarm.getHistory().add(entry);
         while (alarm.getHistory().size() > MAX_HISTORY) {
             alarm.getHistory().remove(0);
