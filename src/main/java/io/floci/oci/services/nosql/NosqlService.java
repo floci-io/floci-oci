@@ -13,6 +13,7 @@ import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
+import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.nosql.ddl.NosqlDdlParser;
@@ -35,6 +36,7 @@ import io.floci.oci.services.nosql.query.NosqlQueryEvaluator;
 import io.floci.oci.services.nosql.query.NosqlQueryParser;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
+import io.floci.oci.services.nosql.query.NosqlTimestamps;
 import io.floci.oci.services.nosql.query.NosqlTokenizer.Token;
 import io.floci.oci.services.nosql.query.NosqlTokens;
 import io.quarkus.runtime.StartupEvent;
@@ -53,13 +55,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -90,7 +85,6 @@ public class NosqlService implements CompartmentUsage, Resettable {
     private static final int ON_DEMAND_STORAGE_GB = 25;
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,255}");
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
-    private static final int ISO_DATE_LENGTH = "uuuu-MM-dd".length();
 
     private final StorageBackend<String, StoredNosqlTable> tables;
     private final StorageBackend<String, StoredNosqlRow> rows;
@@ -112,6 +106,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 new TypeReference<Map<String, StoredNosqlTable>>() {});
         this.rows = storageFactory.create("nosql", "nosql-rows.json",
                 new TypeReference<Map<String, StoredNosqlRow>>() {});
+        storageFactory.afterLoad(this::rekeyTimestampRows);
     }
 
     NosqlService(StorageBackend<String, StoredNosqlTable> tables, StorageBackend<String, StoredNosqlRow> rows,
@@ -131,6 +126,61 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 .storageKey("nosql")
                 .resourceClasses(NosqlController.class, NosqlRowsController.class, NosqlDriverController.class)
                 .build());
+    }
+
+    /**
+     * Moves rows saved under the text of a TIMESTAMP key to the key of its instant, so state from
+     * before that change is still found. When several spellings of one key were saved as separate
+     * rows, the last one written is kept.
+     *
+     * @return the number of old keys removed
+     */
+    synchronized int rekeyTimestampRows() {
+        long now = clock.millis();
+        int moved = 0;
+        for (Map.Entry<String, Map<String, StoredNosqlRow>> partition
+                : TenancyAwareStorageBackend.entriesByPartition(rows).entrySet()) {
+            Map<String, StoredNosqlRow> updates = new LinkedHashMap<>();
+            List<String> oldKeys = new ArrayList<>();
+            partition.getValue().forEach((key, row) -> {
+                Optional<String> primaryKey = TenancyAwareStorageBackend.getIn(tables, partition.getKey(),
+                        row.getTableId()).flatMap(table -> timestampKey(table, row));
+                if (primaryKey.isEmpty() || primaryKey.get().equals(row.getPrimaryKey())) {
+                    return;
+                }
+                oldKeys.add(key);
+                String newKey = rowKey(row.getTableId(), primaryKey.get());
+                StoredNosqlRow other = updates.getOrDefault(newKey, partition.getValue().get(newKey));
+                if (other == null || other.expiredAt(now)
+                        || !row.expiredAt(now) && Timestamps.compare(row.getTimeModified(), other.getTimeModified()) > 0) {
+                    updates.put(newKey, copyOf(row, primaryKey.get(), row.getValue()));
+                }
+            });
+            if (!oldKeys.isEmpty()) {
+                // The new keys first: a stop in between leaves both, and the next start finishes the move.
+                TenancyAwareStorageBackend.putAllIn(rows, partition.getKey(), updates);
+                TenancyAwareStorageBackend.deleteAllIn(rows, partition.getKey(), oldKeys);
+                moved += oldKeys.size();
+            }
+        }
+        if (moved > 0) {
+            LOG.infov("Moved {0} NoSQL rows to the instant of their TIMESTAMP key", moved);
+        }
+        return moved;
+    }
+
+    /** The row's key when a TIMESTAMP is part of it; empty otherwise, or when the row cannot give one. */
+    private static Optional<String> timestampKey(StoredNosqlTable table, StoredNosqlRow row) {
+        if (table.getPrimaryKey().stream().noneMatch(key -> "TIMESTAMP".equals(table.column(key).getBaseType()))) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(canonicalKey(table, row.getValue()));
+        } catch (OciException e) {
+            LOG.warnv("Row {0} of NoSQL table {1} keeps its saved key: {2}", row.getPrimaryKey(), table.getName(),
+                    e.getMessage());
+            return Optional.empty();
+        }
     }
 
     StorageBackend<String, StoredNosqlRow> rowStore() {
@@ -354,15 +404,19 @@ public class NosqlService implements CompartmentUsage, Resettable {
             }
             Map<String, Object> value = new LinkedHashMap<>(row.getValue());
             droppedColumns.forEach(value::remove);
-            StoredNosqlRow updated = new StoredNosqlRow();
-            updated.setTableId(row.getTableId());
-            updated.setPrimaryKey(row.getPrimaryKey());
-            updated.setValue(value);
-            updated.setVersion(row.getVersion());
-            updated.setExpiresAt(row.getExpiresAt());
-            updated.setTimeModified(row.getTimeModified());
-            rows.put(rowKey(row.getTableId(), row.getPrimaryKey()), updated);
+            rows.put(rowKey(row.getTableId(), row.getPrimaryKey()), copyOf(row, row.getPrimaryKey(), value));
         }
+    }
+
+    private static StoredNosqlRow copyOf(StoredNosqlRow row, String primaryKey, Map<String, Object> value) {
+        StoredNosqlRow copy = new StoredNosqlRow();
+        copy.setTableId(row.getTableId());
+        copy.setPrimaryKey(primaryKey);
+        copy.setValue(value);
+        copy.setVersion(row.getVersion());
+        copy.setExpiresAt(row.getExpiresAt());
+        copy.setTimeModified(row.getTimeModified());
+        return copy;
     }
 
     public synchronized WorkRequestOutcome deleteTable(String tableNameOrId, String compartmentId,
@@ -964,20 +1018,13 @@ public class NosqlService implements CompartmentUsage, Resettable {
     static int compareKeyValues(Column column, Object a, Object b) {
         if (column != null && "TIMESTAMP".equals(column.getBaseType())
                 && a instanceof String left && b instanceof String right) {
-            return timestampInstant(left).compareTo(timestampInstant(right));
+            Optional<Instant> leftInstant = NosqlTimestamps.parse(left);
+            Optional<Instant> rightInstant = NosqlTimestamps.parse(right);
+            if (leftInstant.isPresent() && rightInstant.isPresent()) {
+                return leftInstant.get().compareTo(rightInstant.get());
+            }
         }
         return NosqlQueryEvaluator.compareValues(a, b);
-    }
-
-    /** The instant of a stored TIMESTAMP: with an offset as given, otherwise in UTC. */
-    static Instant timestampInstant(String text) {
-        if (text.length() == ISO_DATE_LENGTH) {
-            return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
-        }
-        TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(text, OffsetDateTime::from,
-                LocalDateTime::from);
-        return parsed instanceof OffsetDateTime offset ? offset.toInstant()
-                : ((LocalDateTime) parsed).toInstant(ZoneOffset.UTC);
     }
 
     /** Deletes every row whose time to live has passed; the TTL sweeper calls it per partition. */
@@ -1007,11 +1054,33 @@ public class NosqlService implements CompartmentUsage, Resettable {
         List<Map<String, Object>> values = liveRows(table);
         try {
             List<Map<String, Object>> items = new NosqlQueryEvaluator(query, variables,
-                    table.getColumns().stream().map(Column::getName).toList()).execute(values);
+                    table.getColumns().stream().map(Column::getName).toList(),
+                    path -> isTimestampPath(table, path)).execute(values);
             return new QueryOutcome(items, values.size());
         } catch (NosqlSyntaxException e) {
             throw OciException.invalidParameter(e.getMessage());
         }
+    }
+
+    /** Whether a column path names a declared TIMESTAMP: the column itself, a RECORD field or a MAP value. */
+    private static boolean isTimestampPath(StoredNosqlTable table, List<String> path) {
+        Column column = table.column(path.getFirst());
+        if (column == null) {
+            return false;
+        }
+        ColumnType type = columnType(column);
+        for (String step : path.subList(1, path.size())) {
+            type = switch (type.base()) {
+                case "RECORD" -> type.fields().stream().filter(field -> field.name().equals(step))
+                        .map(RecordField::type).findFirst().orElse(null);
+                case "MAP" -> type.element();
+                default -> null;
+            };
+            if (type == null) {
+                return false;
+            }
+        }
+        return "TIMESTAMP".equals(type.base());
     }
 
     /** PrepareStatement: the prepared form is the statement text, base64-encoded. */
@@ -1224,14 +1293,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
      * its symbols.
      */
     static Object coerce(Column column, Object raw) {
-        ColumnType type;
-        try {
-            type = NosqlDdlParser.parseType(column.getType());
-        } catch (NosqlSyntaxException e) {
-            throw new IllegalStateException("Column " + column.getName() + " has an unreadable type "
-                    + column.getType(), e);
-        }
-        Object value = coerce(column.getName(), type, raw);
+        Object value = coerce(column.getName(), columnType(column), raw);
         if (column.isAsUuid() && value instanceof String s) {
             try {
                 UUID.fromString(s);
@@ -1241,6 +1303,15 @@ public class NosqlService implements CompartmentUsage, Resettable {
             }
         }
         return value;
+    }
+
+    private static ColumnType columnType(Column column) {
+        try {
+            return NosqlDdlParser.parseType(column.getType());
+        } catch (NosqlSyntaxException e) {
+            throw new IllegalStateException("Column " + column.getName() + " has an unreadable type "
+                    + column.getType(), e);
+        }
     }
 
     /** {@code path} names the value in messages: the column, then {@code [i]} or {@code .field} steps. */
@@ -1285,7 +1356,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 yield s;
             }
             case "TIMESTAMP" -> {
-                if (!(raw instanceof String s) || !isTimestamp(s)) {
+                if (!(raw instanceof String s) || NosqlTimestamps.parse(s).isEmpty()) {
                     throw typeMismatch(path, type, raw);
                 }
                 yield s;
@@ -1371,27 +1442,6 @@ public class NosqlService implements CompartmentUsage, Resettable {
         throw typeMismatch(path, type, raw);
     }
 
-    private static boolean isTimestamp(String s) {
-        try {
-            OffsetDateTime.parse(s);
-            return true;
-        } catch (DateTimeParseException notOffset) {
-            LOG.tracev("{0} is not an offset date-time: {1}", s, notOffset.getMessage());
-        }
-        try {
-            LocalDateTime.parse(s);
-            return true;
-        } catch (DateTimeParseException notLocal) {
-            LOG.tracev("{0} is not a local date-time: {1}", s, notLocal.getMessage());
-        }
-        try {
-            LocalDate.parse(s);
-            return true;
-        } catch (DateTimeParseException notDate) {
-            return false;
-        }
-    }
-
     private static OciException typeMismatch(Column column, Object raw) {
         return OciException.invalidParameter("Column " + column.getName() + " is " + column.getType()
                 + " and cannot hold " + raw);
@@ -1458,6 +1508,12 @@ public class NosqlService implements CompartmentUsage, Resettable {
                     }
                     yield Boolean.parseBoolean(text);
                 }
+                case "TIMESTAMP" -> {
+                    if (NosqlTimestamps.parse(text).isEmpty()) {
+                        throw typeMismatch(column, text);
+                    }
+                    yield text;
+                }
                 default -> text;
             };
         } catch (NumberFormatException e) {
@@ -1465,7 +1521,10 @@ public class NosqlService implements CompartmentUsage, Resettable {
         }
     }
 
-    /** The primary key as a JSON array of type-normalised strings, in primary key order. */
+    /**
+     * The primary key as a JSON array of type-normalised strings, in primary key order. A TIMESTAMP is
+     * its instant in UTC at the column's precision, so every spelling of it names the same row.
+     */
     private static String canonicalKey(StoredNosqlTable table, Map<String, Object> values) {
         List<String> parts = new ArrayList<>();
         for (String keyColumn : table.getPrimaryKey()) {
@@ -1478,6 +1537,9 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 case "INTEGER", "LONG" -> Long.toString(((Number) value).longValue());
                 case "FLOAT", "DOUBLE" -> Double.toString(((Number) value).doubleValue());
                 case "NUMBER" -> new BigDecimal(value.toString()).stripTrailingZeros().toPlainString();
+                case "TIMESTAMP" -> NosqlTimestamps.parse(value.toString())
+                        .map(instant -> NosqlTimestamps.round(instant, timestampPrecision(column)).toString())
+                        .orElseThrow(() -> typeMismatch(column, value));
                 default -> String.valueOf(value);
             });
         }
@@ -1486,6 +1548,13 @@ public class NosqlService implements CompartmentUsage, Resettable {
         } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode a primary key of table " + table.getName(), e);
         }
+    }
+
+    /** The {@code p} of {@code TIMESTAMP(p)}; a TIMESTAMP declared without one keeps every digit. */
+    private static int timestampPrecision(Column column) {
+        String type = column.getType();
+        int open = type.indexOf('(');
+        return open < 0 ? Integer.MAX_VALUE : Integer.parseInt(type.substring(open + 1, type.indexOf(')')).trim());
     }
 
     private static String rowKey(String tableId, String primaryKey) {
@@ -1514,7 +1583,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     private static Comparator<Map<String, Object>> primaryKeyOrder(StoredNosqlTable table) {
         return (a, b) -> {
             for (String key : table.getPrimaryKey()) {
-                int cmp = NosqlQueryEvaluator.compareValues(a.get(key), b.get(key));
+                int cmp = compareKeyValues(table.column(key), a.get(key), b.get(key));
                 if (cmp != 0) {
                     return cmp;
                 }
