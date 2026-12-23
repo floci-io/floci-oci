@@ -4,6 +4,7 @@ import io.floci.core.storage.ScopeSupplier;
 import io.floci.core.storage.ScopedStorageBackend;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
+import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContext;
 import jakarta.enterprise.inject.Instance;
 
@@ -88,18 +89,27 @@ public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
      * Moves entries written before region partitioning into {@code <tenancy>:<region>/<key>},
      * so existing persisted data lands in {@code region}: {@code <tenancy>/<key>} keeps its
      * tenancy, and a bare key from before multi-tenancy goes to {@code defaultTenancyId}, rather
-     * than to whichever region first reads it. Tenancy OCIDs never contain {@code ':'}, which
-     * tells the layouts apart. Holds this store's monitor, as every move of an entry does.
+     * than to whichever region first reads it. Holds this store's monitor, as every move of an entry does.
      *
+     * <p>A key whose partition already ends in a region stays where it is, whatever its tenancy looks
+     * like: a request may be signed for a tenancy that is not an OCID, and its entries must survive a
+     * restart. {@code <tenancy>/<key>} is recognised for tenancy OCIDs only, because any other head
+     * reads the same as a bare key with a slash in it, such as {@code <bucket>/<object>}.
+     *
+     * @param otherRegions regions besides the public ones and {@code region} that entries may be in, such as
+     *                     an earlier default region that is some tenancy's home
      * @return the number of entries moved
      */
-    public synchronized int migrateToRegion(String defaultTenancyId, String region) {
+    public synchronized int migrateToRegion(String defaultTenancyId, String region, Set<String> otherRegions) {
         Map<String, V> moves = new LinkedHashMap<>();
         List<String> oldKeys = new ArrayList<>();
         for (String rawKey : delegate().keys()) {
             int slash = rawKey.indexOf('/');
             String head = slash < 0 ? rawKey : rawKey.substring(0, slash);
             String target;
+            if (slash > 0 && isRegional(head, region, otherRegions)) {
+                continue;
+            }
             if (!head.startsWith("ocid1.tenancy.")) {
                 target = regionalPartition(defaultTenancyId, region) + "/" + rawKey;
             } else if (slash > 0 && !head.contains(":")) {
@@ -117,6 +127,20 @@ public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
             delegate().apply(StorageBatch.of(moves, oldKeys));
         }
         return moves.size();
+    }
+
+    /**
+     * Whether {@code partition} is {@code <tenancy>:<region>}, for a public region, the configured
+     * {@code defaultRegion} or one of {@code otherRegions}. The tenancy may hold a colon itself, so the
+     * region follows the last one.
+     */
+    private static boolean isRegional(String partition, String defaultRegion, Set<String> otherRegions) {
+        int colon = partition.lastIndexOf(':');
+        if (colon <= 0) {
+            return false;
+        }
+        String region = partition.substring(colon + 1);
+        return region.equals(defaultRegion) || otherRegions.contains(region) || Regions.byName(region).isPresent();
     }
 
     /** Puts {@code entries} into one partition as a single change. */
