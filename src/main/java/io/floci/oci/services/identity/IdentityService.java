@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.Lock;
@@ -798,6 +799,23 @@ public class IdentityService {
         return name != null && availabilityDomainNames().stream().anyMatch(name::equalsIgnoreCase);
     }
 
+    /**
+     * The region of one of the caller's availability domains, ignoring case: one in a region the
+     * tenancy is subscribed to (all of them in its realm), since it has none anywhere else. The home
+     * region counts even when the region table does not know it. Empty for any other name.
+     */
+    public Optional<String> availabilityDomainRegion(String name) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        return Stream.concat(Stream.of(tenancies.homeRegionOrDefault(tenancyId())),
+                        Regions.all().stream().map(Regions.Region::name))
+                .distinct()
+                .filter(region -> availabilityDomainNames(region).stream().anyMatch(name::equalsIgnoreCase))
+                .filter(this::isSubscribed)
+                .findFirst();
+    }
+
     public List<Map<String, Object>> faultDomains(String compartmentId, String availabilityDomain) {
         requireNonBlank(compartmentId, "compartmentId");
         requireNonBlank(availabilityDomain, "availabilityDomain");
@@ -822,7 +840,10 @@ public class IdentityService {
      * region identifier everywhere else ({@code US-CHICAGO-1-AD-2}).
      */
     private List<String> availabilityDomainNames() {
-        String region = ociContext.region();
+        return availabilityDomainNames(ociContext.region());
+    }
+
+    private List<String> availabilityDomainNames(String region) {
         String regionPart = LEGACY_AD_REGION_PARTS.getOrDefault(region, region.toUpperCase(Locale.ROOT));
         String prefix = availabilityDomainPrefix(tenancyId());
         return IntStream.rangeClosed(1, AVAILABILITY_DOMAINS)

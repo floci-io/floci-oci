@@ -12,6 +12,7 @@ import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -19,6 +20,7 @@ import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.compute.model.StoredBlockVolumeReplica;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredImage;
@@ -61,6 +63,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * OCI Compute instances ({@code /20160918}, oci-go-sdk/core ComputeClient), with the VNIC and boot
@@ -103,6 +106,18 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     static final long MAX_VPUS_PER_GB = 120;
     static final String DEVICE_PREFIX = "/dev/oracleoci/oraclevd";
     static final String MOUNT_ROOT = "/mnt/";
+    // Block volume replicas: OCI's own wording, double period included (probed 2026-12-19).
+    static final String TOO_MANY_REPLICAS = "The maximum number of volume replicas you can specify is one. Remove"
+            + " all of the volume replicas from the list except for one and retry the operation..";
+    static final String BAD_REPLICA_DOMAIN = "availabilityDomain of volume replica is invalid or incorrectly formatted.";
+    static final String NOTHING_TO_UPDATE = "Parameters are invalid or incorrectly formatted. Update volume requires"
+            + " at least one parameter to update.";
+    static final String REPLICATION_ENABLED = "Volume %s cannot be deleted while volume replication is enabled."
+            + " Disable volume replication before deleting the volume.";
+    // UpdateVolume's replica refusals, as OCI words them (probed 2026-12-20).
+    static final String REPLICA_EXISTS = "A volume replica %s already exists for volume %s in a different"
+            + " Availability Domain.";
+    static final String REPLICA_IN_OWN_DOMAIN = "Target AD %s cannot be the same as the source volume";
     private static final Pattern DEVICE = Pattern.compile("/dev/oracleoci/oraclevd[a-z]{1,2}");
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").withZone(ZoneOffset.UTC);
@@ -111,6 +126,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     @FunctionalInterface
     interface PartitionRunner {
         void runAs(String tenancyId, String region, Runnable task);
+    }
+
+    /** A volume as an answer shows it, with the replicas it lists. */
+    public record VolumeAnswer(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {
+    }
+
+    /** One entry of a create's or an update's {@code blockVolumeReplicas}, with the region of its domain. */
+    private record ReplicaRequest(String availabilityDomain, String region, String displayName, String kmsKeyId) {
     }
 
     /** What LaunchInstance and UpdateInstance return: the body and the work request. */
@@ -132,6 +155,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final NetworkReferences networkReferences;
     private final Function<String, String> vnicPrivateIp;
     private final Predicate<String> knownAvailabilityDomain;
+    private final StorageBackend<String, StoredBlockVolumeReplica> replicas;
+    private final Function<String, Optional<String>> availabilityDomainRegion;
     private final PartitionRunner partitions;
     private final Clock clock;
     private final KeyedSerialExecutor lifecycle;
@@ -161,6 +186,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 config, serviceRegistry, workRequests, manager, ociContext, NetworkReferences.of(networkReferences),
                 vnics::privateIp,
                 ad -> !config.services().identity().enabled() || identity.isAvailabilityDomain(ad),
+                storageFactory.create("compute", "compute-block-volume-replicas.json",
+                        new TypeReference<Map<String, StoredBlockVolumeReplica>>() {}),
+                // With Identity disabled any domain is accepted, and one it cannot place is in this region.
+                ad -> config.services().identity().enabled() ? identity.availabilityDomainRegion(ad)
+                        : identity.availabilityDomainRegion(ad).or(() -> Optional.of(ociContext.region())),
                 requestContexts::runAs, Clock.systemUTC(), null);
     }
 
@@ -182,6 +212,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                    EmulatorConfig config, ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                    ComputeInstanceManager manager, OciContext ociContext, NetworkReferences networkReferences,
                    Function<String, String> vnicPrivateIp, Predicate<String> knownAvailabilityDomain,
+                   StorageBackend<String, StoredBlockVolumeReplica> replicas,
+                   Function<String, Optional<String>> availabilityDomainRegion,
                    PartitionRunner partitions, Clock clock, Executor lifecycle) {
         this.instances = instances;
         this.vnicAttachments = vnicAttachments;
@@ -198,6 +230,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.networkReferences = networkReferences;
         this.vnicPrivateIp = vnicPrivateIp;
         this.knownAvailabilityDomain = knownAvailabilityDomain;
+        this.replicas = replicas;
+        this.availabilityDomainRegion = availabilityDomainRegion;
         this.partitions = partitions;
         this.clock = clock;
         // No thread starts until the first task is submitted, which only real mode does.
@@ -279,6 +313,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         bootVolumes.clear();
         bootVolumeAttachments.clear();
         volumes.clear();
+        replicas.clear();
         volumeAttachments.clear();
         images.clear();
     }
@@ -299,6 +334,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         for (StoredVolume volume : TenancyAwareStorageBackend.scanTenancy(volumes, tenancyId)) {
             if (compartmentId.equals(volume.getCompartmentId()) && !"TERMINATED".equals(volume.getLifecycleState())) {
                 live.add("volume " + volume.getId());
+            }
+        }
+        for (StoredBlockVolumeReplica replica : TenancyAwareStorageBackend.scanTenancy(replicas, tenancyId)) {
+            if (compartmentId.equals(replica.compartmentId()) && replica.isLive()) {
+                live.add("block volume replica " + replica.id());
             }
         }
         for (StoredImage image : TenancyAwareStorageBackend.scanTenancy(images, tenancyId)) {
@@ -1456,30 +1496,41 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     // ── Block volumes ──────────────────────────────────────────────────────────
 
     /**
-     * CreateVolume: AVAILABLE at once. A volume made from a backup, a replica or another volume is
-     * not emulated. Without a size it gets {@link #DEFAULT_VOLUME_GBS} (inferred from Oracle's
-     * documentation, as are the size and performance bounds).
+     * CreateVolume: AVAILABLE at once. Without a size it gets {@link #DEFAULT_VOLUME_GBS} (inferred
+     * from Oracle's documentation, as are the size and performance bounds). A replica the request asks
+     * for in {@code blockVolumeReplicas} is AVAILABLE at once too; OCI accepts one even in the volume's
+     * own availability domain, unlike an update. A volume activated from a replica
+     * ({@code sourceDetails} of type {@code blockVolumeReplica}) takes the replica's size; one made from
+     * a backup or another volume is not emulated. A create whose replica cannot be stored keeps no
+     * volume either.
      */
     public synchronized StoredVolume createVolume(Map<String, Object> details) {
         Map<String, Object> d = details != null ? details : Map.of();
         String compartmentId = ComputeRequests.requireString(d, "compartmentId");
-        if (d.get("sourceDetails") != null || d.get("volumeBackupId") != null) {
-            throw OciException.notImplemented("Creating a volume from a backup, a replica or another volume is not"
-                    + " emulated by floci-oci");
-        }
+        StoredBlockVolumeReplica sourceReplica = activationSource(d);
         String availabilityDomain = ComputeRequests.requireString(d, "availabilityDomain");
         if (!knownAvailabilityDomain.test(availabilityDomain)) {
             throw OciException.invalidParameter("Unknown availability domain: " + availabilityDomain);
         }
+        if (sourceReplica != null && !sourceReplica.availabilityDomain().equalsIgnoreCase(availabilityDomain)) {
+            throw OciException.invalidParameter("A volume activated from block volume replica " + sourceReplica.id()
+                    + " must be in its availability domain " + sourceReplica.availabilityDomain());
+        }
         Long sizeInGBs = ComputeRequests.longValue(d, "sizeInGBs");
         Long sizeInMBs = ComputeRequests.longValue(d, "sizeInMBs");
+        long defaultSize = sourceReplica != null ? sourceReplica.sizeInGBs() : DEFAULT_VOLUME_GBS;
         long size = sizeInGBs != null ? sizeInGBs
-                : sizeInMBs != null ? Math.ceilDiv(sizeInMBs, 1024L) : DEFAULT_VOLUME_GBS;
+                : sizeInMBs != null ? Math.ceilDiv(sizeInMBs, 1024L) : defaultSize;
         requireVolumeSize(size, sizeInGBs != null || sizeInMBs == null ? "sizeInGBs" : "sizeInMBs");
+        if (sourceReplica != null && size < sourceReplica.sizeInGBs()) {
+            throw OciException.invalidParameter("A volume activated from a replica cannot be smaller than it: "
+                    + size + " GB is below " + sourceReplica.sizeInGBs());
+        }
         Long vpus = ComputeRequests.longValue(d, "vpusPerGB");
         if (vpus != null) {
             requireVpus(vpus);
         }
+        List<ReplicaRequest> requestedReplicas = replicaRequests(d);
         Object autoTune = d.get("isAutoTuneEnabled");
         Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
         Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
@@ -1496,12 +1547,161 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         volume.setAutoTuneEnabled(autoTune instanceof Boolean enabled ? enabled : false);
         volume.setFreeformTags(freeformTags != null ? freeformTags : new LinkedHashMap<>());
         volume.setDefinedTags(definedTags != null ? definedTags : new LinkedHashMap<>());
+        if (sourceReplica != null) {
+            Map<String, Object> source = new LinkedHashMap<>();
+            source.put("type", "blockVolumeReplica");
+            source.put("id", sourceReplica.id());
+            volume.setSourceDetails(source);
+        }
         volume.setLifecycleState("AVAILABLE");
         volume.setTimeCreated(now.toString());
         volume.setEtag(Etags.newEtag());
         volumes.put(volume.getId(), volume);
+        if (requestedReplicas != null) {
+            // A volume has at most one replica, so a failed replica write is the only one: forgetting
+            // the volume leaves the store as it was before the create.
+            try {
+                for (ReplicaRequest requested : requestedReplicas) {
+                    addReplica(volume, requested, now);
+                }
+            } catch (RuntimeException e) {
+                throw undoing(e, () -> volumes.delete(volume.getId()));
+            }
+        }
         LOG.infov("createVolume {0} ({1}), {2} GB", volume.getDisplayName(), volume.getId(), String.valueOf(size));
         return volume;
+    }
+
+    /**
+     * The replica a create activates as a volume, or null for a plain create. It must be AVAILABLE and
+     * in this region: OCI serves a replica in its own region only. Every other source is 501.
+     */
+    private StoredBlockVolumeReplica activationSource(Map<String, Object> d) {
+        Object source = d.get("sourceDetails");
+        if (d.get("volumeBackupId") != null || source != null && !(source instanceof Map<?, ?> map
+                && map.get("type") instanceof String type && "blockVolumeReplica".equalsIgnoreCase(type))) {
+            throw OciException.notImplemented("Creating a volume from a backup or another volume is not emulated by"
+                    + " floci-oci");
+        }
+        if (source == null) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sourceDetails = (Map<String, Object>) source;
+        String replicaId = ComputeRequests.requireString(sourceDetails, "id", "sourceDetails.id");
+        StoredBlockVolumeReplica replica = getBlockVolumeReplica(replicaId);
+        if (!"AVAILABLE".equals(replica.lifecycleState())) {
+            throw OciException.incorrectState("Block volume replica " + replicaId + " is " + replica.lifecycleState());
+        }
+        return replica;
+    }
+
+    /**
+     * The {@code blockVolumeReplicas} of a create or an update, or null when the member is absent. As
+     * on OCI, a volume has at most one replica, and its availability domain must be one of the
+     * caller's, in this region or another region of the realm.
+     */
+    private List<ReplicaRequest> replicaRequests(Map<String, Object> d) {
+        Object value = d.get("blockVolumeReplicas");
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof List<?> entries)) {
+            throw OciException.invalidParameter("blockVolumeReplicas must be a list");
+        }
+        if (entries.size() > 1) {
+            throw OciException.invalidParameter(TOO_MANY_REPLICAS);
+        }
+        List<ReplicaRequest> requested = new ArrayList<>();
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<?, ?> replica)
+                    || !(replica.get("availabilityDomain") instanceof String domain) || domain.isBlank()) {
+                throw OciException.invalidParameter(BAD_REPLICA_DOMAIN);
+            }
+            String region = availabilityDomainRegion.apply(domain)
+                    .orElseThrow(() -> OciException.invalidParameter(BAD_REPLICA_DOMAIN));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> fields = (Map<String, Object>) replica;
+            requested.add(new ReplicaRequest(domain, region, ComputeRequests.string(fields, "displayName"),
+                    ComputeRequests.string(fields, "xrrKmsKeyId")));
+        }
+        return requested;
+    }
+
+    /** A replica of the volume, AVAILABLE at once: its name defaults to the volume's, as on OCI. */
+    private void addReplica(StoredVolume volume, ReplicaRequest requested, Instant now) {
+        String id = Ocids.generate("blockvolumereplica", ociContext.realm(), Regions.code(requested.region()));
+        StoredBlockVolumeReplica replica = new StoredBlockVolumeReplica(id, requested.region(),
+                requested.availabilityDomain(), volume.getCompartmentId(),
+                requested.displayName() != null ? requested.displayName() : volume.getDisplayName(), volume.getId(),
+                volume.getSizeInGBs(), requested.kmsKeyId(), "AVAILABLE", now.toString(), now.toString(),
+                new LinkedHashMap<>(volume.getFreeformTags()), new LinkedHashMap<>(volume.getDefinedTags()));
+        TenancyAwareStorageBackend.putIn(replicas, replicaPartition(replica), id, replica);
+        LOG.infov("Block volume replica {0} of volume {1} in {2}", id, volume.getId(), requested.availabilityDomain());
+    }
+
+    /** A replica is stored in its own region, whichever region the request that made it addressed. */
+    private String replicaPartition(StoredBlockVolumeReplica replica) {
+        return TenancyAwareStorageBackend.regionalPartition(ociContext.tenancyId(), replica.region());
+    }
+
+    /**
+     * The replicas a volume lists: the ones not TERMINATING or TERMINATED, oldest first, read across
+     * the tenancy's regions since each lives in its own.
+     */
+    public synchronized List<StoredBlockVolumeReplica> replicasOf(String volumeId) {
+        return replicasByVolume().getOrDefault(volumeId, List.of());
+    }
+
+    /** {@link #replicasOf} for every volume at once, from one read of the tenancy's replicas. */
+    public synchronized Map<String, List<StoredBlockVolumeReplica>> replicasByVolume() {
+        return TenancyAwareStorageBackend.scanTenancy(replicas, ociContext.tenancyId()).stream()
+                .filter(StoredBlockVolumeReplica::isLive)
+                .sorted(Timestamps.byTime(StoredBlockVolumeReplica::timeCreated))
+                .collect(Collectors.groupingBy(StoredBlockVolumeReplica::blockVolumeId, Collectors.toList()));
+    }
+
+    /** GetBlockVolumeReplica: served in the replica's own region only, 404 anywhere else as on OCI. */
+    public synchronized StoredBlockVolumeReplica getBlockVolumeReplica(String id) {
+        return replicas.get(id)
+                .filter(r -> r.region().equals(ociContext.region()))
+                .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: block volume replica " + id));
+    }
+
+    /**
+     * ListBlockVolumeReplicas: the replicas in this region. {@code compartmentId} is required, worded as
+     * OCI words it: "Missing compartmentId" beside another filter, "Missing Parameter" with none.
+     * floci-oci has no volume group replicas, so a {@code volumeGroupReplicaId} matches nothing. As the
+     * operation's contract has it (list_block_volume_replicas_request_response.go), {@code displayName}
+     * matches exactly, {@code lifecycleState} in any case, and the DISPLAYNAME sort is case-sensitive.
+     */
+    public synchronized List<StoredBlockVolumeReplica> listBlockVolumeReplicas(String compartmentId,
+                                                                               String availabilityDomain,
+                                                                               String volumeGroupReplicaId,
+                                                                               String displayName,
+                                                                               String lifecycleState,
+                                                                               String sortBy, String sortOrder) {
+        requireReplicaListCompartment(compartmentId, availabilityDomain, volumeGroupReplicaId);
+        Comparator<StoredBlockVolumeReplica> order = order(sortBy, sortOrder, StoredBlockVolumeReplica::displayName,
+                StoredBlockVolumeReplica::timeCreated, Comparator.naturalOrder());
+        String region = ociContext.region();
+        return replicas.scan(k -> true).stream()
+                .filter(r -> region.equals(r.region()) && compartmentId.equals(r.compartmentId()))
+                .filter(r -> availabilityDomain == null || availabilityDomain.equalsIgnoreCase(r.availabilityDomain()))
+                .filter(r -> volumeGroupReplicaId == null)
+                .filter(r -> displayName == null || displayName.equals(r.displayName()))
+                .filter(r -> lifecycleState == null || lifecycleState.equalsIgnoreCase(r.lifecycleState()))
+                .sorted(order)
+                .toList();
+    }
+
+    static void requireReplicaListCompartment(String compartmentId, String availabilityDomain,
+                                              String volumeGroupReplicaId) {
+        if (compartmentId == null || compartmentId.isBlank()) {
+            throw OciException.missingParameter(availabilityDomain != null || volumeGroupReplicaId != null
+                    ? "Missing compartmentId" : "Missing Parameter");
+        }
     }
 
     public synchronized StoredVolume getVolume(String id) {
@@ -1524,8 +1724,18 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .toList();
     }
 
-    /** UpdateVolumeDetails: the name, the tags, the size (it only grows) and the performance. */
-    public synchronized StoredVolume updateVolume(String id, Map<String, Object> details, String ifMatch) {
+    /**
+     * UpdateVolumeDetails: the name, the tags, the size (it only grows), the performance and the
+     * replica. {@code blockVolumeReplicas} adds or removes the replica: an empty list removes it
+     * (TERMINATED at once), a replica in the domain the current one is in is no change (OCI renames
+     * none), and a member left out keeps it. As OCI answers a change to the replica, the answer is then
+     * the volume as it was before the update, with its old {@code etag}; the next read shows the change.
+     * An update whose only member is an unchanged replica is 400, as on OCI. Also as on OCI, a replica
+     * cannot be replaced in one update (409, checked first), and one added by an update cannot be in the
+     * volume's own domain (400) although a create accepts it there. An update that cannot be stored,
+     * the volume's or its replica's, leaves the volume and its replica as they were.
+     */
+    public synchronized VolumeAnswer updateVolume(String id, Map<String, Object> details, String ifMatch) {
         StoredVolume volume = getVolume(id);
         Etags.checkIfMatch(ifMatch, volume.getEtag());
         if (!"AVAILABLE".equals(volume.getLifecycleState())) {
@@ -1548,34 +1758,97 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             requireVpus(vpus);
         }
         Object autoTune = d.get("isAutoTuneEnabled");
+        List<ReplicaRequest> requestedReplicas = replicaRequests(d);
+        List<StoredBlockVolumeReplica> current = replicasOf(id);
+        boolean replicasChange = requestedReplicas != null && !sameDomains(requestedReplicas, current);
+        if (replicasChange && !requestedReplicas.isEmpty()) {
+            if (!current.isEmpty()) {
+                throw OciException.conflict(String.format(REPLICA_EXISTS, current.get(0).id(), id));
+            }
+            // OCI's message names the domain; the probe sent it spelled as the volume's, so which of the
+            // two OCI echoes is not known.
+            String domain = requestedReplicas.get(0).availabilityDomain();
+            if (domain.equalsIgnoreCase(volume.getAvailabilityDomain())) {
+                throw OciException.invalidParameter(String.format(REPLICA_IN_OWN_DOMAIN, domain));
+            }
+        }
+        if (requestedReplicas != null && !replicasChange && d.keySet().stream().allMatch("blockVolumeReplicas"::equals)) {
+            throw OciException.invalidParameter(NOTHING_TO_UPDATE);
+        }
+        // The stored volume is left untouched until the copy is saved, so a failed save changes nothing.
+        StoredVolume before = volume;
+        StoredVolume updated = volume.copy();
         if (displayName != null) {
-            volume.setDisplayName(displayName);
+            updated.setDisplayName(displayName);
         }
         if (freeformTags != null) {
-            volume.setFreeformTags(freeformTags);
+            updated.setFreeformTags(freeformTags);
         }
         if (definedTags != null) {
-            volume.setDefinedTags(definedTags);
+            updated.setDefinedTags(definedTags);
         }
         if (size != null) {
-            volume.setSizeInGBs(size);
+            updated.setSizeInGBs(size);
         }
         if (vpus != null) {
-            volume.setVpusPerGB(vpus);
+            updated.setVpusPerGB(vpus);
         }
         if (autoTune instanceof Boolean enabled) {
-            volume.setAutoTuneEnabled(enabled);
+            updated.setAutoTuneEnabled(enabled);
         }
-        volume.setEtag(Etags.newEtag());
-        volumes.put(id, volume);
-        return volume;
+        updated.setEtag(Etags.newEtag());
+        volumes.put(id, updated);
+        if (!replicasChange) {
+            return new VolumeAnswer(updated, current);
+        }
+        // A replica cannot be replaced in one update, so this is one write, a removal or an addition:
+        // when it fails, putting the volume back leaves the store as the client last saw it.
+        try {
+            for (StoredBlockVolumeReplica replica : current) {
+                TenancyAwareStorageBackend.putIn(replicas, replicaPartition(replica), replica.id(),
+                        replica.withLifecycleState("TERMINATED"));
+            }
+            Instant now = clock.instant();
+            for (ReplicaRequest requested : requestedReplicas) {
+                addReplica(updated, requested, now);
+            }
+        } catch (RuntimeException e) {
+            throw undoing(e, () -> volumes.put(id, before));
+        }
+        return new VolumeAnswer(before, current);
+    }
+
+    /**
+     * {@code failure}, after {@code undo} has run: the write that failed is the one a client hears of,
+     * so a failed undo is kept as suppressed.
+     */
+    private static RuntimeException undoing(RuntimeException failure, Runnable undo) {
+        try {
+            undo.run();
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+        return failure;
+    }
+
+    private static boolean sameDomains(List<ReplicaRequest> requested, List<StoredBlockVolumeReplica> current) {
+        if (requested.size() != current.size()) {
+            return false;
+        }
+        for (int i = 0; i < requested.size(); i++) {
+            if (!requested.get(i).availabilityDomain().equalsIgnoreCase(current.get(i).availabilityDomain())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
      * DeleteVolume: TERMINATED at once. In real mode its Docker volume is removed as soon as no
      * instance container mounts it: a volume detached from a STOPPED instance stays mounted in that
      * container until its next START creates it again, or until it is terminated. A volume that is
-     * still attached is 409 IncorrectState; deleting a TERMINATED one changes nothing.
+     * still attached is 409 IncorrectState, one with a replica 409 Conflict as on OCI; deleting a
+     * TERMINATED one changes nothing.
      */
     public synchronized void deleteVolume(String id, String ifMatch) {
         StoredVolume volume = getVolume(id);
@@ -1588,6 +1861,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .findFirst();
         if (attached.isPresent()) {
             throw OciException.incorrectState("Volume " + id + " is attached to instance " + attached.get().instanceId());
+        }
+        if (!replicasOf(id).isEmpty()) {
+            throw OciException.conflict(String.format(REPLICATION_ENABLED, id));
         }
         volume.setLifecycleState("TERMINATED");
         volume.setEtag(Etags.newEtag());
@@ -2598,11 +2874,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     /** TIMECREATED sorts descending and DISPLAYNAME ascending unless sortOrder says otherwise. */
     private static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
                                            Function<T, String> created) {
+        return order(sortBy, sortOrder, name, created, String.CASE_INSENSITIVE_ORDER);
+    }
+
+    /** {@link #order}, with names compared by {@code names}. */
+    private static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
+                                           Function<T, String> created, Comparator<String> names) {
         ComputeRequests.requireEnum(sortBy, Set.of("TIMECREATED", "DISPLAYNAME"), "sortBy");
         ComputeRequests.requireEnum(sortOrder, Set.of("ASC", "DESC"), "sortOrder");
         boolean byName = "DISPLAYNAME".equals(sortBy);
         Comparator<T> order = byName
-                ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), String.CASE_INSENSITIVE_ORDER)
+                ? Comparator.comparing(t -> Objects.toString(name.apply(t), ""), names)
                 : Timestamps.byTime(created);
         boolean descending = sortOrder == null ? !byName : "DESC".equals(sortOrder);
         return descending ? order.reversed() : order;

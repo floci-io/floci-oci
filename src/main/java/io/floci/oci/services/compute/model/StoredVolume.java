@@ -149,4 +149,25 @@ public class StoredVolume {
     public void setDefinedTags(Map<String, Map<String, Object>> definedTags) {
         this.definedTags = definedTags;
     }
+
+    /** A copy that later changes to this volume leave as it is. */
+    public StoredVolume copy() {
+        StoredVolume copy = new StoredVolume();
+        copy.id = id;
+        copy.compartmentId = compartmentId;
+        copy.availabilityDomain = availabilityDomain;
+        copy.displayName = displayName;
+        copy.sizeInGBs = sizeInGBs;
+        copy.vpusPerGB = vpusPerGB;
+        copy.lifecycleState = lifecycleState;
+        copy.timeCreated = timeCreated;
+        copy.etag = etag;
+        copy.kmsKeyId = kmsKeyId;
+        copy.autoTuneEnabled = autoTuneEnabled;
+        copy.backingRemoved = backingRemoved;
+        copy.sourceDetails = sourceDetails != null ? new LinkedHashMap<>(sourceDetails) : null;
+        copy.freeformTags = freeformTags != null ? new LinkedHashMap<>(freeformTags) : null;
+        copy.definedTags = definedTags != null ? new LinkedHashMap<>(definedTags) : null;
+        return copy;
+    }
 }

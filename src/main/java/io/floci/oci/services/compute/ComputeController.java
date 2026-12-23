@@ -4,6 +4,7 @@ import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
+import io.floci.oci.services.compute.model.StoredBlockVolumeReplica;
 import io.floci.oci.services.compute.model.StoredBootVolume;
 import io.floci.oci.services.compute.model.StoredBootVolumeAttachment;
 import io.floci.oci.services.compute.model.StoredImage;
@@ -240,7 +241,11 @@ public class ComputeController {
         String compartmentId = ComputeRequests.string(body, "compartmentId");
         try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
             StoredVolume volume = service.createVolume(body);
-            return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+            // An activated volume is still hydrating when OCI answers its create; with no data to
+            // copy, hydration finishes at once, so only this answer says so.
+            return Response.ok(volumeWire(volume, service.replicasOf(volume.getId()),
+                            volume.getSourceDetails() == null))
+                    .header("etag", volume.getEtag()).build();
         }
     }
 
@@ -248,7 +253,7 @@ public class ComputeController {
     @Path("/volumes/{volumeId}")
     public Response getVolume(@PathParam("volumeId") String id) {
         StoredVolume volume = service.getVolume(id);
-        return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+        return Response.ok(volumeWire(volume, service.replicasOf(id))).header("etag", volume.getEtag()).build();
     }
 
     @GET
@@ -262,16 +267,19 @@ public class ComputeController {
                                 @QueryParam("limit") Integer limit,
                                 @QueryParam("page") String page) {
         compartments.requireInQuery(compartmentId);
+        Map<String, List<StoredBlockVolumeReplica>> replicas = service.replicasByVolume();
         return paged(service.listVolumes(compartmentId, availabilityDomain, displayName, lifecycleState, sortBy,
-                sortOrder).stream().map(ComputeController::volumeWire).toList(), limit, page);
+                sortOrder).stream().map(v -> volumeWire(v, replicas.getOrDefault(v.getId(), List.of()))).toList(),
+                limit, page);
     }
 
     @PUT
     @Path("/volumes/{volumeId}")
     public Response updateVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch,
                                  Map<String, Object> body) {
-        StoredVolume volume = service.updateVolume(id, body, ifMatch);
-        return Response.ok(volumeWire(volume)).header("etag", volume.getEtag()).build();
+        ComputeService.VolumeAnswer answer = service.updateVolume(id, body, ifMatch);
+        return Response.ok(volumeWire(answer.volume(), answer.replicas()))
+                .header("etag", answer.volume().getEtag()).build();
     }
 
     @DELETE
@@ -279,6 +287,35 @@ public class ComputeController {
     public Response deleteVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch) {
         service.deleteVolume(id, ifMatch);
         return Response.noContent().build();
+    }
+
+    // ── Block volume replicas ──────────────────────────────────────────────────
+
+    /** GetBlockVolumeReplica, with its {@code etag} header (get_block_volume_replica_request_response.go). */
+    @GET
+    @Path("/blockVolumeReplicas/{blockVolumeReplicaId}")
+    public Response getBlockVolumeReplica(@PathParam("blockVolumeReplicaId") String id) {
+        StoredBlockVolumeReplica replica = service.getBlockVolumeReplica(id);
+        return Response.ok(blockVolumeReplicaWire(replica)).header("etag", ComputeService.etagOf(replica)).build();
+    }
+
+    /** ListBlockVolumeReplicas: a bare array (list_block_volume_replicas_request_response.go). */
+    @GET
+    @Path("/blockVolumeReplicas")
+    public Response listBlockVolumeReplicas(@QueryParam("compartmentId") String compartmentId,
+                                            @QueryParam("availabilityDomain") String availabilityDomain,
+                                            @QueryParam("volumeGroupReplicaId") String volumeGroupReplicaId,
+                                            @QueryParam("displayName") String displayName,
+                                            @QueryParam("lifecycleState") String lifecycleState,
+                                            @QueryParam("sortBy") String sortBy,
+                                            @QueryParam("sortOrder") String sortOrder,
+                                            @QueryParam("limit") Integer limit,
+                                            @QueryParam("page") String page) {
+        ComputeService.requireReplicaListCompartment(compartmentId, availabilityDomain, volumeGroupReplicaId);
+        compartments.requireInQuery(compartmentId);
+        return paged(service.listBlockVolumeReplicas(compartmentId, availabilityDomain, volumeGroupReplicaId,
+                displayName, lifecycleState, sortBy, sortOrder).stream()
+                .map(ComputeController::blockVolumeReplicaWire).toList(), limit, page);
     }
 
     /**
@@ -523,14 +560,23 @@ public class ComputeController {
         return json;
     }
 
-    /** Volume (volume.go). */
-    static Map<String, Object> volumeWire(StoredVolume volume) {
+    /**
+     * Volume (volume.go). {@code blockVolumeReplicas} is null, not empty, when the volume has no
+     * replica, as OCI answers it.
+     */
+    static Map<String, Object> volumeWire(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {
+        return volumeWire(volume, replicas, true);
+    }
+
+    /** Volume, with {@code isHydrated} as given. */
+    static Map<String, Object> volumeWire(StoredVolume volume, List<StoredBlockVolumeReplica> replicas,
+                                          boolean hydrated) {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("id", volume.getId());
         json.put("availabilityDomain", volume.getAvailabilityDomain());
         json.put("compartmentId", volume.getCompartmentId());
         json.put("displayName", volume.getDisplayName());
-        json.put("isHydrated", true);
+        json.put("isHydrated", hydrated);
         if (volume.getKmsKeyId() != null) {
             json.put("kmsKeyId", volume.getKmsKeyId());
         }
@@ -539,12 +585,52 @@ public class ComputeController {
         json.put("sizeInMBs", volume.getSizeInGBs() * 1024);
         json.put("vpusPerGB", volume.getVpusPerGB());
         json.put("isAutoTuneEnabled", Boolean.TRUE.equals(volume.getAutoTuneEnabled()));
-        json.put("blockVolumeReplicas", List.of());
+        json.put("blockVolumeReplicas", replicas.isEmpty() ? null
+                : replicas.stream().map(ComputeController::blockVolumeReplicaInfoWire).toList());
+        if (volume.getSourceDetails() != null) {
+            json.put("sourceDetails", volume.getSourceDetails());
+        }
         json.put("autotunePolicies", List.of());
         json.put("freeformTags", volume.getFreeformTags());
         json.put("definedTags", volume.getDefinedTags());
         json.put("systemTags", Map.of());
         json.put("timeCreated", volume.getTimeCreated());
+        return json;
+    }
+
+    /** BlockVolumeReplicaInfo (block_volume_replica_info.go): a replica as its volume lists it. */
+    static Map<String, Object> blockVolumeReplicaInfoWire(StoredBlockVolumeReplica replica) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("availabilityDomain", replica.availabilityDomain());
+        json.put("blockVolumeReplicaId", replica.id());
+        json.put("displayName", replica.displayName());
+        if (replica.kmsKeyId() != null) {
+            json.put("kmsKeyId", replica.kmsKeyId());
+        }
+        return json;
+    }
+
+    /**
+     * BlockVolumeReplica (block_volume_replica.go). Nothing is copied, so no data was transferred;
+     * floci-oci has no volume group replicas.
+     */
+    static Map<String, Object> blockVolumeReplicaWire(StoredBlockVolumeReplica replica) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", replica.id());
+        json.put("availabilityDomain", replica.availabilityDomain());
+        json.put("blockVolumeId", replica.blockVolumeId());
+        json.put("compartmentId", replica.compartmentId());
+        json.put("displayName", replica.displayName());
+        if (replica.kmsKeyId() != null) {
+            json.put("kmsKeyId", replica.kmsKeyId());
+        }
+        json.put("lifecycleState", replica.lifecycleState());
+        json.put("sizeInGBs", replica.sizeInGBs());
+        json.put("timeCreated", replica.timeCreated());
+        json.put("timeLastSynced", replica.timeLastSynced());
+        json.put("totalDataTransferredInGBs", 0);
+        json.put("freeformTags", replica.freeformTags());
+        json.put("definedTags", replica.definedTags());
         return json;
     }
 
