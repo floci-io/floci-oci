@@ -485,6 +485,32 @@ class ArtifactsRegistryReadTest {
     }
 
     @Test
+    void failedRestoresOfTwoImagesUnderOneVersion_keepBothHidden() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+        String one = (String) image(r, "sha256:one").get("id");
+        String two = (String) image(r, "sha256:two").get("id");
+        service.deleteImage(one, null);
+        service.deleteImage(two, null);
+
+        repositories.allowedSaves = 1;
+        assertThrows(StorageException.class, () -> service.restoreImage(one, "v3", null));
+        repositories.allowedSaves = Integer.MAX_VALUE;
+        putStatus = 500;
+        assertThrows(OciException.class, () -> service.restoreImage(two, "v3", null));
+
+        assertEquals("sha256:one", tags.get("v3"));
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+        assertTrue(list(null).isEmpty());
+
+        putStatus = 201;
+        assertEquals(List.of("v2", "v3"), versions(service.restoreImage(two, "v3", null)));
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals("DELETED", service.getImage(one).get("lifecycleState"));
+    }
+
+    @Test
     void restoreWhoseTagFails_keepsTheVersionOnItsImage() {
         StoredContainerRepository r = repository();
         push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));

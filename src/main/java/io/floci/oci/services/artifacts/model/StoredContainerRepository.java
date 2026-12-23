@@ -32,7 +32,7 @@ public class StoredContainerRepository {
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private List<String> pushedDigests = new ArrayList<>();
     private Map<String, String> hiddenTags = new LinkedHashMap<>();
-    private Map<String, String> restoringTags = new LinkedHashMap<>();
+    private Map<String, List<String>> restoringTags = new LinkedHashMap<>();
     private Map<String, StoredDeletedImage> deletedImages = new LinkedHashMap<>();
     private Map<String, String> lastVersions = new LinkedHashMap<>();
 
@@ -198,15 +198,16 @@ public class StoredContainerRepository {
     }
 
     /**
-     * Tags a RestoreContainerImage set out to put on an image, to that image's digest, until the restore is
-     * saved. Such a tag is hidden only while the registry has it on that digest, so a restore that failed
+     * Tags a RestoreContainerImage set out to put on an image, to the digests of every image one was tried
+     * for, until a restore or push of the tag is saved. Such a tag is hidden only while the registry has it on
+     * one of those digests, so a restore that failed
      * neither shows the deleted image nor hides the tag's own image. Replaced, never changed in place.
      */
-    public Map<String, String> getRestoringTags() {
+    public Map<String, List<String>> getRestoringTags() {
         return restoringTags;
     }
 
-    public void setRestoringTags(Map<String, String> restoringTags) {
+    public void setRestoringTags(Map<String, List<String>> restoringTags) {
         this.restoringTags = restoringTags == null ? new LinkedHashMap<>() : restoringTags;
     }
 

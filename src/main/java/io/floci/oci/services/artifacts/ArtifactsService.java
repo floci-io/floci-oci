@@ -354,8 +354,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     private Set<String> tagsLeftByRestore(StoredContainerRepository r, Set<String> tags, String backendName) {
         Set<String> left = new HashSet<>();
         for (String tag : tags) {
-            String digest = r.getRestoringTags().get(tag);
-            if (digest == null || mock() || registry == null) {
+            List<String> digests = r.getRestoringTags().get(tag);
+            if (digests == null || mock() || registry == null) {
                 continue;
             }
             if (!registry.isStarted()) {
@@ -367,7 +367,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 continue;
             }
             requireSuccess(manifest, "read manifest " + backendName + ":" + tag);
-            if (digest.equals(manifest.headers().firstValue("Docker-Content-Digest").orElse(null))) {
+            if (manifest.headers().firstValue("Docker-Content-Digest").filter(digests::contains).isPresent()) {
                 left.add(tag);
             }
         }
@@ -376,7 +376,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
 
     private static void forgetRestoring(StoredContainerRepository r, String tag) {
         if (r.getRestoringTags().containsKey(tag)) {
-            Map<String, String> restoring = new LinkedHashMap<>(r.getRestoringTags());
+            Map<String, List<String>> restoring = new LinkedHashMap<>(r.getRestoringTags());
             restoring.remove(tag);
             r.setRestoringTags(restoring);
         }
@@ -608,8 +608,11 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         String digest = found.image().digest();
         if (version != null) {
             StoredContainerRepository restoring = update(found.repository().getId(), r -> {
-                Map<String, String> tags = new LinkedHashMap<>(r.getRestoringTags());
-                tags.put(version, digest);
+                Map<String, List<String>> tags = new LinkedHashMap<>(r.getRestoringTags());
+                // An earlier failed restore may have left the tag on its own image: that one stays hidden too.
+                Set<String> digests = new LinkedHashSet<>(tags.getOrDefault(version, List.of()));
+                digests.add(digest);
+                tags.put(version, List.copyOf(digests));
                 r.setRestoringTags(tags);
             });
             tagManifest(restoring, digest, version);
@@ -811,7 +814,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 continue;
             }
             Optional<Manifest> manifest = manifest(backendName, tag);
-            if (manifest.isEmpty() || manifest.get().digest().equals(r.getRestoringTags().get(tag))) {
+            if (manifest.isEmpty() || r.getRestoringTags().getOrDefault(tag, List.of())
+                    .contains(manifest.get().digest())) {
                 continue;
             }
             manifests.putIfAbsent(manifest.get().digest(), manifest.get());
