@@ -1,6 +1,7 @@
 package io.floci.oci.services.nosql.ddl;
 
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
+import io.floci.oci.services.nosql.query.NosqlTimestamps;
 import io.floci.oci.services.nosql.query.NosqlTokenizer.Kind;
 import io.floci.oci.services.nosql.query.NosqlTokenizer.Token;
 import io.floci.oci.services.nosql.query.NosqlTokens;
@@ -87,18 +88,21 @@ public final class NosqlDdlParser {
     }
 
     private final NosqlTokens tokens;
+    /** Off for the types of saved tables, which must stay readable whatever precision they declare. */
+    private final boolean checkPrecision;
 
-    private NosqlDdlParser(String ddl) {
+    private NosqlDdlParser(String ddl, boolean checkPrecision) {
         this.tokens = new NosqlTokens(ddl);
+        this.checkPrecision = checkPrecision;
     }
 
     public static DdlStatement parse(String ddl) {
-        return new NosqlDdlParser(ddl).statement();
+        return new NosqlDdlParser(ddl, true).statement();
     }
 
     /** Parses a column type in its canonical spelling, as {@link ColumnDef#type()} holds it. */
     public static ColumnType parseType(String type) {
-        NosqlDdlParser parser = new NosqlDdlParser(type);
+        NosqlDdlParser parser = new NosqlDdlParser(type, false);
         ColumnType parsed = parser.type();
         parser.tokens.expectEnd();
         return parsed;
@@ -413,6 +417,10 @@ public final class NosqlDdlParser {
             case "BINARY", "TIMESTAMP" -> {
                 if (tokens.acceptSymbol("(")) {
                     long size = tokens.integer("a size or precision");
+                    if (checkPrecision && "TIMESTAMP".equals(base) && size > NosqlTimestamps.MAX_PRECISION) {
+                        throw new NosqlSyntaxException("The precision of a TIMESTAMP must be from 0 to "
+                                + NosqlTimestamps.MAX_PRECISION + ", got " + size);
+                    }
                     tokens.expectSymbol(")");
                     yield ColumnType.simple(base + "(" + size + ")", base);
                 }

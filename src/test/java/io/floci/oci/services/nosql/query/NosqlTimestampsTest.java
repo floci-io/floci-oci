@@ -17,6 +17,8 @@ class NosqlTimestampsTest {
         assertEquals(midnight, NosqlTimestamps.parse("2026-01-01T00:00:00"));
         assertEquals(midnight, NosqlTimestamps.parse("2026-01-01T00:00:00.000000000Z"));
         assertEquals(midnight, NosqlTimestamps.parse("2026-01-01T02:00:00+02:00"));
+        assertEquals(Optional.empty(), NosqlTimestamps.parse("2026-01-01T00:00:00[Europe/Paris]"));
+        assertEquals(Optional.empty(), NosqlTimestamps.parse("2026-01-01T00:00:00+01:00[Europe/Paris]"));
         assertEquals(Optional.empty(), NosqlTimestamps.parse("yesterday"));
         assertEquals(Optional.empty(), NosqlTimestamps.parse("2026-01-01T25:00:00Z"));
     }

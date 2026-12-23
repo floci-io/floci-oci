@@ -29,7 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Predicate;
+import java.util.OptionalInt;
+import java.util.function.Function;
 
 /**
  * Runs a parsed {@link SelectQuery} over a table's rows. SQL NULL (and JSON null) is a Java
@@ -55,10 +56,13 @@ public final class NosqlQueryEvaluator {
     private final SelectQuery query;
     private final Map<String, Object> variables;
     private final List<String> columns;
-    private final Predicate<List<String>> timestampPath;
+    private final Function<List<String>, OptionalInt> timestampPrecision;
 
-    /** A stored TIMESTAMP while it is evaluated: compared by its instant, returned as its text. */
-    private record Timestamp(String text, Instant instant) {
+    /**
+     * A stored TIMESTAMP while it is evaluated: compared by its instant at its column's precision, returned
+     * as its text.
+     */
+    private record Timestamp(String text, Instant instant, int precision) {
     }
 
     /**
@@ -66,17 +70,18 @@ public final class NosqlQueryEvaluator {
      * @param columns   the table's column names in schema order, used to project {@code SELECT *}
      */
     public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns) {
-        this(query, variables, columns, path -> false);
+        this(query, variables, columns, path -> OptionalInt.empty());
     }
 
     /**
-     * @param timestampPath whether a path, from its column on, names a value declared TIMESTAMP. Such a
-     *                      value compares with another, or with a string that names one, by instant
+     * @param timestampPrecision the precision of the TIMESTAMP a path, from its column on, names; empty when
+     *                           it names anything else. Such a value compares with another by instant, and
+     *                           with a string that names one by that string's instant at the same precision
      */
     public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
-                               Predicate<List<String>> timestampPath) {
+                               Function<List<String>, OptionalInt> timestampPrecision) {
         this.query = query;
-        this.timestampPath = timestampPath;
+        this.timestampPrecision = timestampPrecision;
         this.variables = new LinkedHashMap<>();
         if (variables != null) {
             variables.forEach((k, v) -> this.variables.put(k.startsWith("$") ? k : "$" + k, v));
@@ -335,13 +340,17 @@ public final class NosqlQueryEvaluator {
                 return MISSING;
             }
         }
-        return current instanceof String text && timestampPath.test(steps.subList(start, steps.size()))
-                ? timestamp(text) : current;
+        if (!(current instanceof String text)) {
+            return current;
+        }
+        OptionalInt precision = timestampPrecision.apply(steps.subList(start, steps.size()));
+        return precision.isPresent() ? timestamp(text, precision.getAsInt()) : text;
     }
 
-    /** {@code text} as a TIMESTAMP, or as it is when it does not name one. */
-    private static Object timestamp(String text) {
-        return NosqlTimestamps.parse(text).<Object>map(instant -> new Timestamp(text, instant)).orElse(text);
+    /** {@code text} as a TIMESTAMP(precision), or as it is when it does not name one. */
+    private static Object timestamp(String text, int precision) {
+        return NosqlTimestamps.parse(text).<Object>map(instant ->
+                new Timestamp(text, NosqlTimestamps.round(instant, precision), precision)).orElse(text);
     }
 
     private boolean matchesTable(String step) {
@@ -367,11 +376,11 @@ public final class NosqlQueryEvaluator {
         if (left == null || right == null || left == MISSING || right == MISSING) {
             return null;
         }
-        if (left instanceof Timestamp && right instanceof String text) {
-            return compareTyped(op, left, timestamp(text));
+        if (left instanceof Timestamp timestamp && right instanceof String text) {
+            return compareTyped(op, left, timestamp(text, timestamp.precision()));
         }
-        if (right instanceof Timestamp && left instanceof String text) {
-            return compareTyped(op, timestamp(text), right);
+        if (right instanceof Timestamp timestamp && left instanceof String text) {
+            return compareTyped(op, timestamp(text, timestamp.precision()), right);
         }
         return compareTyped(op, left, right);
     }

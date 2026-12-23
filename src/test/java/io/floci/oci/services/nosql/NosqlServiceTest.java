@@ -13,9 +13,11 @@ import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -712,6 +714,43 @@ class NosqlServiceTest {
     }
 
     @Test
+    void valuesThatRoundToOneKeyAreEqualEverywhere() {
+        String table = service.createTable("events", COMPARTMENT, "CREATE TABLE events (at TIMESTAMP(3), seq INTEGER,"
+                + " PRIMARY KEY (SHARD(at), seq))", null, null, null, null).tableId();
+        Map<String, Object> written = Map.of("at", "2026-01-01T00:00:00.1235Z", "seq", 1);
+        put(table, written, null, null);
+
+        String rounded = "2026-01-01T00:00:00.124Z";
+        assertTrue(service.getRow(table, null, List.of("at:" + rounded, "seq:1")).isPresent());
+        for (String where : List.of("at = '" + rounded + "'", "at = '2026-01-01T00:00:00.1244Z'",
+                "at >= '" + rounded + "'", "at IN ('" + rounded + "')")) {
+            assertEquals(List.of(written), service.query(COMPARTMENT, "SELECT * FROM events WHERE " + where, false,
+                    null).items(), where);
+        }
+        assertEquals(List.of(), service.query(COMPARTMENT, "SELECT * FROM events WHERE at < '" + rounded + "'", false,
+                null).items());
+        assertTrue(service.writeMultiple(table, null, List.of(putOp(written, null, true),
+                putOp(Map.of("at", rounded, "seq", 2), null, true))).success());
+        assertEquals(new NosqlService.MultiDeleteOutcome(2, false),
+                service.multiDelete(table, null, Map.of("at", rounded), null, 0));
+    }
+
+    @Test
+    void rowsMovedToOneKeyKeepTheLaterOfTwoWritesInOneMillisecond() {
+        InMemoryStorage<String, StoredNosqlRow> rawRows = new InMemoryStorage<>();
+        String partition = TenancyAwareStorageBackend.regionalPartition("ocid1.tenancy.oc1..t", "us-ashburn-1");
+        service = new NosqlService(new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), () -> partition),
+                new TenancyAwareStorageBackend<>(rawRows, () -> partition), config, workRequests, clock);
+        String table = createReadings();
+        // The older row already has the key both end up with.
+        savedUnderText(rawRows, partition, table, "2026-01-01T00:00:00Z", "older", "2026-01-02T00:00:00Z", 1);
+        savedUnderText(rawRows, partition, table, "2026-01-01", "newer", "2026-01-02T00:00:00Z", 2);
+
+        assertEquals(1, service.rekeyTimestampRows());
+        assertEquals(List.of("newer"), kinds(""));
+    }
+
+    @Test
     void rowsSavedUnderTheTextOfATimestampKeyAreMovedToItsInstant() {
         InMemoryStorage<String, StoredNosqlTable> rawTables = new InMemoryStorage<>();
         InMemoryStorage<String, StoredNosqlRow> rawRows = new InMemoryStorage<>();
@@ -719,9 +758,9 @@ class NosqlServiceTest {
         service = new NosqlService(new TenancyAwareStorageBackend<>(rawTables, () -> partition),
                 new TenancyAwareStorageBackend<>(rawRows, () -> partition), config, workRequests, clock);
         String table = createReadings();
-        savedUnderText(rawRows, partition, table, "2026-01-01T00:00:00.000Z", "newer", "2026-01-02T00:00:00.001Z");
-        savedUnderText(rawRows, partition, table, "2026-01-01", "older", "2026-01-02T00:00:00Z");
-        savedUnderText(rawRows, partition, table, "2026-01-01T05:00:00", "other", "2026-01-02T00:00:00Z");
+        savedUnderText(rawRows, partition, table, "2026-01-01T00:00:00.000Z", "newer", "2026-01-02T00:00:00.001Z", 1);
+        savedUnderText(rawRows, partition, table, "2026-01-01", "older", "2026-01-02T00:00:00Z", 2);
+        savedUnderText(rawRows, partition, table, "2026-01-01T05:00:00", "other", "2026-01-02T00:00:00Z", 3);
 
         assertEquals(3, service.rekeyTimestampRows());
         assertEquals(0, service.rekeyTimestampRows());
@@ -733,12 +772,12 @@ class NosqlServiceTest {
     }
 
     private static void savedUnderText(InMemoryStorage<String, StoredNosqlRow> rawRows, String partition,
-                                       String table, String at, String kind, String timeModified) {
+                                       String table, String at, String kind, String timeModified, long version) {
         StoredNosqlRow row = new StoredNosqlRow();
         row.setTableId(table);
         row.setPrimaryKey("[\"" + at + "\"]");
         row.setValue(new LinkedHashMap<>(reading(at, kind)));
-        row.setVersion(kind);
+        row.setVersion(Base64.getEncoder().encodeToString(ByteBuffer.allocate(Long.BYTES).putLong(version).array()));
         row.setTimeModified(timeModified);
         rawRows.put(partition + "/" + table + "|" + row.getPrimaryKey(), row);
     }

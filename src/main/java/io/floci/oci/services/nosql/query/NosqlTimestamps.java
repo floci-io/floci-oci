@@ -6,9 +6,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.chrono.IsoChronology;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -18,7 +22,14 @@ import java.util.Optional;
  */
 public final class NosqlTimestamps {
 
-    private static final int MAX_PRECISION = 9;
+    /** The most fractional digits a TIMESTAMP keeps, and what one declared without a precision keeps here. */
+    public static final int MAX_PRECISION = 9;
+
+    /** ISO 8601 with an optional numeric offset; a bracketed region ID is not a TIMESTAMP. */
+    private static final DateTimeFormatter DATE_TIME = new DateTimeFormatterBuilder().parseCaseInsensitive()
+            .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME).optionalStart().parseLenient().appendOffsetId()
+            .parseStrict().optionalEnd().toFormatter(Locale.ROOT)
+            .withResolverStyle(ResolverStyle.STRICT).withChronology(IsoChronology.INSTANCE);
 
     private NosqlTimestamps() {
     }
@@ -29,7 +40,7 @@ public final class NosqlTimestamps {
             if (text.indexOf('T') < 0 && text.indexOf('t') < 0) {
                 return Optional.of(LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant());
             }
-            TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(text, OffsetDateTime::from,
+            TemporalAccessor parsed = DATE_TIME.parseBest(text, OffsetDateTime::from,
                     LocalDateTime::from);
             return Optional.of(parsed instanceof OffsetDateTime offset ? offset.toInstant()
                     : ((LocalDateTime) parsed).toInstant(ZoneOffset.UTC));
@@ -38,7 +49,20 @@ public final class NosqlTimestamps {
         }
     }
 
-    /** {@code instant} with {@code precision} fractional digits, rounded half up. */
+    /**
+     * The {@code p} of a type spelled {@code TIMESTAMP(p)}, at most {@link #MAX_PRECISION}: a table saved
+     * before the DDL parser checked the precision may declare more.
+     */
+    public static int precisionOf(String type) {
+        int open = type.indexOf('(');
+        return open < 0 ? MAX_PRECISION
+                : Math.clamp(Long.parseLong(type.substring(open + 1, type.indexOf(')')).trim()), 0, MAX_PRECISION);
+    }
+
+    /**
+     * {@code instant} with {@code precision} fractional digits, rounded half up, as Oracle's driver tests
+     * expect of a TIMESTAMP(p) column (nosql-java-sdk {@code TimestampTest.roundUp}).
+     */
     public static Instant round(Instant instant, int precision) {
         long unit = 1;
         for (int digits = Math.clamp(precision, 0, MAX_PRECISION); digits < MAX_PRECISION; digits++) {

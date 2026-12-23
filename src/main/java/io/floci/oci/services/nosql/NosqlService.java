@@ -58,11 +58,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -131,7 +133,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     /**
      * Moves rows saved under the text of a TIMESTAMP key to the key of its instant, so state from
      * before that change is still found. When several spellings of one key were saved as separate
-     * rows, the last one written is kept.
+     * rows, the last one written is kept: the higher row version within one millisecond.
      *
      * @return the number of old keys removed
      */
@@ -152,7 +154,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 String newKey = rowKey(row.getTableId(), primaryKey.get());
                 StoredNosqlRow other = updates.getOrDefault(newKey, partition.getValue().get(newKey));
                 if (other == null || other.expiredAt(now)
-                        || !row.expiredAt(now) && Timestamps.compare(row.getTimeModified(), other.getTimeModified()) > 0) {
+                        || !row.expiredAt(now) && writtenAfter(row, other)) {
                     updates.put(newKey, copyOf(row, primaryKey.get(), row.getValue()));
                 }
             });
@@ -167,6 +169,11 @@ public class NosqlService implements CompartmentUsage, Resettable {
             LOG.infov("Moved {0} NoSQL rows to the instant of their TIMESTAMP key", moved);
         }
         return moved;
+    }
+
+    private static boolean writtenAfter(StoredNosqlRow row, StoredNosqlRow other) {
+        int byTime = Timestamps.compare(row.getTimeModified(), other.getTimeModified());
+        return byTime > 0 || byTime == 0 && versionNumber(row) > versionNumber(other);
     }
 
     /** The row's key when a TIMESTAMP is part of it; empty otherwise, or when the row cannot give one. */
@@ -1013,7 +1020,8 @@ public class NosqlService implements CompartmentUsage, Resettable {
 
     /**
      * Compares two values of a key column. TIMESTAMP values are stored as the text they were
-     * written with, whose fraction digits vary, so they compare by the instant they name.
+     * written with, whose fraction digits vary, so they compare by the instant they name at the
+     * column's precision: two values are equal exactly when {@link #canonicalKey} gives them one key.
      */
     static int compareKeyValues(Column column, Object a, Object b) {
         if (column != null && "TIMESTAMP".equals(column.getBaseType())
@@ -1021,7 +1029,9 @@ public class NosqlService implements CompartmentUsage, Resettable {
             Optional<Instant> leftInstant = NosqlTimestamps.parse(left);
             Optional<Instant> rightInstant = NosqlTimestamps.parse(right);
             if (leftInstant.isPresent() && rightInstant.isPresent()) {
-                return leftInstant.get().compareTo(rightInstant.get());
+                int precision = NosqlTimestamps.precisionOf(column.getType());
+                return NosqlTimestamps.round(leftInstant.get(), precision)
+                        .compareTo(NosqlTimestamps.round(rightInstant.get(), precision));
             }
         }
         return NosqlQueryEvaluator.compareValues(a, b);
@@ -1052,21 +1062,26 @@ public class NosqlService implements CompartmentUsage, Resettable {
         SelectQuery query = parseSelect(text);
         StoredNosqlTable table = liveTable(query.tableName(), compartmentId);
         List<Map<String, Object>> values = liveRows(table);
+        // The evaluator asks for every value it reads, and the answer depends on the schema only.
+        Map<List<String>, OptionalInt> precisions = new HashMap<>();
         try {
             List<Map<String, Object>> items = new NosqlQueryEvaluator(query, variables,
                     table.getColumns().stream().map(Column::getName).toList(),
-                    path -> isTimestampPath(table, path)).execute(values);
+                    path -> precisions.computeIfAbsent(path, p -> timestampPrecision(table, p))).execute(values);
             return new QueryOutcome(items, values.size());
         } catch (NosqlSyntaxException e) {
             throw OciException.invalidParameter(e.getMessage());
         }
     }
 
-    /** Whether a column path names a declared TIMESTAMP: the column itself, a RECORD field or a MAP value. */
-    private static boolean isTimestampPath(StoredNosqlTable table, List<String> path) {
+    /**
+     * The precision of the declared TIMESTAMP a column path names, which is the column itself, a RECORD field
+     * or a MAP value; empty when it names anything else.
+     */
+    private static OptionalInt timestampPrecision(StoredNosqlTable table, List<String> path) {
         Column column = table.column(path.getFirst());
         if (column == null) {
-            return false;
+            return OptionalInt.empty();
         }
         ColumnType type = columnType(column);
         for (String step : path.subList(1, path.size())) {
@@ -1077,10 +1092,11 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 default -> null;
             };
             if (type == null) {
-                return false;
+                return OptionalInt.empty();
             }
         }
-        return "TIMESTAMP".equals(type.base());
+        return "TIMESTAMP".equals(type.base()) ? OptionalInt.of(NosqlTimestamps.precisionOf(type.text()))
+                : OptionalInt.empty();
     }
 
     /** PrepareStatement: the prepared form is the statement text, base64-encoded. */
@@ -1538,7 +1554,8 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 case "FLOAT", "DOUBLE" -> Double.toString(((Number) value).doubleValue());
                 case "NUMBER" -> new BigDecimal(value.toString()).stripTrailingZeros().toPlainString();
                 case "TIMESTAMP" -> NosqlTimestamps.parse(value.toString())
-                        .map(instant -> NosqlTimestamps.round(instant, timestampPrecision(column)).toString())
+                        .map(instant -> NosqlTimestamps.round(instant,
+                                NosqlTimestamps.precisionOf(column.getType())).toString())
                         .orElseThrow(() -> typeMismatch(column, value));
                 default -> String.valueOf(value);
             });
@@ -1548,13 +1565,6 @@ public class NosqlService implements CompartmentUsage, Resettable {
         } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode a primary key of table " + table.getName(), e);
         }
-    }
-
-    /** The {@code p} of {@code TIMESTAMP(p)}; a TIMESTAMP declared without one keeps every digit. */
-    private static int timestampPrecision(Column column) {
-        String type = column.getType();
-        int open = type.indexOf('(');
-        return open < 0 ? Integer.MAX_VALUE : Integer.parseInt(type.substring(open + 1, type.indexOf(')')).trim());
     }
 
     private static String rowKey(String tableId, String primaryKey) {
@@ -1620,6 +1630,20 @@ public class NosqlService implements CompartmentUsage, Resettable {
         long next = table.getVersionSequence() + 1;
         table.setVersionSequence(next);
         return Base64.getEncoder().encodeToString(ByteBuffer.allocate(Long.BYTES).putLong(next).array());
+    }
+
+    /** The count {@link #nextVersion} put into a row's version; 0 when it holds none. */
+    private static long versionNumber(StoredNosqlRow row) {
+        if (row.getVersion() == null) {
+            return 0;
+        }
+        try {
+            byte[] version = Base64.getDecoder().decode(row.getVersion());
+            return version.length == Long.BYTES ? ByteBuffer.wrap(version).getLong() : 0;
+        } catch (IllegalArgumentException e) {
+            LOG.debugv("Row version {0} is not base64: {1}", row.getVersion(), e.getMessage());
+            return 0;
+        }
     }
 
     private static String unquote(String value) {

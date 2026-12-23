@@ -229,8 +229,10 @@ and may differ from the real service:
   and is stored with every declared field, an absent one as null.
 - A TIMESTAMP keeps the text it was written with, and its instant decides everything else: every
   spelling of one instant (no offset means UTC) names the same key, and queries compare, sort and
-  aggregate by instant, also against a string literal. A TIMESTAMP(p) key is rounded half up to `p`
-  fractional digits; the rounding is inferred, as no local source states it.
+  aggregate by instant, also against a string literal. Keys and comparisons use the instant rounded
+  half up to the `p` fractional digits (0 to 9) of a TIMESTAMP(p), the rounding Oracle's driver tests
+  expect. Oracle also returns the rounded value, while floci-oci returns the text as written. That a
+  string literal is rounded before it is compared is inferred.
 - `schema.ttl` for an hour-based TTL is rounded up to whole days.
 - Row versions are opaque base64 counters, and the row `etag` equals the version.
 - `usage` units are nominal: one read or write unit per row operation, and one read unit per

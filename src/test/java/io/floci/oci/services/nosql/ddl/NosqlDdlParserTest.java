@@ -132,6 +132,19 @@ class NosqlDdlParserTest {
     }
 
     @Test
+    void aTimestampPrecisionIsFromZeroToNine() {
+        for (String precision : List.of("0", "9")) {
+            NosqlDdlParser.parse("CREATE TABLE t (at TIMESTAMP(" + precision + "), PRIMARY KEY (at))");
+        }
+        for (String precision : List.of("10", "2147483648")) {
+            assertThrows(NosqlSyntaxException.class, () -> NosqlDdlParser.parse(
+                    "CREATE TABLE t (at TIMESTAMP(" + precision + "), PRIMARY KEY (at))"));
+            assertEquals("TIMESTAMP(" + precision + ")",
+                    NosqlDdlParser.parseType("TIMESTAMP(" + precision + ")").text(), "a saved table stays readable");
+        }
+    }
+
+    @Test
     void syntaxErrors() {
         assertThrows(NosqlSyntaxException.class,
                 () -> NosqlDdlParser.parse("CREATE TABLE t (id INTEGER, PRIMARY KEY (id));"));
