@@ -3,6 +3,7 @@ package io.floci.oci.services.artifacts;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
@@ -55,8 +56,10 @@ class ArtifactsRegistryReadTest {
     private final List<String> puts = new ArrayList<>();
     private final List<String> reads = new ArrayList<>();
     private volatile int deleteStatus = 202;
+    private volatile int putStatus = 201;
+    private volatile boolean losePutReply;
 
-    private final InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
+    private final FailingSaves repositories = new FailingSaves();
     private HttpServer server;
     private ArtifactsService service;
 
@@ -102,11 +105,19 @@ class ArtifactsRegistryReadTest {
         if ("PUT".equals(method)) {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String type = exchange.getRequestHeaders().getFirst("Content-Type");
+            if (putStatus / 100 != 2) {
+                reply(exchange, putStatus, null, null, "{}");
+                return;
+            }
             String pushed = manifests.entrySet().stream()
                     .filter(e -> e.getValue().body().equals(body) && e.getValue().mediaType().equals(type))
                     .map(Map.Entry::getKey).findFirst().orElseThrow();
             puts.add(reference);
             tags.put(reference, pushed);
+            if (losePutReply) {
+                exchange.close();
+                return;
+            }
             reply(exchange, 201, null, pushed, "");
             return;
         }
@@ -382,6 +393,160 @@ class ArtifactsRegistryReadTest {
         assertEquals("InvalidParameter", assertThrows(OciException.class,
                 () -> service.restoreImage(id, "-bad", null)).getCode());
         assertTrue(puts.isEmpty());
+    }
+
+    /** An in-memory store whose saves fail once {@code allowedSaves} more have succeeded. */
+    private static final class FailingSaves extends InMemoryStorage<String, StoredContainerRepository> {
+
+        private int allowedSaves = Integer.MAX_VALUE;
+
+        @Override
+        public synchronized void put(String key, StoredContainerRepository value) {
+            if (allowedSaves == 0) {
+                throw new StorageException("Simulated failed save of " + key);
+            }
+            allowedSaves--;
+            super.put(key, value);
+        }
+    }
+
+    @Test
+    void deleteThatCannotBeSaved_keepsTheImageVisible() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        repositories.allowedSaves = 0;
+        assertThrows(StorageException.class, () -> service.deleteImage(id, null));
+
+        StoredContainerRepository stored = service.getRepository(r.getId());
+        assertEquals("AVAILABLE", service.getImage(id).get("lifecycleState"));
+        assertEquals(List.of("v1"), versions(service.getImage(id)));
+        assertEquals(Map.of(), stored.getHiddenTags());
+        assertEquals(Map.of(), stored.getDeletedImages());
+    }
+
+    @Test
+    void removeVersionThatCannotBeSaved_keepsTheTag() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+
+        repositories.allowedSaves = 0;
+        assertThrows(StorageException.class, () -> service.removeVersion(id, "v1", null));
+
+        assertEquals(List.of("v1"), versions(service.getImage(id)));
+        assertEquals(Map.of(), service.getRepository(r.getId()).getLastVersions());
+    }
+
+    @Test
+    void restoreThatCannotBeSaved_leavesTheImageDeletedAndCanBeRetried() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        repositories.allowedSaves = 0;
+        assertThrows(StorageException.class, () -> service.restoreImage(id, "v3", null));
+        assertTrue(puts.isEmpty(), "nothing is tagged when the store takes no save");
+
+        repositories.allowedSaves = 1;
+        assertThrows(StorageException.class, () -> service.restoreImage(id, "v3", null));
+        assertEquals(List.of("v3"), puts);
+        assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+        assertEquals(List.of(), versions(service.getImage(id)));
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+        assertTrue(service.hiddenTagNames(service.getRepository(r.getId())).contains("v3"));
+
+        repositories.allowedSaves = Integer.MAX_VALUE;
+        assertEquals(List.of("v1", "v3"), versions(service.restoreImage(id, "v3", null)));
+        assertEquals(Map.of(), service.getRepository(r.getId()).getRestoringTags());
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+    }
+
+    @Test
+    void restoreWhoseTagReplyIsLost_keepsTheDeletedImageHidden() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        losePutReply = true;
+        assertThrows(OciException.class, () -> service.restoreImage(id, "v3", null));
+
+        assertEquals("sha256:one", tags.get("v3"), "the registry took the tag");
+        assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+        assertTrue(list(null).isEmpty());
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+
+        push(r, "v3", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals(List.of("v3"), versions(image(r, "sha256:two")));
+    }
+
+    @Test
+    void failedRestoresOfTwoImagesUnderOneVersion_keepBothHidden() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v2", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+        String one = (String) image(r, "sha256:one").get("id");
+        String two = (String) image(r, "sha256:two").get("id");
+        service.deleteImage(one, null);
+        service.deleteImage(two, null);
+
+        repositories.allowedSaves = 1;
+        assertThrows(StorageException.class, () -> service.restoreImage(one, "v3", null));
+        repositories.allowedSaves = Integer.MAX_VALUE;
+        putStatus = 500;
+        assertThrows(OciException.class, () -> service.restoreImage(two, "v3", null));
+
+        assertEquals("sha256:one", tags.get("v3"));
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+        assertTrue(list(null).isEmpty());
+
+        putStatus = 201;
+        assertEquals(List.of("v2", "v3"), versions(service.restoreImage(two, "v3", null)));
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals("DELETED", service.getImage(one).get("lifecycleState"));
+    }
+
+    @Test
+    void restoreWhoseTagFails_keepsTheVersionOnItsImage() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        push(r, "v3", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        putStatus = 500;
+        repositories.allowedSaves = 1;
+        assertThrows(OciException.class, () -> service.restoreImage(id, "v3", null));
+
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals(Set.of("v1"), service.hiddenTagNames(service.getRepository(r.getId())));
+
+        assertEquals(List.of("v3"), versions(image(r, "sha256:two")));
+        assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+    }
+
+    @Test
+    void pushAndUpdateThatCannotBeSaved_keepTheStoredRepository() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String etag = service.getRepository(r.getId()).getEtag();
+
+        repositories.allowedSaves = 0;
+        assertThrows(StorageException.class, () -> service.recordPush(r.getId(), "sha256:two", "v2"));
+        assertThrows(StorageException.class,
+                () -> service.updateRepository(r.getId(), Map.of("isPublic", true), null));
+        assertThrows(StorageException.class,
+                () -> service.changeCompartment(r.getId(), "ocid1.compartment.oc1..other", null));
+
+        StoredContainerRepository stored = service.getRepository(r.getId());
+        assertEquals(List.of("sha256:one"), stored.getPushedDigests());
+        assertFalse(stored.isPublicRepository());
+        assertEquals(COMPARTMENT, stored.getCompartmentId());
+        assertEquals(etag, stored.getEtag());
     }
 
     @Test

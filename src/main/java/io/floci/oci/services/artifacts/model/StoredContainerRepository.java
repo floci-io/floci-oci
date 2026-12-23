@@ -32,10 +32,34 @@ public class StoredContainerRepository {
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private List<String> pushedDigests = new ArrayList<>();
     private Map<String, String> hiddenTags = new LinkedHashMap<>();
+    private Map<String, List<String>> restoringTags = new LinkedHashMap<>();
     private Map<String, StoredDeletedImage> deletedImages = new LinkedHashMap<>();
     private Map<String, String> lastVersions = new LinkedHashMap<>();
 
     public StoredContainerRepository() {
+    }
+
+    /** A copy, so a change is built aside and the stored repository only replaced once it is saved. */
+    public StoredContainerRepository(StoredContainerRepository other) {
+        this.id = other.id;
+        this.compartmentId = other.compartmentId;
+        this.displayName = other.displayName;
+        this.namespace = other.namespace;
+        this.createdBy = other.createdBy;
+        this.immutable = other.immutable;
+        this.publicRepository = other.publicRepository;
+        this.lifecycleState = other.lifecycleState;
+        this.timeCreated = other.timeCreated;
+        this.timeLastPushed = other.timeLastPushed;
+        this.etag = other.etag;
+        this.readme = other.readme == null ? null : new LinkedHashMap<>(other.readme);
+        this.freeformTags = other.freeformTags == null ? null : new LinkedHashMap<>(other.freeformTags);
+        this.definedTags = other.definedTags == null ? null : new LinkedHashMap<>(other.definedTags);
+        this.pushedDigests = new ArrayList<>(other.pushedDigests);
+        this.hiddenTags = new LinkedHashMap<>(other.hiddenTags);
+        this.restoringTags = new LinkedHashMap<>(other.restoringTags);
+        this.deletedImages = new LinkedHashMap<>(other.deletedImages);
+        this.lastVersions = new LinkedHashMap<>(other.lastVersions);
     }
 
     public String getId() {
@@ -171,6 +195,20 @@ public class StoredContainerRepository {
 
     public void setHiddenTags(Map<String, String> hiddenTags) {
         this.hiddenTags = hiddenTags == null ? new LinkedHashMap<>() : hiddenTags;
+    }
+
+    /**
+     * Tags a RestoreContainerImage set out to put on an image, to the digests of every image one was tried
+     * for, until a restore or push of the tag is saved. Such a tag is hidden only while the registry has it on
+     * one of those digests, so a restore that failed
+     * neither shows the deleted image nor hides the tag's own image. Replaced, never changed in place.
+     */
+    public Map<String, List<String>> getRestoringTags() {
+        return restoringTags;
+    }
+
+    public void setRestoringTags(Map<String, List<String>> restoringTags) {
+        this.restoringTags = restoringTags == null ? new LinkedHashMap<>() : restoringTags;
     }
 
     /** Deleted images by manifest digest, kept until the repository is deleted. Replaced, never changed in place. */
