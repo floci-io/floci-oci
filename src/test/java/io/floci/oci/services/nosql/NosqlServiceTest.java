@@ -3,6 +3,7 @@ package io.floci.oci.services.nosql;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.nosql.model.StoredNosqlRow;
@@ -12,9 +13,11 @@ import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,13 +43,14 @@ class NosqlServiceTest {
             + " PRIMARY KEY (id)) USING TTL 2 DAYS";
 
     private NosqlService service;
+    private EmulatorConfig config;
     private WorkRequestService workRequests;
     private InMemoryStorage<String, StoredNosqlRow> rows;
     private MutableClock clock;
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
@@ -652,8 +656,129 @@ class NosqlServiceTest {
         List<Object> left = service.query(COMPARTMENT, "SELECT * FROM readings", false, null).items().stream()
                 .map(r -> r.get("at")).toList();
         assertEquals(List.of("2026-01-01T00:00:01Z"), left);
-        assertEquals(Instant.parse("2026-01-01T00:00:00Z"), NosqlService.timestampInstant("2026-01-01"));
-        assertEquals(Instant.parse("2025-12-31T22:00:00Z"),
-                NosqlService.timestampInstant("2026-01-01T00:00:00+02:00"));
+    }
+
+    private String createReadings() {
+        return service.createTable("readings", COMPARTMENT, "CREATE TABLE readings (at TIMESTAMP(3), kind STRING,"
+                + " seen RECORD(last TIMESTAMP(3)), PRIMARY KEY (at))", null, null, null, null).tableId();
+    }
+
+    private static Map<String, Object> reading(String at, String kind) {
+        return Map.of("at", at, "kind", kind, "seen", Map.of("last", at));
+    }
+
+    private List<Object> kinds(String where) {
+        return service.query(COMPARTMENT, "SELECT kind FROM readings " + where, false, null).items().stream()
+                .map(r -> r.get("kind")).toList();
+    }
+
+    @Test
+    void everySpellingOfATimestampKeyNamesTheSameRow() {
+        String table = createReadings();
+        put(table, reading("2026-01-01T00:00:00Z", "first"), null, null);
+        for (String same : List.of("2026-01-01", "2026-01-01T00:00:00", "2026-01-01T00:00:00.000Z",
+                "2026-01-01T02:00:00+02:00", "2026-01-01T00:00:00.0004Z")) {
+            assertEquals("first", service.getRow(table, null, List.of("at:" + same)).orElseThrow().value().get("kind"),
+                    same);
+        }
+
+        put(table, reading("2026-01-01T00:00:00.000Z", "second"), null, null);
+        put(table, reading("2026-01-01T00:00:00.001Z", "next"), null, null);
+        assertEquals(List.of("second", "next"), kinds(""));
+
+        assertTrue(service.deleteRow(table, null, List.of("at:2026-01-01"), false, null).success());
+        assertEquals(List.of("next"), kinds(""));
+        OciException e = assertThrows(OciException.class,
+                () -> service.getRow(table, null, List.of("at:yesterday")));
+        assertEquals("InvalidParameter", e.getCode());
+    }
+
+    @Test
+    void queriesCompareTimestampsByInstant() {
+        String table = createReadings();
+        put(table, reading("2026-01-01T00:00:00Z", "a"), null, null);
+        put(table, reading("2026-01-01T00:00:00.500Z", "b"), null, null);
+        put(table, reading("2026-01-01T02:00:01+02:00", "c"), null, null);
+
+        assertEquals(List.of("a", "b", "c"), kinds(""));
+        assertEquals(List.of("c", "b", "a"), kinds("ORDER BY at DESC"));
+        assertEquals(List.of("a"), kinds("WHERE at = '2026-01-01'"));
+        assertEquals(List.of("b", "c"), kinds("WHERE at > '2026-01-01T00:00:00.000Z'"));
+        assertEquals(List.of("a", "b"), kinds("WHERE at BETWEEN '2026-01-01' AND '2026-01-01T00:00:00.5'"));
+        assertEquals(List.of("a", "c"), kinds("WHERE at IN ('2026-01-01', '2026-01-01T00:00:01.000Z')"));
+        assertEquals(List.of("c"), kinds("WHERE seen.last = '2026-01-01T00:00:01'"));
+        assertEquals(List.of(), kinds("WHERE at = 'yesterday'"));
+        assertEquals(List.of(Map.of("low", "2026-01-01T00:00:00Z", "high", "2026-01-01T02:00:01+02:00")),
+                service.query(COMPARTMENT, "SELECT MIN(at) AS low, MAX(at) AS high FROM readings", false, null)
+                        .items());
+    }
+
+    @Test
+    void valuesThatRoundToOneKeyAreEqualEverywhere() {
+        String table = service.createTable("events", COMPARTMENT, "CREATE TABLE events (at TIMESTAMP(3), seq INTEGER,"
+                + " PRIMARY KEY (SHARD(at), seq))", null, null, null, null).tableId();
+        Map<String, Object> written = Map.of("at", "2026-01-01T00:00:00.1235Z", "seq", 1);
+        put(table, written, null, null);
+
+        String rounded = "2026-01-01T00:00:00.124Z";
+        assertTrue(service.getRow(table, null, List.of("at:" + rounded, "seq:1")).isPresent());
+        for (String where : List.of("at = '" + rounded + "'", "at = '2026-01-01T00:00:00.1244Z'",
+                "at >= '" + rounded + "'", "at IN ('" + rounded + "')")) {
+            assertEquals(List.of(written), service.query(COMPARTMENT, "SELECT * FROM events WHERE " + where, false,
+                    null).items(), where);
+        }
+        assertEquals(List.of(), service.query(COMPARTMENT, "SELECT * FROM events WHERE at < '" + rounded + "'", false,
+                null).items());
+        assertTrue(service.writeMultiple(table, null, List.of(putOp(written, null, true),
+                putOp(Map.of("at", rounded, "seq", 2), null, true))).success());
+        assertEquals(new NosqlService.MultiDeleteOutcome(2, false),
+                service.multiDelete(table, null, Map.of("at", rounded), null, 0));
+    }
+
+    @Test
+    void rowsMovedToOneKeyKeepTheLaterOfTwoWritesInOneMillisecond() {
+        InMemoryStorage<String, StoredNosqlRow> rawRows = new InMemoryStorage<>();
+        String partition = TenancyAwareStorageBackend.regionalPartition("ocid1.tenancy.oc1..t", "us-ashburn-1");
+        service = new NosqlService(new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), () -> partition),
+                new TenancyAwareStorageBackend<>(rawRows, () -> partition), config, workRequests, clock);
+        String table = createReadings();
+        // The older row already has the key both end up with.
+        savedUnderText(rawRows, partition, table, "2026-01-01T00:00:00Z", "older", "2026-01-02T00:00:00Z", 1);
+        savedUnderText(rawRows, partition, table, "2026-01-01", "newer", "2026-01-02T00:00:00Z", 2);
+
+        assertEquals(1, service.rekeyTimestampRows());
+        assertEquals(List.of("newer"), kinds(""));
+    }
+
+    @Test
+    void rowsSavedUnderTheTextOfATimestampKeyAreMovedToItsInstant() {
+        InMemoryStorage<String, StoredNosqlTable> rawTables = new InMemoryStorage<>();
+        InMemoryStorage<String, StoredNosqlRow> rawRows = new InMemoryStorage<>();
+        String partition = TenancyAwareStorageBackend.regionalPartition("ocid1.tenancy.oc1..t", "us-ashburn-1");
+        service = new NosqlService(new TenancyAwareStorageBackend<>(rawTables, () -> partition),
+                new TenancyAwareStorageBackend<>(rawRows, () -> partition), config, workRequests, clock);
+        String table = createReadings();
+        savedUnderText(rawRows, partition, table, "2026-01-01T00:00:00.000Z", "newer", "2026-01-02T00:00:00.001Z", 1);
+        savedUnderText(rawRows, partition, table, "2026-01-01", "older", "2026-01-02T00:00:00Z", 2);
+        savedUnderText(rawRows, partition, table, "2026-01-01T05:00:00", "other", "2026-01-02T00:00:00Z", 3);
+
+        assertEquals(3, service.rekeyTimestampRows());
+        assertEquals(0, service.rekeyTimestampRows());
+
+        assertEquals(2, rawRows.keys().size());
+        assertEquals(List.of("newer", "other"), kinds(""));
+        assertEquals("newer", service.getRow(table, null, List.of("at:2026-01-01T00:00:00Z")).orElseThrow()
+                .value().get("kind"));
+    }
+
+    private static void savedUnderText(InMemoryStorage<String, StoredNosqlRow> rawRows, String partition,
+                                       String table, String at, String kind, String timeModified, long version) {
+        StoredNosqlRow row = new StoredNosqlRow();
+        row.setTableId(table);
+        row.setPrimaryKey("[\"" + at + "\"]");
+        row.setValue(new LinkedHashMap<>(reading(at, kind)));
+        row.setVersion(Base64.getEncoder().encodeToString(ByteBuffer.allocate(Long.BYTES).putLong(version).array()));
+        row.setTimeModified(timeModified);
+        rawRows.put(partition + "/" + table + "|" + row.getPrimaryKey(), row);
     }
 }

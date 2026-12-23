@@ -22,12 +22,15 @@ import io.floci.oci.services.nosql.query.NosqlQueryParser.Variable;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalInt;
+import java.util.function.Function;
 
 /**
  * Runs a parsed {@link SelectQuery} over a table's rows. SQL NULL (and JSON null) is a Java
@@ -53,13 +56,32 @@ public final class NosqlQueryEvaluator {
     private final SelectQuery query;
     private final Map<String, Object> variables;
     private final List<String> columns;
+    private final Function<List<String>, OptionalInt> timestampPrecision;
+
+    /**
+     * A stored TIMESTAMP while it is evaluated: compared by its instant at its column's precision, returned
+     * as its text.
+     */
+    private record Timestamp(String text, Instant instant, int precision) {
+    }
 
     /**
      * @param variables bound values keyed with or without the leading {@code $}
      * @param columns   the table's column names in schema order, used to project {@code SELECT *}
      */
     public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns) {
+        this(query, variables, columns, path -> OptionalInt.empty());
+    }
+
+    /**
+     * @param timestampPrecision the precision of the TIMESTAMP a path, from its column on, names; empty when
+     *                           it names anything else. Such a value compares with another by instant, and
+     *                           with a string that names one by that string's instant at the same precision
+     */
+    public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
+                               Function<List<String>, OptionalInt> timestampPrecision) {
         this.query = query;
+        this.timestampPrecision = timestampPrecision;
         this.variables = new LinkedHashMap<>();
         if (variables != null) {
             variables.forEach((k, v) -> this.variables.put(k.startsWith("$") ? k : "$" + k, v));
@@ -115,9 +137,13 @@ public final class NosqlQueryEvaluator {
         for (int i = 0; i < query.items().size(); i++) {
             SelectItem item = query.items().get(i);
             Object value = eval(item.expr(), row);
-            out.put(itemName(item, i), value == MISSING ? null : value);
+            out.put(itemName(item, i), value == MISSING ? null : stored(value));
         }
         return out;
+    }
+
+    private static Object stored(Object value) {
+        return value instanceof Timestamp timestamp ? timestamp.text() : value;
     }
 
     /** A named item keeps its alias; a path keeps its last field name; anything else is Column_N. */
@@ -166,7 +192,7 @@ public final class NosqlQueryEvaluator {
         return descending ? -cmp : cmp;
     }
 
-    /** Total order over non-null values: numbers, then strings, then booleans, then the rest. */
+    /** Total order over non-null values: numbers, then strings, then booleans, then the rest, then timestamps. */
     public static int compareValues(Object a, Object b) {
         int rankA = rank(a);
         int rankB = rank(b);
@@ -177,6 +203,7 @@ public final class NosqlQueryEvaluator {
             case 0 -> decimal((Number) a).compareTo(decimal((Number) b));
             case 1 -> ((String) a).compareTo((String) b);
             case 2 -> Boolean.compare((Boolean) a, (Boolean) b);
+            case 4 -> ((Timestamp) a).instant().compareTo(((Timestamp) b).instant());
             default -> String.valueOf(a).compareTo(String.valueOf(b));
         };
     }
@@ -190,6 +217,9 @@ public final class NosqlQueryEvaluator {
         }
         if (value instanceof Boolean) {
             return 2;
+        }
+        if (value instanceof Timestamp) {
+            return 4;
         }
         return 3;
     }
@@ -310,7 +340,17 @@ public final class NosqlQueryEvaluator {
                 return MISSING;
             }
         }
-        return current;
+        if (!(current instanceof String text)) {
+            return current;
+        }
+        OptionalInt precision = timestampPrecision.apply(steps.subList(start, steps.size()));
+        return precision.isPresent() ? timestamp(text, precision.getAsInt()) : text;
+    }
+
+    /** {@code text} as a TIMESTAMP(precision), or as it is when it does not name one. */
+    private static Object timestamp(String text, int precision) {
+        return NosqlTimestamps.parse(text).<Object>map(instant ->
+                new Timestamp(text, NosqlTimestamps.round(instant, precision), precision)).orElse(text);
     }
 
     private boolean matchesTable(String step) {
@@ -336,6 +376,16 @@ public final class NosqlQueryEvaluator {
         if (left == null || right == null || left == MISSING || right == MISSING) {
             return null;
         }
+        if (left instanceof Timestamp timestamp && right instanceof String text) {
+            return compareTyped(op, left, timestamp(text, timestamp.precision()));
+        }
+        if (right instanceof Timestamp timestamp && left instanceof String text) {
+            return compareTyped(op, timestamp(text, timestamp.precision()), right);
+        }
+        return compareTyped(op, left, right);
+    }
+
+    private static Object compareTyped(String op, Object left, Object right) {
         if (rank(left) != rank(right) || rank(left) == 3) {
             if (rank(left) == 3 && rank(right) == 3 && ("=".equals(op) || "!=".equals(op))) {
                 return left.equals(right) == "=".equals(op);
@@ -422,8 +472,10 @@ public final class NosqlQueryEvaluator {
         }
         return switch (aggregate.function()) {
             case "COUNT" -> values.size();
-            case "MIN" -> values.stream().min(NosqlQueryEvaluator::compareValues).orElse(null);
-            case "MAX" -> values.stream().max(NosqlQueryEvaluator::compareValues).orElse(null);
+            case "MIN" -> values.stream().min(NosqlQueryEvaluator::compareValues)
+                    .map(NosqlQueryEvaluator::stored).orElse(null);
+            case "MAX" -> values.stream().max(NosqlQueryEvaluator::compareValues)
+                    .map(NosqlQueryEvaluator::stored).orElse(null);
             case "SUM", "AVG" -> {
                 List<Number> numbers = values.stream().filter(Number.class::isInstance).map(Number.class::cast)
                         .toList();
