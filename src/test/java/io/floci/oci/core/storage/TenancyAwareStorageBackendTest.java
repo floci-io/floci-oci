@@ -64,6 +64,37 @@ class TenancyAwareStorageBackendTest {
     }
 
     @Test
+    void migrateToRegion_keysAlreadyInARegion_stayWhateverTheTenancyLooksLike() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        Map<String, String> scoped = Map.of(
+                "my-tenancy:us-ashburn-1/q1", "default region",
+                "my-tenancy:us-phoenix-1/bucket/object", "another region",
+                "team:a:us-phoenix-1/q2", "a colon in the tenancy",
+                "my-tenancy:local-region-1/q3", "a configured region outside the public table");
+        scoped.forEach(raw::put);
+        TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
+                raw, () -> "my-tenancy:us-phoenix-1");
+
+        assertEquals(0, store.migrateToRegion(TENANCY, "local-region-1"));
+
+        assertEquals(scoped.keySet(), raw.keys());
+        assertEquals("another region", store.get("bucket/object").orElseThrow());
+    }
+
+    @Test
+    void migrateToRegion_bareKeyWithAColon_stillMoves() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("bucket:logs/object", "pre-tenancy");
+        TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
+                raw, () -> TENANCY + ":us-ashburn-1");
+
+        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+        assertEquals(0, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+
+        assertEquals("pre-tenancy", store.get("bucket:logs/object").orElseThrow());
+    }
+
+    @Test
     void getInAndPutInReachAnotherPartition() {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 new InMemoryStorage<>(), () -> TENANCY + ":us-ashburn-1");

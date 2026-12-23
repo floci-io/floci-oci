@@ -71,6 +71,8 @@ class OciSignatureParserTest {
                 header("ST$" + SecurityTokens.jwt("{\"tenant\":42,\"sub\":\"" + USER + "\"}"))).isEmpty());
         assertTrue(OciSignatureParser.parse(header("ST$" + SecurityTokens.jwt(
                 "{\"res_tenant\":\"" + TENANCY + "\"}"))).isEmpty());
+        assertTrue(OciSignatureParser.parse(header("ST$" + SecurityTokens.jwt(
+                "{\"tenant\":\"a/b\",\"sub\":\"" + USER + "\"}"))).isEmpty());
     }
 
     @Test

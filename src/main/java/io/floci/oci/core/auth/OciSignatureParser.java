@@ -72,7 +72,8 @@ public final class OciSignatureParser {
 
     /**
      * The caller named by an unverified security-token JWT, or empty when it is not a JWT or lacks a
-     * {@code sub} claim and a {@code tenant} or, for a resource principal, {@code res_tenant} claim.
+     * {@code sub} claim and a {@code tenant} or, for a resource principal, {@code res_tenant} claim
+     * without a slash.
      * A security token has no key fingerprint.
      */
     private static Optional<AuthContext> fromSecurityToken(String token) {
@@ -85,7 +86,8 @@ public final class OciSignatureParser {
             tenant = textClaim(claims.get(), RESOURCE_TENANT);
         }
         String subject = textClaim(claims.get(), "sub");
-        if (tenant == null || subject == null) {
+        // A tenancy names a storage partition, which ends at the first slash; an OCID never has one.
+        if (tenant == null || subject == null || tenant.indexOf('/') >= 0) {
             return Optional.empty();
         }
         return Optional.of(AuthContext.securityToken(tenant, subject));
