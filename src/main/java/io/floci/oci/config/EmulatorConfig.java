@@ -164,7 +164,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * Whether OCI request signatures are verified. {@code off}: parsed for tenancy and user only.
          * {@code known-keys}: security tokens, and API keys that were uploaded or are trusted, must
          * verify; an unknown API key passes unverified. {@code strict}: every API key must be known and
-         * verify, and OCIR {@code docker login} takes an Identity auth token as its password. A failure is
+         * verify, a security token's issuer must be trusted, and OCIR {@code docker login} takes an Identity auth token as its password. A failure is
          * 401 NotAuthenticated.
          */
         @WithDefault("off")
@@ -172,8 +172,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * PEM files whose RSA key verifies any API-key keyId with its fingerprint, whatever tenancy and
-         * user it names: how the first {@code UploadApiKey} is signed in {@code strict} mode. A private key
-         * file is accepted too; only its public half is used.
+         * user it names: how the first {@code UploadApiKey} is signed in {@code strict} mode. The same keys
+         * are the trusted issuers of user session tokens in {@code strict} mode. A private key file is
+         * accepted too; only its public half is used.
          */
         Optional<List<String>> trustedPublicKeys();
 

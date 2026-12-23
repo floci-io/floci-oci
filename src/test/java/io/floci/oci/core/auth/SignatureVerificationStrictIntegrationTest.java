@@ -35,16 +35,16 @@ import static org.hamcrest.Matchers.*;
  */
 @QuarkusTest
 @TestProfile(SignatureVerificationStrictIntegrationTest.StrictProfile.class)
-class SignatureVerificationStrictIntegrationTest {
+public class SignatureVerificationStrictIntegrationTest {
 
     /**
      * A fixture key, not one generated here: the profile's config can be read in another class loader
      * than the test's, so both must find the same key on disk. {@code openssl pkey -pubout -outform DER
      * | openssl md5 -c} gives its fingerprint.
      */
-    private static final Path TRUSTED_PUBLIC = Path.of("src/test/resources/auth/trusted-key.pub").toAbsolutePath();
+    public static final Path TRUSTED_PUBLIC = Path.of("src/test/resources/auth/trusted-key.pub").toAbsolutePath();
     static final String TRUSTED_FINGERPRINT = "99:15:47:c3:c4:58:86:82:f2:f2:8c:38:27:5b:6a:36";
-    static final PrivateKey TRUSTED = privateKey("/auth/trusted-key.pem");
+    public static final PrivateKey TRUSTED = privateKey("/auth/trusted-key.pem");
     private static final String NOT_VERIFIED =
             "The required authentication information was not provided or was incorrect: ";
 
@@ -113,9 +113,11 @@ class SignatureVerificationStrictIntegrationTest {
     }
 
     @Test
-    void aSecurityTokenMustMatchItsJwk() {
+    void aUserSessionTokenNeedsATrustedIssuerAndItsJwk() {
         KeyPair session = OciRequestSigner.newKeyPair();
-        String token = SecurityTokens.session(TENANCY, "ocid1.user.oc1..sessionuser", (RSAPublicKey) session.getPublic());
+        RSAPublicKey sessionKey = (RSAPublicKey) session.getPublic();
+        String user = "ocid1.user.oc1..sessionuser";
+        String token = SecurityTokens.issuedSession(TENANCY, user, sessionKey, Instant.now().plusSeconds(600), TRUSTED);
         String target = "/20160918/users?compartmentId=" + TENANCY;
 
         signed(OciRequestSigner.of("ST$" + token, session.getPrivate()), "GET", target)
@@ -126,6 +128,14 @@ class SignatureVerificationStrictIntegrationTest {
             .then()
                 .statusCode(401)
                 .body("message", equalTo(NOT_VERIFIED + "the signature does not match the signing key."));
+        signed(OciRequestSigner.of("ST$" + SecurityTokens.session(TENANCY, user, sessionKey), session.getPrivate()),
+                "GET", target)
+            .when().get(target)
+            .then()
+                .statusCode(401)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthenticated"))
+                .body("message", equalTo(NOT_VERIFIED + "the security token was not issued by a trusted key."));
     }
 
     @Test

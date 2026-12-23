@@ -201,12 +201,49 @@ class RequestAuthenticatorTest {
     }
 
     @Test
-    void strictLeavesAUserSessionTokenToItsJwk() {
+    void strictAcceptsAUserSessionTokenATrustedKeyIssued() {
         KeyPair session = OciRequestSigner.newKeyPair();
-        String token = SecurityTokens.session(TENANCY, USER, (RSAPublicKey) session.getPublic());
+        String token = userSession(session, NOW.plusSeconds(600), TRUSTED);
 
-        assertTrue(authenticate(authenticator(SignatureVerificationMode.STRICT), "ST$" + token, session)
-                .caller().verified());
+        RequestAuthenticator strict = authenticator(SignatureVerificationMode.STRICT);
+        RequestAuthenticator.Authentication outcome = authenticate(strict, "ST$" + token, session);
+
+        assertFalse(outcome.isRejected(), outcome.rejection());
+        assertTrue(outcome.caller().verified());
+        assertEquals(USER, outcome.caller().userId());
+        assertEquals("the signature does not match the signing key",
+                authenticate(strict, "ST$" + token, STRANGER).rejection());
+    }
+
+    @Test
+    void strictRejectsAUserSessionTokenNoTrustedKeyIssued() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+        String unsigned = SecurityTokens.session(TENANCY, USER, (RSAPublicKey) session.getPublic());
+        String selfSigned = userSession(session, NOW.plusSeconds(600), session);
+        String uploadedKey = userSession(session, NOW.plusSeconds(600), UPLOADED);
+
+        RequestAuthenticator strict = authenticator(SignatureVerificationMode.STRICT);
+        for (String token : List.of(unsigned, selfSigned, uploadedKey)) {
+            assertEquals("the security token was not issued by a trusted key",
+                    authenticate(strict, "ST$" + token, session).rejection());
+            assertTrue(authenticate(authenticator(SignatureVerificationMode.KNOWN_KEYS), "ST$" + token, session)
+                    .caller().verified(), "known-keys checks a session token against its jwk only");
+            assertFalse(authenticate(authenticator(SignatureVerificationMode.OFF), "ST$" + token, session)
+                    .isRejected());
+        }
+    }
+
+    @Test
+    void strictRejectsAnExpiredUserSessionToken() {
+        KeyPair session = OciRequestSigner.newKeyPair();
+
+        assertEquals("the security token has expired", authenticate(authenticator(SignatureVerificationMode.STRICT),
+                "ST$" + userSession(session, NOW, TRUSTED), session).rejection());
+    }
+
+    private static String userSession(KeyPair session, Instant expiry, KeyPair issuer) {
+        return SecurityTokens.issuedSession(TENANCY, USER, (RSAPublicKey) session.getPublic(), expiry,
+                issuer.getPrivate());
     }
 
     @Test
