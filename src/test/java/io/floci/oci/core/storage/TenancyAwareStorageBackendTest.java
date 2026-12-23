@@ -40,12 +40,12 @@ class TenancyAwareStorageBackendTest {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 raw, () -> TENANCY + ":us-ashburn-1");
 
-        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1", Set.of()));
 
         assertEquals("legacy", store.get("q1").orElseThrow());
         assertTrue(raw.get(TENANCY + "/q1").isEmpty());
         assertEquals("already regional", raw.get(TENANCY + ":us-phoenix-1/q2").orElseThrow());
-        assertEquals(0, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+        assertEquals(0, store.migrateToRegion(TENANCY, "us-ashburn-1", Set.of()));
     }
 
     @Test
@@ -56,7 +56,7 @@ class TenancyAwareStorageBackendTest {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 raw, () -> TENANCY + ":" + region.get());
 
-        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1", Set.of()));
 
         assertTrue(store.get("bucket/object").isEmpty(), "a Phoenix read must not claim it");
         region.set("us-ashburn-1");
@@ -75,7 +75,7 @@ class TenancyAwareStorageBackendTest {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 raw, () -> "my-tenancy:us-phoenix-1");
 
-        assertEquals(0, store.migrateToRegion(TENANCY, "local-region-1"));
+        assertEquals(0, store.migrateToRegion(TENANCY, "local-region-1", Set.of()));
 
         assertEquals(scoped.keySet(), raw.keys());
         assertEquals("another region", store.get("bucket/object").orElseThrow());
@@ -88,8 +88,8 @@ class TenancyAwareStorageBackendTest {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 raw, () -> TENANCY + ":us-ashburn-1");
 
-        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1"));
-        assertEquals(0, store.migrateToRegion(TENANCY, "us-ashburn-1"));
+        assertEquals(1, store.migrateToRegion(TENANCY, "us-ashburn-1", Set.of()));
+        assertEquals(0, store.migrateToRegion(TENANCY, "us-ashburn-1", Set.of()));
 
         assertEquals("pre-tenancy", store.get("bucket:logs/object").orElseThrow());
     }

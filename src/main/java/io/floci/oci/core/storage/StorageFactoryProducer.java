@@ -4,11 +4,14 @@ import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StoreScoping;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.tenancy.TenancyRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
 import org.jboss.logging.Logger;
+
+import java.util.Set;
 
 /**
  * Produces floci-core's {@link StorageFactory}, which is not a bean of its own, from floci-oci's
@@ -40,7 +43,8 @@ public class StorageFactoryProducer {
                 ociContext::tenancyId, defaultTenancy);
         return new StorageFactory(new EmulatorStorageSettings(config),
                 regional.onCreate((factory, view, file) -> factory.afterLoad(() -> migrateToDefaultRegion(
-                        (TenancyAwareStorageBackend<?>) view, file.fileName(), defaultTenancy, defaultRegion))),
+                        (TenancyAwareStorageBackend<?>) view, file.fileName(), defaultTenancy, defaultRegion,
+                        TenancyRegistry.savedHomeRegions(factory)))),
                 global);
     }
 
@@ -49,8 +53,9 @@ public class StorageFactoryProducer {
     }
 
     private static void migrateToDefaultRegion(TenancyAwareStorageBackend<?> backend, String fileName,
-                                               String defaultTenancy, String defaultRegion) {
-        int moved = backend.migrateToRegion(defaultTenancy, defaultRegion);
+                                               String defaultTenancy, String defaultRegion,
+                                               Set<String> homeRegions) {
+        int moved = backend.migrateToRegion(defaultTenancy, defaultRegion, homeRegions);
         if (moved > 0) {
             backend.flush();
             LOG.infov("Moved {0} {1} entries into region {2}", moved, fileName, defaultRegion);

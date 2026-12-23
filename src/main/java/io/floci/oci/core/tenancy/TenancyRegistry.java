@@ -13,8 +13,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The tenancies the emulator knows and their home regions. A signed tenancy seen for the first
@@ -39,8 +42,26 @@ public class TenancyRegistry {
 
     @Inject
     public TenancyRegistry(StorageFactory storageFactory, EmulatorConfig config, OciContext ociContext) {
-        this(storageFactory.createGlobal("identity", "identity-tenancies.json",
-                new TypeReference<Map<String, StoredTenancy>>() {}), config, ociContext);
+        this(store(storageFactory), config, ociContext);
+    }
+
+    private static StorageBackend<String, StoredTenancy> store(StorageFactory storageFactory) {
+        return storageFactory.createGlobal("identity", "identity-tenancies.json",
+                new TypeReference<Map<String, StoredTenancy>>() {});
+    }
+
+    /**
+     * The home regions the saved tenancies are pinned to, an earlier {@code default-region} among them.
+     * Reads the store itself, for the storage migrations that run before this bean exists.
+     */
+    public static Set<String> savedHomeRegions(StorageFactory storageFactory) {
+        Set<String> regions = new HashSet<>();
+        for (Map<String, StoredTenancy> partition
+                : TenancyAwareStorageBackend.entriesByPartition(store(storageFactory)).values()) {
+            partition.values().stream().map(StoredTenancy::getHomeRegion).filter(Objects::nonNull)
+                    .forEach(regions::add);
+        }
+        return regions;
     }
 
     /** Storage-injecting constructor for tests. */
