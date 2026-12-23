@@ -208,10 +208,14 @@ public class MonitoringController {
                                      @QueryParam("limit") Integer limit, @QueryParam("page") String page) {
         requireCompartment(compartmentId);
         Instant now = Instant.now();
+        Map<String, String> dimensions = new LinkedHashMap<>();
+        dimensions.put("resourceId", resourceId);
+        dimensions.put("serviceName", serviceName);
+        dimensions.put("entityId", entityId);
+        dimensions.values().removeIf(Objects::isNull);
         List<Map<String, Object>> items = new ArrayList<>();
         for (StoredAlarm alarm : service.listAlarms(compartmentId, inSubtree, displayName, null, null, null)) {
-            if (!hasStream(alarm, "resourceId", resourceId) || !hasStream(alarm, "serviceName", serviceName)
-                    || !hasStream(alarm, "entityId", entityId)) {
+            if (!evaluator.watches(alarm, dimensions)) {
                 continue;
             }
             String current = evaluator.suspended(alarm, now) ? "SUSPENDED" : alarm.getStatus();
@@ -239,12 +243,6 @@ public class MonitoringController {
             order = order.reversed();
         }
         return page(items.stream().sorted(order).toList(), limit, page);
-    }
-
-    /** Whether the alarm tracks a stream whose {@code dimension} is exactly {@code value}; null filters nothing. */
-    private static boolean hasStream(StoredAlarm alarm, String dimension, String value) {
-        return value == null || alarm.getStreams().values().stream()
-                .anyMatch(s -> value.equals(MonitoringService.asMap(s.get("dimensions")).get(dimension)));
     }
 
     @GET

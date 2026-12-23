@@ -252,6 +252,49 @@ class MonitoringServiceTest {
         assertEquals("OK", recovered.get("status"));
     }
 
+    private static Map<String, Object> metric(Map<String, String> dimensions, Instant at, double value) {
+        Map<String, Object> metric = metric("unused", at, value);
+        metric.put("dimensions", dimensions);
+        return metric;
+    }
+
+    @Test
+    void anAlarmWatchesTheStreamsItsQuerySelectsWhetherOrNotTheyFire() {
+        StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m]{tier = \"web\"}.groupBy(tier).max() > 80"));
+        post(metric(Map.of("tier", "web", "serviceName", "billing", "entityId", "one"), minutesAgo(4), 5),
+                metric(Map.of("tier", "web", "serviceName", "search", "entityId", "two"), minutesAgo(4), 5),
+                metric(Map.of("tier", "db", "serviceName", "ledger"), minutesAgo(4), 5));
+
+        for (double value : new double[]{5, 95}) {
+            post(metric(Map.of("tier", "web", "serviceName", "billing", "entityId", "one"), minutesAgo(4), value));
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now);
+            StoredAlarm stored = service.getAlarm(alarm.getId());
+            assertEquals(value > 80 ? "FIRING" : "OK", stored.getStatus());
+            assertTrue(evaluator.watches(stored, Map.of()));
+            assertTrue(evaluator.watches(stored, Map.of("serviceName", "billing", "entityId", "one")));
+            assertFalse(evaluator.watches(stored, Map.of("serviceName", "billing", "entityId", "two")),
+                    "one stream must have both");
+            assertFalse(evaluator.watches(stored, Map.of("serviceName", "ledger")), "the query leaves it out");
+        }
+    }
+
+    @Test
+    void anAlarmKeepsItsLatestThousandTransitions() {
+        StoredAlarm alarm = service.createAlarm(alarmBody("Cpu[1m].max() > 80"));
+        post(metric("a", minutesAgo(4), 95));
+        // Each round fires at now and clears two minutes later, when the point has left the window.
+        for (int i = 0; i < AlarmEvaluator.MAX_STATE_CHANGES / 2 + 1; i++) {
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now);
+            evaluator.evaluate(service.getAlarm(alarm.getId()), now.plus(2, ChronoUnit.MINUTES));
+        }
+
+        List<String> types = service.getAlarm(alarm.getId()).getHistory().stream()
+                .map(AlarmEvaluator::historyType).toList();
+        assertEquals(AlarmEvaluator.MAX_STATE_CHANGES,
+                types.stream().filter("STATE_TRANSITION_HISTORY"::equals).count());
+        assertEquals(2 * AlarmEvaluator.MAX_STATE_CHANGES, types.size());
+    }
+
     @Test
     void pendingDurationNeedsEveryMinuteToBreach() {
         Map<String, Object> body = alarmBody("Cpu[1m].max() > 80");

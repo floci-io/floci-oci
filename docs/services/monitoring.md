@@ -115,11 +115,13 @@ Alarm messages follow Oracle's [alarm message format](https://docs.oracle.com/ia
   own messages.
 
 ListAlarmsStatus reports `OK`, `FIRING` or `SUSPENDED`. Its `resourceId`, `serviceName` and
-`entityId` filters keep the alarms tracking a stream whose dimension of that name has exactly that
-value. RetrieveDimensionStates lists each tracked stream.
+`entityId` filters keep the alarms whose query selects a metric stream, firing or not, with exactly
+those values in the dimensions of those names; one stream must have them all. RetrieveDimensionStates
+lists each stream that has fired.
 
 GetAlarmHistory lists entries newest first. Each state change adds a `STATE_HISTORY` entry and a
-`STATE_TRANSITION_HISTORY` entry, and `alarmHistorytype` returns one kind only.
+`STATE_TRANSITION_HISTORY` entry, and `alarmHistorytype` returns one kind only. The latest 1000 state
+changes are kept.
 
 ## Suppressions
 

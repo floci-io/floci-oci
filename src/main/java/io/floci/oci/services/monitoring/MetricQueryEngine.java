@@ -47,10 +47,7 @@ final class MetricQueryEngine {
 
         Map<String, List<StoredMetricStream>> groups = new LinkedHashMap<>();
         for (StoredMetricStream stream : streams) {
-            if (!stream.getName().equals(metric.name())) {
-                continue;
-            }
-            if (!metric.filters().stream().allMatch(f -> f.matches(stream.getDimensions()))) {
+            if (!selects(metric, stream)) {
                 continue;
             }
             String key = MonitoringService.canonicalDimensions(groupKey(stream.getDimensions(), metric.groupBy()))
@@ -97,6 +94,12 @@ final class MetricQueryEngine {
             result.add(new Series(group.getKey(), sample, groupKey(sample.getDimensions(), metric.groupBy()), points));
         }
         return result;
+    }
+
+    /** Whether the selector reads {@code stream}: its metric name and every dimension filter match. */
+    static boolean selects(Mql.MetricSelector metric, StoredMetricStream stream) {
+        return stream.getName().equals(metric.name())
+                && metric.filters().stream().allMatch(f -> f.matches(stream.getDimensions()));
     }
 
     private static Map<String, String> groupKey(Map<String, String> dimensions, List<String> groupBy) {
