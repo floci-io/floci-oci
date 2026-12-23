@@ -57,6 +57,7 @@ class ArtifactsRegistryReadTest {
     private final List<String> reads = new ArrayList<>();
     private volatile int deleteStatus = 202;
     private volatile int putStatus = 201;
+    private volatile boolean losePutReply;
 
     private final FailingSaves repositories = new FailingSaves();
     private HttpServer server;
@@ -113,6 +114,10 @@ class ArtifactsRegistryReadTest {
                     .map(Map.Entry::getKey).findFirst().orElseThrow();
             puts.add(reference);
             tags.put(reference, pushed);
+            if (losePutReply) {
+                exchange.close();
+                return;
+            }
             reply(exchange, 201, null, pushed, "");
             return;
         }
@@ -450,10 +455,33 @@ class ArtifactsRegistryReadTest {
         assertEquals(List.of("v3"), puts);
         assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
         assertEquals(List.of(), versions(service.getImage(id)));
-        assertTrue(ArtifactsService.isHidden(service.getRepository(r.getId()), "v3"));
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+        assertTrue(service.hiddenTagNames(service.getRepository(r.getId())).contains("v3"));
 
         repositories.allowedSaves = Integer.MAX_VALUE;
         assertEquals(List.of("v1", "v3"), versions(service.restoreImage(id, "v3", null)));
+        assertEquals(Map.of(), service.getRepository(r.getId()).getRestoringTags());
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+    }
+
+    @Test
+    void restoreWhoseTagReplyIsLost_keepsTheDeletedImageHidden() {
+        StoredContainerRepository r = repository();
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(1)));
+        String id = (String) image(r, "sha256:one").get("id");
+        service.deleteImage(id, null);
+
+        losePutReply = true;
+        assertThrows(OciException.class, () -> service.restoreImage(id, "v3", null));
+
+        assertEquals("sha256:one", tags.get("v3"), "the registry took the tag");
+        assertEquals("DELETED", service.getImage(id).get("lifecycleState"));
+        assertTrue(list(null).isEmpty());
+        assertTrue(service.hides(service.getRepository(r.getId()), "v3"));
+
+        push(r, "v3", "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(2)));
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals(List.of("v3"), versions(image(r, "sha256:two")));
     }
 
     @Test
@@ -465,7 +493,11 @@ class ArtifactsRegistryReadTest {
         service.deleteImage(id, null);
 
         putStatus = 500;
+        repositories.allowedSaves = 1;
         assertThrows(OciException.class, () -> service.restoreImage(id, "v3", null));
+
+        assertFalse(service.hides(service.getRepository(r.getId()), "v3"));
+        assertEquals(Set.of("v1"), service.hiddenTagNames(service.getRepository(r.getId())));
 
         assertEquals(List.of("v3"), versions(image(r, "sha256:two")));
         assertEquals("DELETED", service.getImage(id).get("lifecycleState"));

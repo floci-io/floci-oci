@@ -213,7 +213,7 @@ public class OcirRegistryResource {
         }
 
         String reference = "manifests".equals(operation.kind()) ? decode(operation.suffix().substring(1)) : null;
-        if (reference != null && !write && ArtifactsService.isHidden(repo, reference)) {
+        if (reference != null && !write && service.hides(repo, reference)) {
             return registryError(404, "MANIFEST_UNKNOWN", "manifest unknown: " + reference
                     + " was removed from " + repositoryName);
         }
@@ -230,7 +230,8 @@ public class OcirRegistryResource {
                 byte[] manifest = manifestPut && body != null ? body.readAllBytes() : null;
                 return service.manifestWrite(repo.getId(), current -> {
                     StoredContainerRepository now = current.orElse(repo);
-                    if (manifestDelete && ArtifactsService.isRetainedForRestore(now, reference)) {
+                    if (manifestDelete && (ArtifactsService.isRetainedForRestore(now, reference)
+                            || service.hides(now, reference))) {
                         return registryError(404, "MANIFEST_UNKNOWN", "manifest unknown: " + reference
                                 + " was removed from " + repositoryName);
                     }
@@ -241,7 +242,7 @@ public class OcirRegistryResource {
                     }
                     Response response = forward(registry, method, target, headers,
                             manifest == null ? body : new ByteArrayInputStream(manifest), backendName, fullName,
-                            now.getHiddenTags().keySet());
+                            service.hiddenTagNames(now));
                     if (manifestPut && response.getStatus() / 100 == 2) {
                         service.recordPush(repo.getId(), response.getHeaderString("Docker-Content-Digest"),
                                 reference);
@@ -250,7 +251,7 @@ public class OcirRegistryResource {
                 });
             }
             return forward(registry, method, target, headers, body, backendName, fullName,
-                    repo.getHiddenTags().keySet());
+                    service.hiddenTagNames(repo));
         } catch (StorageException e) {
             throw e;
         } catch (Exception e) {

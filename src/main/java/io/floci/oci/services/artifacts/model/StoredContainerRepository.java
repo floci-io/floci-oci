@@ -32,6 +32,7 @@ public class StoredContainerRepository {
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private List<String> pushedDigests = new ArrayList<>();
     private Map<String, String> hiddenTags = new LinkedHashMap<>();
+    private Map<String, String> restoringTags = new LinkedHashMap<>();
     private Map<String, StoredDeletedImage> deletedImages = new LinkedHashMap<>();
     private Map<String, String> lastVersions = new LinkedHashMap<>();
 
@@ -56,6 +57,7 @@ public class StoredContainerRepository {
         this.definedTags = other.definedTags == null ? null : new LinkedHashMap<>(other.definedTags);
         this.pushedDigests = new ArrayList<>(other.pushedDigests);
         this.hiddenTags = new LinkedHashMap<>(other.hiddenTags);
+        this.restoringTags = new LinkedHashMap<>(other.restoringTags);
         this.deletedImages = new LinkedHashMap<>(other.deletedImages);
         this.lastVersions = new LinkedHashMap<>(other.lastVersions);
     }
@@ -193,6 +195,19 @@ public class StoredContainerRepository {
 
     public void setHiddenTags(Map<String, String> hiddenTags) {
         this.hiddenTags = hiddenTags == null ? new LinkedHashMap<>() : hiddenTags;
+    }
+
+    /**
+     * Tags a RestoreContainerImage set out to put on an image, to that image's digest, until the restore is
+     * saved. Such a tag is hidden only while the registry has it on that digest, so a restore that failed
+     * neither shows the deleted image nor hides the tag's own image. Replaced, never changed in place.
+     */
+    public Map<String, String> getRestoringTags() {
+        return restoringTags;
+    }
+
+    public void setRestoringTags(Map<String, String> restoringTags) {
+        this.restoringTags = restoringTags == null ? new LinkedHashMap<>() : restoringTags;
     }
 
     /** Deleted images by manifest digest, kept until the repository is deleted. Replaced, never changed in place. */

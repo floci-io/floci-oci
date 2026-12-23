@@ -42,6 +42,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -323,11 +324,65 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         if (!hidden.equals(r.getHiddenTags())) {
             r.setHiddenTags(hidden);
         }
+        if (reference != null) {
+            forgetRestoring(r, reference);
+        }
         r.setTimeLastPushed(Instant.now().toString());
         repositories.put(r.getId(), r);
     }
 
-    /** Whether the data plane must answer {@code reference} as unknown: a removed tag or a deleted image's digest. */
+    /**
+     * Whether the data plane must answer {@code reference} as unknown: what {@link #isHidden} says, or a tag
+     * a restore that was not saved left on its deleted image.
+     */
+    boolean hides(StoredContainerRepository r, String reference) {
+        return hides(r, reference, backendRepository(r));
+    }
+
+    private boolean hides(StoredContainerRepository r, String reference, String backendName) {
+        return isHidden(r, reference) || tagsLeftByRestore(r, Set.of(reference), backendName).contains(reference);
+    }
+
+    /** Every tag the data plane leaves out of a tag list. */
+    Set<String> hiddenTagNames(StoredContainerRepository r) {
+        Set<String> names = new HashSet<>(r.getHiddenTags().keySet());
+        names.addAll(tagsLeftByRestore(r, r.getRestoringTags().keySet(), backendRepository(r)));
+        return names;
+    }
+
+    /** Those of {@code tags} that an unsaved restore put on its deleted image: the registry knows which. */
+    private Set<String> tagsLeftByRestore(StoredContainerRepository r, Set<String> tags, String backendName) {
+        Set<String> left = new HashSet<>();
+        for (String tag : tags) {
+            String digest = r.getRestoringTags().get(tag);
+            if (digest == null || mock() || registry == null) {
+                continue;
+            }
+            if (!registry.isStarted()) {
+                registry.ensureReady();
+            }
+            HttpResponse<byte[]> manifest = registryCall("GET", "/v2/" + backendName + "/manifests/" + tag,
+                    MANIFEST_ACCEPT);
+            if (manifest.statusCode() == 404) {
+                continue;
+            }
+            requireSuccess(manifest, "read manifest " + backendName + ":" + tag);
+            if (digest.equals(manifest.headers().firstValue("Docker-Content-Digest").orElse(null))) {
+                left.add(tag);
+            }
+        }
+        return left;
+    }
+
+    private static void forgetRestoring(StoredContainerRepository r, String tag) {
+        if (r.getRestoringTags().containsKey(tag)) {
+            Map<String, String> restoring = new LinkedHashMap<>(r.getRestoringTags());
+            restoring.remove(tag);
+            r.setRestoringTags(restoring);
+        }
+    }
+
+    /** Whether {@code reference} is hidden by what is stored: a removed tag or a deleted image's digest. */
     static boolean isHidden(StoredContainerRepository r, String reference) {
         return isTag(reference) ? r.getHiddenTags().containsKey(reference)
                 : r.getDeletedImages().containsKey(reference);
@@ -531,8 +586,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * in the registry. An immutable repository takes no new tag, as on a push, so a restore there
      * with {@code version} is {@code 409 Conflict}.
      *
-     * <p>{@code version} is hidden before it is tagged, so a restore that then cannot be saved leaves the
-     * image DELETED with no visible tag on it, and the same restore can be tried again.
+     * <p>{@code version} is recorded as being restored before it is tagged, so a restore that then fails, at
+     * the registry or when it is saved, leaves the image DELETED with no visible tag on it and every other
+     * image with the tags it had, and the same restore can be tried again.
      */
     public synchronized Map<String, Object> restoreImage(String imageId, String version, String ifMatch) {
         Located found = locate(imageId);
@@ -551,7 +607,12 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         String digest = found.image().digest();
         if (version != null) {
-            tagHidden(found.repository().getId(), digest, version);
+            StoredContainerRepository restoring = update(found.repository().getId(), r -> {
+                Map<String, String> tags = new LinkedHashMap<>(r.getRestoringTags());
+                tags.put(version, digest);
+                r.setRestoringTags(tags);
+            });
+            tagManifest(restoring, digest, version);
         }
         Set<String> restoredVersions = new TreeSet<>();
         StoredContainerRepository updated = update(found.repository().getId(), r -> {
@@ -566,6 +627,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             }
             if (version != null) {
                 hidden.remove(version);
+                forgetRestoring(r, version);
                 restoredVersions.add(version);
             }
             r.setHiddenTags(hidden);
@@ -613,26 +675,6 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         v.put("timeCreated", Objects.requireNonNullElse(r.getTimeLastPushed(), r.getTimeCreated()));
         v.put("version", tag);
         return v;
-    }
-
-    /** Hides {@code version}, then tags the manifest with it; a failed tag brings back what was visible. */
-    private void tagHidden(String repositoryId, String digest, String version) {
-        StoredContainerRepository before = getRepository(repositoryId);
-        update(repositoryId, r -> {
-            Map<String, String> hidden = new LinkedHashMap<>(r.getHiddenTags());
-            hidden.put(version, digest);
-            r.setHiddenTags(hidden);
-        });
-        try {
-            tagManifest(before, digest, version);
-        } catch (RuntimeException e) {
-            try {
-                repositories.put(repositoryId, before);
-            } catch (RuntimeException notSaved) {
-                e.addSuppressed(notSaved);
-            }
-            throw e;
-        }
     }
 
     /** Points tag {@code version} at manifest {@code digest} by putting the manifest again under the tag. */
@@ -769,7 +811,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 continue;
             }
             Optional<Manifest> manifest = manifest(backendName, tag);
-            if (manifest.isEmpty()) {
+            if (manifest.isEmpty() || manifest.get().digest().equals(r.getRestoringTags().get(tag))) {
                 continue;
             }
             manifests.putIfAbsent(manifest.get().digest(), manifest.get());
@@ -1102,7 +1144,8 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 .entriesByPartition(repositories, partition).getOrDefault(partition, Map.of()).values().stream()
                 .filter(r -> repositoryName.equals(r.getDisplayName()))
                 .findFirst();
-        if (repository.isPresent() && isHidden(repository.get(), reference)) {
+        if (repository.isPresent() && hides(repository.get(), reference, Regions.code(region).toLowerCase(Locale.ROOT)
+                + "/" + repository.get().getNamespace() + "/" + repositoryName)) {
             throw new ImageUnavailableException("Image " + image + " cannot be pulled: manifest unknown, "
                     + reference + " was removed from " + repositoryName);
         }
