@@ -55,12 +55,14 @@ unique_name() {
 
 # wait_for_state <expected> <jq-filter> <timeout-seconds> <oci args...>
 # Polls `oci_json <args>` until the filtered value equals <expected>. The time each call takes
-# counts: one that never gets an answer holds for its 90 second read timeout.
+# counts, and none may run past the deadline.
 wait_for_state() {
     local expected="$1" filter="$2" timeout="$3"
     shift 3
-    local deadline=$((SECONDS + timeout)) state=""
-    while [ "$SECONDS" -lt "$deadline" ]; do
+    local deadline=$((SECONDS + timeout)) state="" command_limit="$OCI_COMMAND_LIMIT" left
+    local OCI_COMMAND_LIMIT
+    while left=$((deadline - SECONDS)); [ "$left" -gt 0 ]; do
+        OCI_COMMAND_LIMIT=$((left < command_limit ? left : command_limit))
         state="$(oci_json "$@" | jq -r "$filter" 2>/dev/null || true)"
         [ "$state" = "$expected" ] && return 0
         sleep 2

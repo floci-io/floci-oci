@@ -108,6 +108,12 @@ jobs:
           - sdk-test-go
 
     steps:
+      # First, so the diagnostics script is there when the emulator does not start.
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: compatibility-tests
+
       - name: Download native floci-oci image
         uses: actions/download-artifact@v8
         with:
@@ -136,11 +142,6 @@ jobs:
 
       - name: Wait for floci-oci to be ready
         run: timeout 60 bash -c 'until curl -sf http://localhost:4599/health >/dev/null 2>&1; do sleep 1; done'
-
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-        with:
-          sparse-checkout: compatibility-tests
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -204,6 +205,12 @@ jobs:
           - sdk-test-go
 
     steps:
+      # First, so the diagnostics script is there when the emulator does not start.
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: compatibility-tests
+
       - name: Download native floci-oci image
         uses: actions/download-artifact@v8
         with:
@@ -246,11 +253,6 @@ jobs:
 
       - name: Wait for floci-oci to be ready
         run: timeout 60 bash -c 'until curl -sf http://localhost:4599/health >/dev/null 2>&1; do sleep 1; done'
-
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-        with:
-          sparse-checkout: compatibility-tests
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:

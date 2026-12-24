@@ -15,5 +15,6 @@ until curl -sf "$ENDPOINT/health" > /dev/null 2>&1; do
 done
 
 mkdir -p /results
-exec gotestsum --junitfile /results/junit.xml --format standard-verbose -- -count=1 -timeout 15m \
+# Below the 12 minutes CI gives the suite, so Go prints where a stuck test waits.
+exec gotestsum --junitfile /results/junit.xml --format standard-verbose -- -count=1 -timeout 10m \
     ${GO_TEST_RUN:+-run "$GO_TEST_RUN"} ./...
