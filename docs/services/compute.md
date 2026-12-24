@@ -15,7 +15,8 @@ floci-oci serves it on port 4599 with the other services.
 | VNIC attachments | `AttachVnic`, `GetVnicAttachment`, `ListVnicAttachments`, `DetachVnic` |
 | Boot volume attachments | `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
-| Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume`, `GetVolumeBackupPolicyAssetAssignment` (always empty) |
+| Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume` |
+| Volume backup policies | `ListVolumeBackupPolicies`, `GetVolumeBackupPolicy` (Oracle's gold, silver and bronze), `CreateVolumeBackupPolicyAssignment`, `GetVolumeBackupPolicyAssignment`, `GetVolumeBackupPolicyAssetAssignment`, `DeleteVolumeBackupPolicyAssignment` |
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
 | Images | `GetImage`, `ListImages`, `CreateImage`, `UpdateImage`, `DeleteImage`, `ChangeImageCompartment` |
 | Shapes | `ListShapes` |
@@ -310,6 +311,28 @@ the every-boot parts run once it is `RUNNING`.
 - An instance action that is not emulated (`SENDDIAGNOSTICINTERRUPT`, `DIAGNOSTICREBOOT`,
   `REBOOTMIGRATE`) is `501 MethodNotImplemented`; one outside the enum is `400 InvalidParameter`.
 
+## Volume backup policies
+
+`ListVolumeBackupPolicies` without a `compartmentId` returns Oracle's predefined policies, gold,
+silver and bronze, with the OCIDs and schedules they have on OCI. Assign one to a volume or a boot
+volume with `CreateVolumeBackupPolicyAssignment`, or to a new volume with `backupPolicyId` on
+`CreateVolume`. Terraform's `oci_core_volume_backup_policy_assignment`, the `backup_policy_id` of
+`oci_core_volume` and both data sources work on them.
+
+- The assignment is recorded and read back. **No backup is ever taken**, whatever the schedule says.
+- A volume has one policy at most. Assigning a policy, even the one it already has, makes a new
+  assignment and removes the one before. Deleting the volume removes its assignment.
+- `DeleteVolumeBackupPolicyAssignment` ignores `if-match`, as OCI does.
+- A malformed policy or assignment OCID is `400 InvalidParameter`, an unknown one
+  `404 NotAuthorizedOrNotFound`. An `assetId` that is missing or names no volume is
+  `400 InvalidParameter` on create and `404` on `GetVolumeBackupPolicyAssetAssignment`; an unknown
+  volume is `404` on both. Assigning to a `TERMINATED` volume is `409 IncorrectState`.
+- User defined policies (`CreateVolumeBackupPolicy`, `UpdateVolumeBackupPolicy`,
+  `DeleteVolumeBackupPolicy`) are not emulated, so listing a compartment's policies returns none.
+  `xrcKmsKeyId` is echoed when it is a well-formed OCID.
+- These answers follow a recording of real OCI in realm `oc1`. The OCIDs in other realms, and
+  assignments to boot volumes, are inferred.
+
 ## Validation
 
 - `availabilityDomain` must be one of the tenancy's, `faultDomain` one of `FAULT-DOMAIN-1` to `3`
@@ -435,7 +458,7 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.
 - Attaching or detaching a volume on a `RUNNING` instance restarts its processes (see Block
   volumes above); on real OCI it does not.
-- Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
+- Not emulated: volume backups, user defined backup policies, clones, replicas and groups, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
   and pools, console connections and history, image import and export, IPv6,
   and a data path for secondary VNICs (see [Secondary VNICs](#secondary-vnics)).

@@ -1107,6 +1107,22 @@ resource "oci_core_volume_attachment" "tf_volume_attachment" {
   display_name    = "tf-compat-volume-attachment"
 }
 
+data "oci_core_volume_backup_policies" "tf_backup_policies" {
+  filter {
+    name   = "display_name"
+    values = ["gold"]
+  }
+}
+
+resource "oci_core_volume_backup_policy_assignment" "tf_backup_policy_assignment" {
+  asset_id  = oci_core_volume.tf_volume.id
+  policy_id = data.oci_core_volume_backup_policies.tf_backup_policies.volume_backup_policies[0].id
+}
+
+output "volume_backup_policy_assigned" {
+  value = oci_core_volume_backup_policy_assignment.tf_backup_policy_assignment.asset_id == oci_core_volume.tf_volume.id
+}
+
 output "volume_state" {
   value = oci_core_volume.tf_volume.state
 }

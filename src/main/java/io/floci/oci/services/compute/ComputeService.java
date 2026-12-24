@@ -211,7 +211,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .enabled(config.services().compute().enabled())
                 .storageKey("compute")
                 .resourceClasses(ComputeController.class, ComputeMetadataController.class,
-                        ComputeFederationController.class)
+                        ComputeFederationController.class, VolumeBackupPolicyController.class)
                 .build());
         if (realMode() && config.services().compute().enabled()) {
             restartPersisted();
@@ -1507,6 +1507,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     public synchronized StoredVolume getVolume(String id) {
         return volumes.get(id).orElseThrow(() -> OciException.notAuthorizedOrNotFound(
                 "Authorization failed or requested resource not found: volume " + id));
+    }
+
+    /** The lifecycle state of the volume or boot volume the OCID names, empty when there is none. */
+    synchronized Optional<String> volumeState(String id) {
+        return volumes.get(id).map(StoredVolume::getLifecycleState)
+                .or(() -> bootVolumes.get(id).map(StoredBootVolume::lifecycleState));
     }
 
     /** ListVolumes; every filter is optional (list_volumes_request_response.go). */
