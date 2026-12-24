@@ -231,6 +231,7 @@ public class ComputeController {
     @Path("/bootVolumes/{bootVolumeId}")
     public Response deleteBootVolume(@PathParam("bootVolumeId") String id, @HeaderParam("if-match") String ifMatch) {
         service.deleteBootVolume(id, ifMatch);
+        backupPolicies.forgetTerminated();
         return Response.noContent().build();
     }
 
@@ -287,6 +288,7 @@ public class ComputeController {
     @Path("/volumes/{volumeId}")
     public Response deleteVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch) {
         service.deleteVolume(id, ifMatch);
+        backupPolicies.forgetTerminated();
         return Response.noContent().build();
     }
 

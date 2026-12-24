@@ -147,6 +147,27 @@ class VolumeBackupPolicyServiceTest {
     }
 
     @Test
+    void forgetTerminatedDropsOnlyTheRecordsOfVolumesThatAreGone() {
+        assign(BOOT_VOLUME, GOLD);
+        StoredVolumeBackupPolicyAssignment kept = assign(VOLUME, GOLD);
+        volumeStates.put(BOOT_VOLUME, "TERMINATED");
+
+        service.forgetTerminated();
+
+        assertEquals(List.of(kept), assignments.scan(k -> true));
+    }
+
+    @Test
+    void aNewAssignmentDropsTheRecordsOfVolumesThatAreGone() {
+        assign(BOOT_VOLUME, GOLD);
+        volumeStates.remove(BOOT_VOLUME);
+
+        StoredVolumeBackupPolicyAssignment kept = assign(VOLUME, GOLD);
+
+        assertEquals(List.of(kept), assignments.scan(k -> true));
+    }
+
+    @Test
     void theAssignmentOfAnUnknownVolumeIsNotFound() {
         for (String assetId : new String[] {null, "nope", "ocid1.volume.oc1.iad.unknown"}) {
             refused(404, "NotAuthorizedOrNotFound", () -> service.assignmentOf(assetId));

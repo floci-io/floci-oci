@@ -22,7 +22,8 @@ import java.util.function.Function;
 /**
  * Oracle's predefined volume backup policies and their assignments to volumes and boot volumes. The
  * assignment is recorded and read back; no backup is ever taken. An assignment lives as long as its
- * volume: one whose volume is gone is forgotten the next time it is read.
+ * volume: it is never served once the volume is TERMINATED, and its record is dropped with
+ * {@link #forgetTerminated}.
  */
 @ApplicationScoped
 public class VolumeBackupPolicyService implements Resettable {
@@ -98,6 +99,7 @@ public class VolumeBackupPolicyService implements Resettable {
         if (TERMINATED.equals(state)) {
             throw OciException.incorrectState("Incorrect State");
         }
+        forgetTerminated();
         assignments.scan(k -> true).stream()
                 .filter(assignment -> assetId.equals(assignment.assetId()))
                 .forEach(assignment -> assignments.delete(assignment.id()));
@@ -132,6 +134,14 @@ public class VolumeBackupPolicyService implements Resettable {
 
     public synchronized void deleteAssignment(String id) {
         assignments.delete(getAssignment(id).id());
+    }
+
+    /**
+     * Drops the assignments whose volume is TERMINATED or gone. It runs after a volume or a boot volume
+     * is deleted and before each new assignment, which covers a boot volume that went with its instance.
+     */
+    public synchronized void forgetTerminated() {
+        assignments.scan(k -> true).forEach(this::keepIfLive);
     }
 
     private boolean keepIfLive(StoredVolumeBackupPolicyAssignment assignment) {
