@@ -625,12 +625,13 @@ public class S3CompatResource {
             return error(403, "SignatureDoesNotMatch", e.getMessage(), resource);
         } catch (AwsChunkedInputStream.IncompleteBody e) {
             return error(400, "IncompleteBody", e.getMessage(), resource);
-        } catch (Exception e) {
+        } catch (SAXException e) {
             LOG.warnv("S3 compatibility request {0} failed: {1}", resource, e.getMessage());
-            boolean malformed = e instanceof SAXException;
-            return malformed
-                    ? error(400, "MalformedXML", "The XML you provided was not well-formed", resource)
-                    : error(500, "InternalError", e.getMessage(), resource);
+            return error(400, "MalformedXML", "The XML you provided was not well-formed", resource);
+        } catch (Exception e) {
+            // The message may name a storage path, so the client gets a fixed one, as from StorageExceptionMapper.
+            LOG.errorv(e, "S3 compatibility request {0} failed", resource);
+            return error(500, "InternalError", "Internal server error.", resource);
         }
     }
 
