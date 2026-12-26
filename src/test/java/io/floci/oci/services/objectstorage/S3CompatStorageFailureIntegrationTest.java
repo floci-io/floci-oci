@@ -39,5 +39,8 @@ class S3CompatStorageFailureIntegrationTest {
                 .body("Error.Message", equalTo("Internal server error."))
                 .body(not(containsString("/data/objectstorage")))
                 .body(not(containsString("No space left")));
+
+        Mockito.verify(service).createBucket(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 }
