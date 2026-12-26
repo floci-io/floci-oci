@@ -1,5 +1,6 @@
 package io.floci.oci.core.common.dns;
 
+import io.floci.core.dns.DnsRecord;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
