@@ -222,6 +222,38 @@ class ComputeInstanceManagerTest {
     }
 
     @Test
+    void theInstallRunsUnderTheGuestsTimeoutAndBeforeFlociStopsWaiting() {
+        manager.provision(instance(), "opc", null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> command = ArgumentCaptor.forClass(List.class);
+        verify(lifecycle).exec(anyString(), anyList(), command.capture(), eq(Duration.ofSeconds(360)));
+        String script = command.getValue().get(2);
+        assertTrue(script.contains("timeout -k 30 300 sh -c '" + ComputeInstanceManager.installScript() + "'"), script);
+        assertFalse(ComputeInstanceManager.installScript().contains("'"), "it is passed to sh -c in single quotes");
+    }
+
+    @Test
+    void aFailedInstallIsTriedOnceMoreAndDropsSlowConnections(@TempDir Path bin) throws Exception {
+        Path calls = bin.resolve("calls");
+        Path dnf = bin.resolve("dnf");
+        Files.writeString(dnf, "#!/bin/sh\necho \"$*\" >> " + calls + "\n[ \"$(wc -l < " + calls + ")\" -ge 2 ]\n");
+        assertTrue(dnf.toFile().setExecutable(true));
+        ProcessBuilder install = new ProcessBuilder("sh", "-c", ComputeInstanceManager.installScript())
+                .redirectErrorStream(true);
+        install.environment().merge("PATH", bin.toString(), (path, first) -> first + ":" + path);
+
+        Process process = install.start();
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+        assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes()));
+        List<String> attempts = Files.readAllLines(calls);
+        assertEquals(2, attempts.size(), attempts.toString());
+        assertEquals(attempts.get(0), attempts.get(1));
+        assertTrue(attempts.get(0).startsWith("install -y --setopt=timeout=10 --setopt=minrate=200k openssh-server "),
+                attempts.get(0));
+    }
+
+    @Test
     void withoutTheMetadataProxyNoRelayStarts() {
         when(config.services().compute().metadataProxy()).thenReturn(false);
         manager.provision(instance(), "ubuntu", null);
