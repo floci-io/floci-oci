@@ -35,4 +35,22 @@ class NosqlTimestampsTest {
         assertEquals(Instant.parse("2026-01-01T00:01:00Z"),
                 NosqlTimestamps.round(Instant.parse("2026-01-01T00:00:59.5Z"), 0));
     }
+
+    @Test
+    void round_truncatesWhatWouldPassTheLatestTimestamp() {
+        Instant latest = Instant.parse("9999-12-31T23:59:59.999999999Z");
+
+        assertEquals(Instant.parse("9999-12-31T23:59:59Z"), NosqlTimestamps.round(latest, 0));
+        assertEquals(Instant.parse("9999-12-31T23:59:59.999Z"), NosqlTimestamps.round(latest, 3));
+        assertEquals(latest, NosqlTimestamps.round(latest, 9));
+    }
+
+    @Test
+    void toPrecision_rewritesOnlyAValueTheColumnCannotHold() {
+        assertEquals("2026-01-01T00:00:01Z", NosqlTimestamps.toPrecision("2026-01-01T00:00:00.5", 0));
+        assertEquals("2026-01-01T00:00:00.120Z", NosqlTimestamps.toPrecision("2026-01-01T02:00:00.1196+02:00", 3));
+        assertEquals("2026-01-01", NosqlTimestamps.toPrecision("2026-01-01", 0));
+        assertEquals("2026-01-01T02:00:00.123+02:00", NosqlTimestamps.toPrecision("2026-01-01T02:00:00.123+02:00", 3));
+        assertEquals("yesterday", NosqlTimestamps.toPrecision("yesterday", 0));
+    }
 }

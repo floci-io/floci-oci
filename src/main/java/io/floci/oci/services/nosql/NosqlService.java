@@ -1283,6 +1283,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 case "FLOAT", "DOUBLE" -> Double.parseDouble(text);
                 case "NUMBER" -> new BigDecimal(text);
                 case "BOOLEAN" -> Boolean.parseBoolean(text);
+                case "TIMESTAMP" -> NosqlTimestamps.toPrecision(text, NosqlTimestamps.precisionOf(column.getType()));
                 default -> text;
             };
         } catch (NumberFormatException e) {
@@ -1306,7 +1307,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
     /**
      * Validates {@code raw} against the full column type and returns the value to store: ARRAY,
      * MAP and RECORD members are checked against their declared types, and an ENUM value against
-     * its symbols.
+     * its symbols. A TIMESTAMP(p) is rounded to {@code p} fractional digits.
      */
     static Object coerce(Column column, Object raw) {
         Object value = coerce(column.getName(), columnType(column), raw);
@@ -1375,7 +1376,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 if (!(raw instanceof String s) || NosqlTimestamps.parse(s).isEmpty()) {
                     throw typeMismatch(path, type, raw);
                 }
-                yield s;
+                yield NosqlTimestamps.toPrecision(s, NosqlTimestamps.precisionOf(type.text()));
             }
             case "ARRAY" -> {
                 if (!(raw instanceof List<?> list)) {
