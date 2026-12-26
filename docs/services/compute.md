@@ -16,6 +16,7 @@ floci-oci serves it on port 4599 with the other services.
 | Boot volume attachments | `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
 | Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume`, `GetVolumeBackupPolicyAssetAssignment` (always empty) |
+| Block volume replicas | `blockVolumeReplicas` on `CreateVolume` and `UpdateVolume`, `GetBlockVolumeReplica`, `ListBlockVolumeReplicas`, and `CreateVolume` from a replica (activation) |
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
 | Images | `GetImage`, `ListImages`, `CreateImage`, `UpdateImage`, `DeleteImage`, `ChangeImageCompartment` |
 | Shapes | `ListShapes` |
@@ -269,6 +270,64 @@ parts runs nothing on a later boot. A restart of floci-oci that resumes a runnin
 a boot, so nothing runs then; one that finishes a `START` or reset the restart interrupted is, so
 the every-boot parts run once it is `RUNNING`.
 
+## Block volume replicas
+
+A volume has at most one replica, given in `blockVolumeReplicas` on `CreateVolume` or
+`UpdateVolume` with the replica's `availabilityDomain`, which may be in another region of the
+realm, in another availability domain of the volume's region, or, on a create only, in the volume's
+own availability domain. What follows was checked against real OCI (us-ashburn-1 to us-phoenix-1)
+unless it says inferred.
+
+- The replica lives in the region of its availability domain, which the tenancy must be subscribed
+  to: `GetBlockVolumeReplica` answers it only there (`404 NotAuthorizedOrNotFound` from any other
+  region) and `ListBlockVolumeReplicas` lists it only there. Its OCID carries that region's code.
+  `GetBlockVolumeReplica` answers an `etag` header, as the Go SDK's response declares, and it
+  changes when the replica does.
+- It takes the volume's `displayName` unless it was given one, and the volume's `compartmentId`,
+  size and tags. `totalDataTransferredInGBs` is `0`.
+- On OCI a replica is `PROVISIONING` for one to nine minutes; here it is `AVAILABLE` at once, with
+  `timeLastSynced` set to its creation time. The volume lists it at once as
+  `{availabilityDomain, blockVolumeReplicaId, displayName}` (and `kmsKeyId` when one was given).
+  A volume without a replica answers `blockVolumeReplicas: null`, as OCI does.
+- More than one entry is `400 InvalidParameter` ("The maximum number of volume replicas you can
+  specify is one. ..."), and an availability domain that is not one of the tenancy's is
+  `400 InvalidParameter` ("availabilityDomain of volume replica is invalid or incorrectly
+  formatted.").
+- `UpdateVolume` with `blockVolumeReplicas: []` removes the replica, which is `TERMINATED` at once
+  (OCI shows it `TERMINATING` first). A replica cannot be replaced in one update: a list naming
+  another availability domain while the volume has a replica is `409 Conflict` ("A volume replica
+  ... already exists for volume ... in a different Availability Domain."), even when that domain is
+  the volume's own, and nothing changes; remove the replica first, then add the new one. An update
+  that adds a replica in the volume's own availability domain is `400 InvalidParameter` ("Target AD
+  ... cannot be the same as the source volume"), although a create accepts one there. An update
+  that changes the replica answers the volume as it was before the change, with its old `etag`, as
+  OCI does; the next read shows the change. A list naming the replica's current availability
+  domain changes nothing, and an update whose only member is such a list is
+  `400 InvalidParameter` ("... Update volume requires at least one parameter to update."). An
+  update that leaves `blockVolumeReplicas` out keeps the replica.
+- A create or update whose volume or replica cannot be saved leaves both as they were: a create
+  keeps no volume, and an update keeps the volume's fields, its `etag` and its replica.
+- `DeleteVolume` of a volume with a replica is `409 Conflict` ("Volume ... cannot be deleted while
+  volume replication is enabled. Disable volume replication before deleting the volume."). The
+  Terraform provider's delete sends no replica change, so a configuration removes the replica
+  (`block_volume_replicas_deletion = true` with an empty `block_volume_replicas`) before it
+  destroys the volume, as on OCI.
+- `CreateVolume` with `sourceDetails: {type: blockVolumeReplica, id}`, sent to the replica's
+  region, activates it: the new volume echoes `sourceDetails` and has the replica's size unless it
+  asks for more, and the replica stays `AVAILABLE`. The create answers `isHydrated: false`, as OCI
+  does; with no data to copy, hydration finishes at once, so later reads answer `true` (inferred).
+  A replica that is not found in the request's region is `404 NotAuthorizedOrNotFound`; one that is not `AVAILABLE` is
+  `409 IncorrectState`, a volume in another availability domain than the replica's or smaller than
+  it `400 InvalidParameter` (all inferred). No data is copied: the new volume starts empty.
+- A replica keeps its compartment in use, so the compartment cannot be deleted until the replica
+  is removed (inferred).
+- `ListBlockVolumeReplicas` needs `compartmentId`: without it the answer is
+  `400 MissingParameter` with "Missing compartmentId" when `availabilityDomain` or
+  `volumeGroupReplicaId` is given and "Missing Parameter" otherwise. Volume group replicas are not
+  emulated, so a `volumeGroupReplicaId` filter matches nothing. As the operation's contract in
+  the Go SDK has it, `displayName` matches exactly, `lifecycleState` in any case (`available`
+  lists the `AVAILABLE` replicas), and the `DISPLAYNAME` sort is case-sensitive (not probed).
+
 ## Wire notes
 
 - `LaunchInstance` and `UpdateInstance` answer `200` with the `Instance`, its `etag` and
@@ -323,8 +382,8 @@ the every-boot parts run once it is `RUNNING`.
   (`400 InvalidParameter`), and attached to no instance (`409 Conflict`).
 - A volume is 50 GB to 32768 GB and `vpusPerGB` a multiple of 10 from 0 to 120
   (`400 InvalidParameter`; the bounds are inferred from Oracle's documentation). `UpdateVolume` and
-  `UpdateBootVolume` only grow a volume. `CreateVolume` from a backup, a replica or another volume
-  is `501 MethodNotImplemented`.
+  `UpdateBootVolume` only grow a volume. `CreateVolume` from a backup or another volume is
+  `501 MethodNotImplemented`; from a replica, see [Block volume replicas](#block-volume-replicas).
 - `AttachVolume` needs a `RUNNING` or `STOPPED` instance (`409 IncorrectState`), a volume in the
   instance's availability domain (`400 InvalidParameter`), a `device` of the form
   `/dev/oracleoci/oraclevd<letters>` (`400 InvalidParameter`) the instance does not use yet, and a
@@ -435,7 +494,12 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   `fault_domain` reaches real OCI. Display name, tags and metadata changes do not wait.
 - Attaching or detaching a volume on a `RUNNING` instance restarts its processes (see Block
   volumes above); on real OCI it does not.
-- Not emulated: volume backups, clones, replicas and groups, `CreateBootVolume`, volume and boot
+- A replica is a record, not a copy: nothing is synced to it and an activated volume starts empty.
+  A replica keeps the size it was created with when its volume grows (inferred). It is confined to
+  the realm of the caller, and its `kmsKeyId` is echoed without a check that the key exists in the
+  replica's region. `ioAlignmentSizeInBytes` and `kmsKeyVersionId` are not answered.
+- Not emulated: volume backups, clones and groups, boot volume replicas, volume group replicas,
+  `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
   and pools, console connections and history, image import and export, IPv6,
   and a data path for secondary VNICs (see [Secondary VNICs](#secondary-vnics)).
