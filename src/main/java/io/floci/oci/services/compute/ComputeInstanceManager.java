@@ -558,8 +558,8 @@ public class ComputeInstanceManager {
      * could not download what an install needs (about 280 MB, mostly metadata) within the limit
      * anyway. apt-get has no such setting, so its downloads are stopped after a minute and tried
      * again, up to four times: it resumes the files it has in part. Only downloads are stopped that
-     * way, never the installation. Holds no single quote, because {@link #provisionScript} passes it
-     * to {@code sh -c} in single quotes.
+     * way, never the installation, which uses only what was downloaded. Holds no single quote, because
+     * {@link #provisionScript} passes it to {@code sh -c} in single quotes.
      */
     static String installScript() {
         String rpmInstall = " install -y --setopt=timeout=10 --setopt=minrate=200k"
@@ -578,7 +578,7 @@ public class ComputeInstanceManager {
                 "    download -o APT::Update::Error-Mode=any update -qq && download --download-only" + aptInstall
                         + " && break",
                 "  done",
-                "  apt-get" + aptInstall,
+                "  apt-get --no-download" + aptInstall,
                 "fi");
     }
 

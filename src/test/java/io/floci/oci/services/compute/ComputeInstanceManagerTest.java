@@ -254,6 +254,29 @@ class ComputeInstanceManagerTest {
     }
 
     @Test
+    void anAptInstallDownloadsOnlyUnderTheTimeLimit(@TempDir Path bin) throws Exception {
+        Path calls = bin.resolve("calls");
+        Path aptGet = bin.resolve("apt-get");
+        Path timeout = bin.resolve("timeout");
+        Files.writeString(aptGet, "#!/bin/sh\necho \"$*\" >> " + calls + "\nexit 1\n");
+        Files.writeString(timeout, "#!/bin/sh\nshift 3\necho \"limited $*\" >> " + calls + "\nexit 124\n");
+        assertTrue(aptGet.toFile().setExecutable(true));
+        assertTrue(timeout.toFile().setExecutable(true));
+        ProcessBuilder install = new ProcessBuilder("/bin/sh", "-c", ComputeInstanceManager.installScript())
+                .redirectErrorStream(true);
+        install.environment().put("PATH", bin.toString());
+
+        Process process = install.start();
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+        assertEquals(1, process.exitValue(), new String(process.getInputStream().readAllBytes()));
+        List<String> attempts = Files.readAllLines(calls);
+        assertEquals(5, attempts.size(), attempts.toString());
+        assertTrue(attempts.subList(0, 4).stream().allMatch(call -> call.startsWith("limited apt-get ")),
+                attempts.toString());
+        assertTrue(attempts.get(4).startsWith("--no-download install -y "), attempts.get(4));
+    }
+
+    @Test
     void withoutTheMetadataProxyNoRelayStarts() {
         when(config.services().compute().metadataProxy()).thenReturn(false);
         manager.provision(instance(), "ubuntu", null);
