@@ -55,6 +55,9 @@ public class ComputeInstanceManager {
     static final String USER_DATA_PATH = "/var/lib/floci/user-data";
     static final String USER_DATA_LOG = "/var/log/cloud-init-output.log";
     static final int USER_DATA_KILL_AFTER_SECONDS = 5;
+    static final int INSTALL_TIMEOUT_SECONDS = 300;
+    /** Long enough for a package transaction that has already begun to finish. */
+    static final int INSTALL_KILL_AFTER_SECONDS = 30;
     /**
      * What {@code ip addr add} on the loopback interface needs; socat binds port 80 with Docker's
      * default {@code NET_BIND_SERVICE}.
@@ -212,7 +215,8 @@ public class ComputeInstanceManager {
         boolean proxy = config.services().compute().metadataProxy();
         ExecResult install = exec(instance, List.of("FLOCI_USER=" + user,
                 "FLOCI_SSH_KEYS=" + (authorizedKeys != null ? authorizedKeys : ""),
-                "FLOCI_IMDS=" + (proxy ? "1" : "0")), provisionScript(), Duration.ofMinutes(5));
+                "FLOCI_IMDS=" + (proxy ? "1" : "0")), provisionScript(),
+                Duration.ofSeconds(INSTALL_TIMEOUT_SECONDS + INSTALL_KILL_AFTER_SECONDS + 30L));
         if (!install.succeeded()) {
             LOG.warnv("Could not prepare compute instance {0} for SSH (exit {1}): {2}", instance.getId(),
                     String.valueOf(install.exitCode()), summary(install));
@@ -526,14 +530,12 @@ public class ComputeInstanceManager {
                 "  { command -v socat >/dev/null 2>&1 && command -v ip >/dev/null 2>&1; } || need=1",
                 "fi",
                 "if [ -n \"$need\" ]; then",
-                "  if command -v dnf >/dev/null 2>&1; then",
-                "    dnf install -y openssh-server openssh-clients sudo shadow-utils iproute socat >/tmp/floci-provision.log 2>&1",
-                "  elif command -v yum >/dev/null 2>&1; then",
-                "    yum install -y openssh-server openssh-clients sudo shadow-utils iproute socat >/tmp/floci-provision.log 2>&1",
-                "  elif command -v apt-get >/dev/null 2>&1; then",
-                "    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
-                        + " openssh-server openssh-client sudo passwd iproute2 socat ca-certificates; } >/tmp/floci-provision.log 2>&1",
-                "  fi",
+                "  if command -v timeout >/dev/null 2>&1; then",
+                "    timeout -k " + INSTALL_KILL_AFTER_SECONDS + " " + INSTALL_TIMEOUT_SECONDS + " sh -c '"
+                        + installScript() + "'",
+                "  else",
+                "    sh -c '" + installScript() + "'",
+                "  fi >/tmp/floci-provision.log 2>&1",
                 "fi",
                 "id \"$FLOCI_USER\" >/dev/null 2>&1 || useradd -m -s /bin/bash \"$FLOCI_USER\" || exit 3",
                 // A locked password ("!") makes sshd refuse even key logins when PAM is off.
@@ -547,6 +549,37 @@ public class ComputeInstanceManager {
                 "chown -R \"$FLOCI_USER\" \"$home/.ssh\"",
                 "[ -x /usr/sbin/sshd ] || exit 4"));
         return List.of("sh", "-c", String.join("\n", lines));
+    }
+
+    /**
+     * Installs the packages with dnf, yum or apt-get. Mirrors sometimes serve one connection at tens
+     * of KB/s while a new one is fast, and by default a package manager stays on the slow one.
+     * {@code minrate} makes dnf and yum drop it. A guest whose connections are all slower than that
+     * could not download what an install needs (about 280 MB, mostly metadata) within the limit
+     * anyway. apt-get has no such setting, so its downloads are stopped after a minute and tried
+     * again, up to four times: it resumes the files it has in part. Only downloads are stopped that
+     * way, never the installation. Holds no single quote, because {@link #provisionScript} passes it
+     * to {@code sh -c} in single quotes.
+     */
+    static String installScript() {
+        String rpmInstall = " install -y --setopt=timeout=10 --setopt=minrate=200k"
+                + " openssh-server openssh-clients sudo shadow-utils iproute socat";
+        String aptInstall = " install -y --no-install-recommends"
+                + " openssh-server openssh-client sudo passwd iproute2 socat ca-certificates";
+        return String.join("\n",
+                "if command -v dnf >/dev/null 2>&1; then",
+                "  dnf" + rpmInstall + " || dnf" + rpmInstall,
+                "elif command -v yum >/dev/null 2>&1; then",
+                "  yum" + rpmInstall + " || yum" + rpmInstall,
+                "elif command -v apt-get >/dev/null 2>&1; then",
+                "  export DEBIAN_FRONTEND=noninteractive",
+                "  download() { timeout -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 \"$@\"; }",
+                "  for attempt in 1 2 3 4; do",
+                "    download -o APT::Update::Error-Mode=any update -qq && download --download-only" + aptInstall
+                        + " && break",
+                "  done",
+                "  apt-get" + aptInstall,
+                "fi");
     }
 
     /**

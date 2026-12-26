@@ -73,7 +73,8 @@ certificate names the new compartment.
   the SSH host port or a container on the same network.
 - **SSH.** floci-oci installs `openssh-server` (and `sudo`, `iproute`, `socat`) with the image's
   package manager if the image lacks them, so the first boot needs network access to the package
-  repositories. It creates the image's default user, `opc` on Oracle Linux and `ubuntu` on
+  repositories. The install stops after five minutes; the instance then runs without SSH, and
+  floci-oci logs a warning. It creates the image's default user, `opc` on Oracle Linux and `ubuntu` on
   Ubuntu (Oracle's Platform Images page), with passwordless `sudo` and
   `metadata.ssh_authorized_keys` added to its `~/.ssh/authorized_keys` (keys already there stay, so
   a container created again from its committed filesystem keeps keys added in the guest), then
