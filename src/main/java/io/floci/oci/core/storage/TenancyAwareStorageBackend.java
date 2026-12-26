@@ -37,35 +37,44 @@ import java.util.function.Supplier;
  */
 public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
 
+    /** Whether a partition is {@code <tenancy>:<region>} rather than the tenancy alone. */
+    private final boolean regional;
+
     public TenancyAwareStorageBackend(StorageBackend<String, V> delegate,
                                       Instance<RequestContext> requestContextInstance,
                                       String defaultTenancyId) {
         this(delegate, () -> RequestContext.currentTenancyId(requestContextInstance, defaultTenancyId),
-                defaultTenancyId);
+                defaultTenancyId, false);
     }
 
     /**
-     * @param partition the key prefix for the current call: the tenancy OCID for global
-     *                  stores, {@code <tenancy>:<region>} for regional ones
+     * @param partition the key prefix for the current call, {@code <tenancy>:<region>}; one without a
+     *                  colon is a tenancy alone
      */
     public TenancyAwareStorageBackend(StorageBackend<String, V> delegate,
                                       Supplier<String> partition) {
         super(delegate, TenancyKeys.INSTANCE, partition::get);
+        this.regional = true;
     }
 
     private TenancyAwareStorageBackend(StorageBackend<String, V> delegate, ScopeSupplier partition,
-                                       String defaultPartition) {
+                                       String defaultPartition, boolean regional) {
         super(delegate, TenancyKeys.INSTANCE, partition, defaultPartition);
+        this.regional = regional;
     }
 
-    /**
-     * A store whose current partition {@code partition} gives, and whose entries from before
-     * scoping belong to {@code defaultPartition}.
-     */
-    static <V> TenancyAwareStorageBackend<V> partitioned(StorageBackend<String, V> delegate,
-                                                         Supplier<String> partition,
-                                                         String defaultPartition) {
-        return new TenancyAwareStorageBackend<>(delegate, partition::get, defaultPartition);
+    /** A regional store: {@code partition} gives {@code <tenancy>:<region>}, as {@code defaultPartition} is. */
+    static <V> TenancyAwareStorageBackend<V> regional(StorageBackend<String, V> delegate,
+                                                      Supplier<String> partition,
+                                                      String defaultPartition) {
+        return new TenancyAwareStorageBackend<>(delegate, partition::get, defaultPartition, true);
+    }
+
+    /** A global store: {@code partition} gives the tenancy alone, as {@code defaultPartition} is. */
+    static <V> TenancyAwareStorageBackend<V> global(StorageBackend<String, V> delegate,
+                                                    Supplier<String> partition,
+                                                    String defaultPartition) {
+        return new TenancyAwareStorageBackend<>(delegate, partition::get, defaultPartition, false);
     }
 
     /** The partition of a regional store: {@code <tenancy>:<region>}. */
@@ -73,15 +82,24 @@ public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         return tenancyId + ":" + region;
     }
 
-    /** The tenancy OCID a partition belongs to, for either a global or a regional store. */
+    /**
+     * The tenancy a regional store's partition belongs to. A tenancy that is not an OCID may hold a
+     * colon itself, so the region follows the last one. A global store's partition is the tenancy
+     * already: do not pass it here.
+     */
     public static String tenancyOf(String partition) {
-        int colon = partition.indexOf(':');
+        int colon = partition.lastIndexOf(':');
         return colon < 0 ? partition : partition.substring(0, colon);
     }
 
-    /** The region of a regional partition; empty for a global store's partition. */
+    /** The tenancy that owns {@code partition} of this store. */
+    private String ownerOf(String partition) {
+        return regional ? tenancyOf(partition) : partition;
+    }
+
+    /** The region of a regional store's partition; empty when it names none. */
     public static Optional<String> regionOf(String partition) {
-        int colon = partition.indexOf(':');
+        int colon = partition.lastIndexOf(':');
         return colon < 0 ? Optional.empty() : Optional.of(partition.substring(colon + 1));
     }
 
@@ -241,7 +259,7 @@ public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
             return store.get(key);
         }
         for (String partition : tenancyAware.tenancies()) {
-            if (tenancyOf(partition).equals(tenancyId)) {
+            if (tenancyAware.ownerOf(partition).equals(tenancyId)) {
                 Optional<V> found = tenancyAware.getForTenancy(partition, key);
                 if (found.isPresent()) {
                     return found;
@@ -329,7 +347,7 @@ public class TenancyAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         }
         List<V> result = new ArrayList<>();
         for (String partition : tenancyAware.tenancies()) {
-            if (tenancyOf(partition).equals(tenancyId)) {
+            if (tenancyAware.ownerOf(partition).equals(tenancyId)) {
                 result.addAll(tenancyAware.scanForTenancy(partition, k -> true));
             }
         }

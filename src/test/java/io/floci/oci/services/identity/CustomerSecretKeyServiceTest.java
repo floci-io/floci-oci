@@ -21,6 +21,7 @@ class CustomerSecretKeyServiceTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..test";
 
+    private IdentityService identity;
     private CustomerSecretKeyService keys;
     private StoredUser user;
 
@@ -30,7 +31,7 @@ class CustomerSecretKeyServiceTest {
         lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
-        IdentityService identity = new IdentityService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+        identity = new IdentityService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), config, new WorkRequestService(new InMemoryStorage<>(), config));
         keys = new CustomerSecretKeyService(new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), () -> TENANCY),
@@ -45,6 +46,15 @@ class CustomerSecretKeyServiceTest {
         assertEquals(40, created.key().getId().length());
         assertEquals(33, Base64.getDecoder().decode(created.secret()).length);
         assertEquals(created.secret(), created.key().getSecret());
+    }
+
+    @Test
+    void resolveKeepsTheWholeNameOfATenancyWithAColon() {
+        keys = new CustomerSecretKeyService(new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), () -> "team:a"),
+                identity);
+        CustomerSecretKeyService.CreatedKey created = keys.create(user.getId(), "s3");
+
+        assertEquals("team:a", keys.resolve(created.key().getId()).orElseThrow().caller().tenancyId());
     }
 
     @Test
