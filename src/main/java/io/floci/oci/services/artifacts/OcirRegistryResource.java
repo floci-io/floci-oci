@@ -159,9 +159,7 @@ public class OcirRegistryResource {
 
     private Response handle(String method, String rawPath, HttpHeaders headers, UriInfo uri, InputStream body) {
         String host = Optional.ofNullable(headers.getHeaderString("Host")).orElse("");
-        Optional<String> served = OcirHosts.regionOf(host);
-        boolean mirrored = served.isEmpty();
-        Optional<String> region = mirrored ? mirroredRegion(method, uri) : served;
+        Optional<String> region = OcirHosts.regionOf(host).or(() -> mirroredRegion(method, uri));
         if (region.isEmpty()) {
             throw OciException.notAuthorizedOrNotFound("No registry is served at " + host);
         }
@@ -169,9 +167,11 @@ public class OcirRegistryResource {
             return registryError(503, "UNAVAILABLE", "the OCIR data plane is disabled (artifacts mock mode)");
         }
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
-        String bearer = authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)
-                ? authorization.substring(7).trim() : null;
-        if (!mirrored && (bearer == null || !login.accepts(bearer))) {
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return challenge(host, uri);
+        }
+        String bearer = authorization.substring(7).trim();
+        if (!login.accepts(bearer)) {
             return challenge(host, uri);
         }
         // The raw request path, not the path parameter: JAX-RS drops a trailing slash, and the
@@ -194,7 +194,7 @@ public class OcirRegistryResource {
         if (tenancy.isEmpty()) {
             return registryError(404, "NAME_UNKNOWN", "namespace " + namespace + " is not known to this registry");
         }
-        if (!mirrored && !login.allows(bearer, tenancy.get())) {
+        if (!login.allows(bearer, tenancy.get())) {
             return registryError(403, "DENIED", "the login does not grant access to namespace " + namespace);
         }
         requestContext.setTenancyId(tenancy.get());
@@ -264,7 +264,8 @@ public class OcirRegistryResource {
     /**
      * The region of a pull that reached floci-oci as a registry mirror: the containerd in an OKE
      * sidecar calls it by its address on the Docker host and names the registry the image reference
-     * gave in the {@code ns} query parameter. Mirrors are for reads only, and no login is asked for.
+     * gave in the {@code ns} query parameter. Mirrors are for reads only. The parameter grants nothing:
+     * the node logs in like any client, with its cluster's secret.
      */
     private static Optional<String> mirroredRegion(String method, UriInfo uri) {
         String registryHost = uri.getQueryParameters().getFirst("ns");

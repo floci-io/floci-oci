@@ -70,9 +70,10 @@ class ArtifactsDockerTest {
         return given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", "Bearer test");
     }
 
-    /** As the containerd of an OKE node pulls: at floci-oci's own address, without a login. */
+    /** As the containerd of an OKE node pulls: at floci-oci's own address. */
     private static RequestSpecification mirror() {
         return given().urlEncodingEnabled(false).header("Host", "host.docker.internal:4599")
+                .header("Authorization", "Bearer test")
                 .queryParam("ns", HOST + ":4599").accept(MANIFEST_TYPE);
     }
 

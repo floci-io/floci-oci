@@ -32,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,7 +46,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code iad.ocir.localhost.floci.io:<port>} reference, which k3s can only pull through the
  * {@code registries.yaml} mirror floci-oci writes. Then moves the registry to another port, which
  * the running sidecar must not notice, and checks that a tag removed from the image cannot be pulled
- * until the image is restored with it. Skips when no Docker engine responds, and skips a pod test when the k3s node reports
+ * until the image is restored with it. The registry runs in {@code strict} mode, so every pull also
+ * proves that the node logs in with its cluster's secret. Skips when no Docker engine responds, and skips a pod test when the k3s node reports
  * resource pressure: the kubelet then taints it and no pod is scheduled, which says nothing about the
  * mirror.
  */
@@ -57,6 +59,8 @@ class OkeOcirDockerTest {
 
     private static final String SOURCE_IMAGE = "busybox:1.36";
     private static final String REPOSITORY = "oke-ocir/busybox";
+    private static final String TENANCY =
+            "ocid1.tenancy.oc1..flocitesttenancy00000000000000000000000000000000000000000";
     private static final String POD = "ocir-pod";
     private static final String POD_AFTER_MOVE = "ocir-pod-after-move";
     private static final String POD_REMOVED_TAG = "ocir-pod-removed-tag";
@@ -140,6 +144,20 @@ class OkeOcirDockerTest {
 
     @Test
     @Order(3)
+    void theMirrorRefusesAClientWithoutTheClusterSecret() {
+        String manifest = "/v2/" + namespace + "/" + REPOSITORY + "/manifests/1";
+        String registryHost = "iad.ocir.localhost.floci.io:" + config.port();
+        given().queryParam("ns", registryHost).when().get(manifest)
+            .then().statusCode(401).header("WWW-Authenticate", startsWith("Bearer realm="));
+        given().queryParam("ns", registryHost).header("Authorization", "Bearer forged").when().get(manifest)
+            .then().statusCode(401);
+        given().auth().preemptive().basic(TENANCY + "/" + clusterId, "wrong")
+            .when().get("/20180419/docker/token")
+            .then().statusCode(401);
+    }
+
+    @Test
+    @Order(4)
     void aPodRunsTheImageByItsOcirReference() throws Exception {
         String image = "iad.ocir.localhost.floci.io:" + config.port() + "/" + namespace + "/" + REPOSITORY + ":1";
         // The API answers before the controllers have created the default service account a pod needs.
@@ -167,7 +185,7 @@ class OkeOcirDockerTest {
     }
 
     @Test
-    @Order(4)
+    @Order(5)
     void aMovedRegistryNeedsNoChangeInTheRunningSidecar() throws Exception {
         String sidecar = ContainerStorageHelper.dockerName(config, "oke-" + clusterId);
         String startedBefore = docker("inspect", "-f", "{{.State.StartedAt}}", sidecar).output().trim();
@@ -189,7 +207,7 @@ class OkeOcirDockerTest {
     }
 
     @Test
-    @Order(5)
+    @Order(6)
     void aPodCannotPullARemovedTagUntilTheImageHasItAgain() throws Exception {
         String imageId = given().queryParam("compartmentId", compartment).queryParam("repositoryName", REPOSITORY)
             .when().get("/20160918/container/images")
@@ -245,7 +263,7 @@ class OkeOcirDockerTest {
     }
 
     @Test
-    @Order(6)
+    @Order(7)
     void cleanUpStateAndSidecars() throws Exception {
         // Removes the k3s sidecar, the registry container and their volumes via Resettable.
         given().post("/_floci-oci/state/reset").then().statusCode(200);
@@ -324,6 +342,7 @@ class OkeOcirDockerTest {
             return Map.of(
                     "floci-oci.services.oke.mock", "false",
                     "floci-oci.services.artifacts.mock", "false",
+                    "floci-oci.auth.signature-verification", "strict",
                     "quarkus.http.test-port", port,
                     "floci-oci.port", port);
         }
