@@ -740,7 +740,7 @@ class OkeClusterManagerTest {
 
     private static final RegistryMirror IAD_MIRROR = new RegistryMirror(
             List.of("iad.ocir.localhost.floci.io", "iad.ocir.localhost.floci.io:4599"),
-            "http://host.docker.internal:5200", "iad/");
+            "http://host.docker.internal:4599");
 
     private OkeClusterManager managerWithMirror(Function<String, Optional<RegistryMirror>> mirrors) {
         return new OkeClusterManager(containerBuilder, lifecycleManager, portAllocator,
@@ -758,21 +758,17 @@ class OkeClusterManagerTest {
     }
 
     @Test
-    void registriesYamlMirrorsEachOcirHostToTheRegistryWithTheRegionPrefix() {
+    void registriesYamlMirrorsEachOcirHostToTheMirrorEndpoint() {
         String yaml = managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml("us-ashburn-1");
 
         assertEquals("""
                 mirrors:
                   "iad.ocir.localhost.floci.io":
                     endpoint:
-                      - "http://host.docker.internal:5200"
-                    rewrite:
-                      "^(.*)$": "iad/$1"
+                      - "http://host.docker.internal:4599"
                   "iad.ocir.localhost.floci.io:4599":
                     endpoint:
-                      - "http://host.docker.internal:5200"
-                    rewrite:
-                      "^(.*)$": "iad/$1"
+                      - "http://host.docker.internal:4599"
                 """, yaml);
     }
 
@@ -880,7 +876,7 @@ class OkeClusterManagerTest {
 
     private static final RegistryMirror MOVED_IAD_MIRROR = new RegistryMirror(
             List.of("iad.ocir.localhost.floci.io", "iad.ocir.localhost.floci.io:4599"),
-            "http://host.docker.internal:5201", "iad/");
+            "http://host.docker.internal:4600");
 
     private static final List<String> CAT_REGISTRIES = List.of("cat", OkeClusterManager.REGISTRIES_FILE);
 

@@ -109,7 +109,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      * and exits at once, so {@link #buildCmd} always supplies {@code server}. Values travel as env
      * vars so nothing from the cluster record is ever interpolated into the script. When
      * {@link #REGISTRIES_ENV} is set, its value becomes k3s's {@code registries.yaml}, which k3s
-     * reads at startup and which routes the local OCIR hosts to the registry sidecar. Only the
+     * reads at startup and which routes the local OCIR hosts to floci-oci's registry endpoint. Only the
      * container's first start writes it: {@link #registryMirrorMoved()} rewrites the file in place
      * and restarts the container, and the env, fixed at create, must not undo that.
      */
@@ -425,9 +425,9 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
 
     /**
      * The k3s {@code registries.yaml} that sends pulls of the local OCIR hosts for {@code region} to
-     * the registry sidecar over plain HTTP, rewriting {@code <namespace>/<repo>} to the
-     * {@code <region code>/<namespace>/<repo>} path the registry stores it under (k3s private
-     * registry configuration: mirrors with an endpoint list and a rewrite map). {@code null} when
+     * floci-oci's registry endpoint over plain HTTP (k3s private registry configuration: mirrors
+     * with an endpoint list). containerd names the host it stands in for in the {@code ns} query
+     * parameter, which gives the endpoint the region. {@code null} when
      * there is no local registry, or when it could not be started: the cluster then runs without the
      * mirror rather than failing.
      */
@@ -446,9 +446,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
         for (String host : mirror.get().hosts()) {
             yaml.append("  \"").append(host).append("\":\n")
                     .append("    endpoint:\n")
-                    .append("      - \"").append(mirror.get().endpoint()).append("\"\n")
-                    .append("    rewrite:\n")
-                    .append("      \"^(.*)$\": \"").append(mirror.get().pathPrefix()).append("$1\"\n");
+                    .append("      - \"").append(mirror.get().endpoint()).append("\"\n");
         }
         return yaml.toString();
     }

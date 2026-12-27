@@ -80,7 +80,7 @@ class ArtifactsRegistryReadTest {
         when(registry.isStarted()).thenReturn(true);
         when(registry.endpoint()).thenReturn("127.0.0.1:" + server.getAddress().getPort());
         when(registry.httpClient()).thenReturn(HttpClient.newHttpClient());
-        service = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage, registry);
+        service = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage, registry, null);
     }
 
     @AfterEach

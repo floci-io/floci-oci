@@ -43,9 +43,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Real-sidecar lane for a pod whose image is in the local OCIR: pushes busybox into the
  * {@code registry:2} sidecar, starts a real k3s cluster, and runs a pod from the image's
  * {@code iad.ocir.localhost.floci.io:<port>} reference, which k3s can only pull through the
- * {@code registries.yaml} mirror floci-oci writes. Then moves the registry to another port and
- * runs a second pod that must pull again, through the mirror floci-oci rewrote in the running
- * sidecar. Skips when no Docker engine responds, and skips a pod test when the k3s node reports
+ * {@code registries.yaml} mirror floci-oci writes. Then moves the registry to another port, which
+ * the running sidecar must not notice, and checks that a tag removed from the image cannot be pulled
+ * until the image is restored with it. Skips when no Docker engine responds, and skips a pod test when the k3s node reports
  * resource pressure: the kubelet then taints it and no pod is scheduled, which says nothing about the
  * mirror.
  */
@@ -59,6 +59,8 @@ class OkeOcirDockerTest {
     private static final String REPOSITORY = "oke-ocir/busybox";
     private static final String POD = "ocir-pod";
     private static final String POD_AFTER_MOVE = "ocir-pod-after-move";
+    private static final String POD_REMOVED_TAG = "ocir-pod-removed-tag";
+    private static final String POD_RESTORED = "ocir-pod-restored";
     private static final Duration TIMEOUT = Duration.ofSeconds(180);
     private static final Duration COMMAND_TIMEOUT = Duration.ofMinutes(10);
 
@@ -166,9 +168,8 @@ class OkeOcirDockerTest {
 
     @Test
     @Order(4)
-    void aMovedRegistryIsMirroredByTheRunningSidecarWithoutANewNode() throws Exception {
+    void aMovedRegistryNeedsNoChangeInTheRunningSidecar() throws Exception {
         String sidecar = ContainerStorageHelper.dockerName(config, "oke-" + clusterId);
-        String nodeBefore = kubectl("get", "nodes", "-o", "jsonpath={.items[*].metadata.name}").output().trim();
         String startedBefore = docker("inspect", "-f", "{{.State.StartedAt}}", sidecar).output().trim();
         int oldPort = registry.hostPort();
 
@@ -182,43 +183,69 @@ class OkeOcirDockerTest {
         }
         assertNotEquals(oldPort, registry.hostPort(), "the registry should have moved");
 
-        Instant restarted = Instant.now().plus(TIMEOUT);
-        String startedAfter = startedBefore;
-        while (Instant.now().isBefore(restarted) && startedAfter.equals(startedBefore)) {
-            Thread.sleep(1000);
-            startedAfter = docker("inspect", "-f", "{{.State.StartedAt}}", sidecar).output().trim();
-        }
-        assertNotEquals(startedBefore, startedAfter, "the k3s sidecar should restart with the moved mirror");
-        String registries = docker("exec", sidecar, "cat", OkeClusterManager.REGISTRIES_FILE).output();
-        assertTrue(registries.contains("host.docker.internal:" + registry.hostPort()), registries);
+        assertEquals("Running", startPod(POD_AFTER_MOVE), () -> describe(POD_AFTER_MOVE));
+        assertEquals(startedBefore, docker("inspect", "-f", "{{.State.StartedAt}}", sidecar).output().trim(),
+                "the mirror points at floci-oci, so the sidecar is not restarted");
+    }
 
-        Instant apiBack = Instant.now().plus(TIMEOUT);
-        while (Instant.now().isBefore(apiBack) && kubectl("get", "serviceaccount", "default").exitCode() != 0) {
-            Thread.sleep(2000);
-        }
+    @Test
+    @Order(5)
+    void aPodCannotPullARemovedTagUntilTheImageHasItAgain() throws Exception {
+        String imageId = given().queryParam("compartmentId", compartment).queryParam("repositoryName", REPOSITORY)
+            .when().get("/20160918/container/images")
+            .then().statusCode(200).extract().path("items[0].id");
+        given().contentType(ContentType.JSON).body(Map.of("version", "1"))
+            .when().post("/20160918/container/images/{id}/actions/removeVersion", imageId)
+            .then().statusCode(200);
+
+        assertEquals("ErrImagePull", startPod(POD_REMOVED_TAG), () -> describe(POD_REMOVED_TAG));
+
+        given().when().delete("/20160918/container/images/{id}", imageId).then().statusCode(204);
+        given().contentType(ContentType.JSON).body(Map.of("version", "1"))
+            .when().post("/20160918/container/images/{id}/actions/restore", imageId)
+            .then().statusCode(200);
+
+        assertEquals("Running", startPod(POD_RESTORED), () -> describe(POD_RESTORED));
+    }
+
+    /**
+     * Starts a pod that must pull the pushed tag, and returns {@code Running}, {@code Failed} or
+     * {@code ErrImagePull} once it gets there, or the last phase seen.
+     */
+    private String startPod(String name) throws Exception {
         awaitSchedulableNode();
         String image = "iad.ocir.localhost.floci.io:" + config.port() + "/" + namespace + "/" + REPOSITORY + ":1";
-        Result run = kubectl("run", POD_AFTER_MOVE, "--image=" + image, "--image-pull-policy=Always",
+        Result run = kubectl("run", name, "--image=" + image, "--image-pull-policy=Always",
                 "--restart=Never", "--command", "--", "sh", "-c", "sleep 3600");
         assertEquals(0, run.exitCode(), run.output());
 
         Instant deadline = Instant.now().plus(TIMEOUT);
         String phase = "";
         while (Instant.now().isBefore(deadline)) {
-            phase = kubectl("get", "pod", POD_AFTER_MOVE, "-o", "jsonpath={.status.phase}").output().trim();
+            phase = kubectl("get", "pod", name, "-o", "jsonpath={.status.phase}").output().trim();
             if ("Running".equals(phase) || "Failed".equals(phase)) {
-                break;
+                return phase;
             }
-            Thread.sleep(2000);
+            String waiting = kubectl("get", "pod", name, "-o",
+                    "jsonpath={.status.containerStatuses[0].state.waiting.reason}").output().trim();
+            if ("ErrImagePull".equals(waiting) || "ImagePullBackOff".equals(waiting)) {
+                return "ErrImagePull";
+            }
+            Thread.sleep(1000);
         }
-        String events = kubectl("describe", "pod", POD_AFTER_MOVE).output();
-        assertEquals("Running", phase, "the pod should pull from the moved OCIR registry:\n" + events);
-        assertEquals(nodeBefore, kubectl("get", "nodes", "-o", "jsonpath={.items[*].metadata.name}").output().trim(),
-                "restarting the sidecar in place keeps its node");
+        return phase;
+    }
+
+    private String describe(String pod) {
+        try {
+            return kubectl("describe", "pod", pod).output();
+        } catch (Exception e) {
+            return "could not describe " + pod + ": " + e.getMessage();
+        }
     }
 
     @Test
-    @Order(5)
+    @Order(6)
     void cleanUpStateAndSidecars() throws Exception {
         // Removes the k3s sidecar, the registry container and their volumes via Resettable.
         given().post("/_floci-oci/state/reset").then().statusCode(200);
