@@ -1,6 +1,7 @@
 package io.floci.oci.services.psql;
 
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.docker.ContainerBuilder;
@@ -8,7 +9,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.psql.model.StoredDbSystem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -133,7 +134,7 @@ class PsqlContainerManagerTest {
     void aSystemKeepsItsPortAcrossARestartWhenItCanBeReclaimed() {
         StoredDbSystem system = system("16");
         system.setHostPort(15450);
-        when(portAllocator.reclaim(15450)).thenReturn(true);
+        when(portAllocator.allocateIfFree(15450)).thenReturn(OptionalInt.of(15450));
 
         manager.start(system, PASSWORD);
 
@@ -145,7 +146,7 @@ class PsqlContainerManagerTest {
     void aRestartTakesANewPortWhenDockerOrTheAllocatorHoldsThePreviousOne() {
         StoredDbSystem system = system("16");
         system.setHostPort(15450);
-        when(portAllocator.reclaim(15450)).thenReturn(false);
+        when(portAllocator.allocateIfFree(15450)).thenReturn(OptionalInt.empty());
 
         manager.start(system, PASSWORD);
 

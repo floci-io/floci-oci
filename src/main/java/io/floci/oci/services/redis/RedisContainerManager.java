@@ -2,6 +2,7 @@ package io.floci.oci.services.redis;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -10,7 +11,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.core.tls.SidecarCertificates;
 import io.floci.oci.core.tls.SidecarCertificates.ServerCertificate;
 import io.floci.oci.services.redis.model.StoredRedisCluster;
@@ -391,7 +391,7 @@ public class RedisContainerManager {
      * restart; otherwise the first free one from {@code base-port}.
      */
     private int claimPort(int previous) {
-        if (previous > 0 && portAllocator.reclaim(previous)) {
+        if (previous > 0 && portAllocator.allocateIfFree(previous).isPresent()) {
             return previous;
         }
         return portAllocator.allocate(config.services().redis().basePort(), config.services().redis().maxPort());

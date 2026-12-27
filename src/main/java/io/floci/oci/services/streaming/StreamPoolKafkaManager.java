@@ -3,6 +3,7 @@ package io.floci.oci.services.streaming;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.EmulatorConfig.DockerEndpointMode;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
@@ -13,7 +14,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.streaming.model.StoredStream.StoredEntry;
 import io.floci.oci.services.streaming.model.StoredStreamPool;
 import jakarta.annotation.PreDestroy;
@@ -434,15 +434,14 @@ public class StreamPoolKafkaManager {
         int basePort = config.services().streaming().kafkaBasePort();
         int maxPort = config.services().streaming().kafkaMaxPort();
         if (!saslRequired()) {
-            if (previous > 0 && portAllocator.reclaim(previous)) {
+            if (previous > 0 && portAllocator.allocateIfFree(previous).isPresent()) {
                 return previous;
             }
             return portAllocator.allocate(basePort, maxPort);
         }
-        String ownContainerId = networkResolver.resolveContainerId().orElse(null);
-        if (previous > 0 && portAllocator.reclaim(previous, ownContainerId)) {
+        if (previous > 0 && portAllocator.allocateIfFreeForInProcessListener(previous).isPresent()) {
             return previous;
         }
-        return portAllocator.allocate(basePort, maxPort, ownContainerId);
+        return portAllocator.allocateForInProcessListener(basePort, maxPort);
     }
 }

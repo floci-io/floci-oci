@@ -5,9 +5,9 @@ import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerPort;
 import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.loadbalancer.model.StoredListener;
 import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import io.vertx.core.Vertx;
@@ -58,34 +58,34 @@ class LoadBalancerDataPlanePortTest {
         return container;
     }
 
-    private static LoadBalancerDataPlane dataPlane(PortAllocator allocator, Optional<String> ownContainerId) {
-        return dataPlane(null, allocator, ownContainerId);
+    private static LoadBalancerDataPlane dataPlane(PortAllocator allocator) {
+        return dataPlane(null, allocator);
     }
 
-    private static LoadBalancerDataPlane dataPlane(Vertx vertx, PortAllocator allocator,
-                                                   Optional<String> ownContainerId) {
+    private static LoadBalancerDataPlane dataPlane(Vertx vertx, PortAllocator allocator) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().loadbalancer().listenerBasePort()).thenReturn(BASE);
         when(config.services().loadbalancer().listenerMaxPort()).thenReturn(MAX);
-        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
-        when(resolver.resolveContainerId()).thenReturn(ownContainerId);
-        return new LoadBalancerDataPlane(vertx, config, allocator, null, resolver);
+        return new LoadBalancerDataPlane(vertx, config, allocator, null);
     }
 
-    private static PortAllocator allocatorSeeing(List<Container> containers) {
+    private static PortAllocator allocatorSeeing(Optional<String> ownContainerId, List<Container> containers) {
         DockerClient dockerClient = mock(DockerClient.class);
         ListContainersCmd listCmd = mock(ListContainersCmd.class);
         when(dockerClient.listContainersCmd()).thenReturn(listCmd);
+        when(listCmd.withShowAll(true)).thenReturn(listCmd);
         when(listCmd.exec()).thenReturn(containers);
-        return new PortAllocator(dockerClient);
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        when(resolver.resolveContainerId()).thenReturn(ownContainerId);
+        return new PortAllocator(dockerClient, resolver);
     }
 
     @Test
     void claimPort_ignoresThePortsFlociOcisOwnContainerPublishes() {
-        PortAllocator allocator = allocatorSeeing(List.of(
+        PortAllocator allocator = allocatorSeeing(Optional.of("own-container"), List.of(
                 containerPublishing("own-container", 19950, 19951, 19952),
                 containerPublishing("sibling", 19951)));
-        LoadBalancerDataPlane dataPlane = dataPlane(allocator, Optional.of("own-container"));
+        LoadBalancerDataPlane dataPlane = dataPlane(allocator);
         try {
             assertEquals(19950, dataPlane.claimPort(null));
             assertEquals(19952, dataPlane.claimPort(19952), "a persisted port the own container publishes is reclaimed");
@@ -101,8 +101,8 @@ class LoadBalancerDataPlanePortTest {
 
     @Test
     void claimPort_outsideAContainerCountsEveryPublishedPortAsTaken() {
-        PortAllocator allocator = allocatorSeeing(List.of(containerPublishing("other", 19950, 19951, 19952)));
-        LoadBalancerDataPlane dataPlane = dataPlane(allocator, Optional.empty());
+        PortAllocator allocator = allocatorSeeing(Optional.empty(), List.of(containerPublishing("other", 19950, 19951, 19952)));
+        LoadBalancerDataPlane dataPlane = dataPlane(allocator);
 
         OciException exhausted = assertThrows(OciException.class, () -> dataPlane.claimPort(null));
         assertEquals("LimitExceeded", exhausted.getCode());
@@ -158,7 +158,7 @@ class LoadBalancerDataPlanePortTest {
                 }
                 return vertx.createHttpServer(options);
             }).when(holding).createHttpServer(any(HttpServerOptions.class));
-            dataPlane = dataPlane(holding, allocatorSeeing(List.of()), Optional.empty());
+            dataPlane = dataPlane(holding, allocatorSeeing(Optional.empty(), List.of()));
             listener.setName("http");
             listener.setProtocol("HTTP");
             listener.setPort(80);

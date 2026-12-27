@@ -3,6 +3,7 @@ package io.floci.oci.services.mysql;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Mount;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.core.common.docker.ContainerBuilder;
@@ -10,7 +11,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.mysql.model.StoredMysqlDbSystem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +19,7 @@ import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -133,7 +134,7 @@ class MysqlContainerManagerTest {
     void aRestartKeepsThePreviousPortWhenItCanBeReclaimed() {
         StoredMysqlDbSystem system = system("adminUser");
         system.setHostPort(13320);
-        when(portAllocator.reclaim(13320)).thenReturn(true);
+        when(portAllocator.allocateIfFree(13320)).thenReturn(OptionalInt.of(13320));
 
         manager.start(system, null);
 
@@ -145,7 +146,7 @@ class MysqlContainerManagerTest {
     void aRestartTakesANewPortWhenThePreviousOneIsTaken() {
         StoredMysqlDbSystem system = system("adminUser");
         system.setHostPort(13320);
-        when(portAllocator.reclaim(13320)).thenReturn(false);
+        when(portAllocator.allocateIfFree(13320)).thenReturn(OptionalInt.empty());
 
         manager.start(system, null);
 

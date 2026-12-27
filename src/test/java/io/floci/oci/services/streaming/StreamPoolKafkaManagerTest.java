@@ -3,16 +3,17 @@ package io.floci.oci.services.streaming;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
-import io.floci.oci.core.common.docker.PortAllocator;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,7 +57,7 @@ class StreamPoolKafkaManagerTest {
     @Test
     void claimPortKeepsThePreviousPortWhenItCanBeReclaimed() {
         PortAllocator ports = mock(PortAllocator.class);
-        when(ports.reclaim(19095)).thenReturn(true);
+        when(ports.allocateIfFree(19095)).thenReturn(OptionalInt.of(19095));
 
         assertEquals(19095, manager(ports).claimPort(19095));
         verify(ports, never()).allocate(anyInt(), anyInt());
@@ -65,7 +66,7 @@ class StreamPoolKafkaManagerTest {
     @Test
     void claimPortAllocatesAFreshPortWhenThePreviousOneIsTaken() {
         PortAllocator ports = mock(PortAllocator.class);
-        when(ports.reclaim(19095)).thenReturn(false);
+        when(ports.allocateIfFree(19095)).thenReturn(OptionalInt.empty());
         when(ports.allocate(19092, 19191)).thenReturn(19100);
 
         assertEquals(19100, manager(ports).claimPort(19095));
@@ -75,9 +76,8 @@ class StreamPoolKafkaManagerTest {
     void claimPortInStrictMode_toleratesThePortsFlociOcisOwnContainerPublishes() {
         PortAllocator ports = mock(PortAllocator.class);
         CurrentContainerNetworkResolver network = mock(CurrentContainerNetworkResolver.class);
-        when(network.resolveContainerId()).thenReturn(Optional.of("own-container"));
-        when(ports.reclaim(19095, "own-container")).thenReturn(false);
-        when(ports.allocate(19092, 19191, "own-container")).thenReturn(19092);
+        when(ports.allocateIfFreeForInProcessListener(19095)).thenReturn(OptionalInt.empty());
+        when(ports.allocateForInProcessListener(19092, 19191)).thenReturn(19092);
 
         assertEquals(19092, manager(ports, mock(ContainerDetector.class), network,
                 mock(ContainerLifecycleManager.class), true).claimPort(19095));

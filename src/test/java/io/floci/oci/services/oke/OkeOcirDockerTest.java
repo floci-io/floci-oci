@@ -1,8 +1,8 @@
 package io.floci.oci.services.oke;
 
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.artifacts.ArtifactsRegistryManager;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;

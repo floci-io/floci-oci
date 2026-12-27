@@ -4,6 +4,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
@@ -13,7 +14,6 @@ import io.floci.oci.core.common.docker.ContainerReachableEndpoint;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -443,7 +443,7 @@ public class ComputeInstanceManager {
         if (previous > 0 && instanceId.equals(portOwners.get(previous))) {
             return previous;
         }
-        int port = previous > 0 && portAllocator.reclaim(previous) ? previous
+        int port = previous > 0 && portAllocator.allocateIfFree(previous).isPresent() ? previous
                 : portAllocator.allocate(config.services().compute().sshBasePort(),
                 config.services().compute().sshMaxPort());
         portOwners.put(port, instanceId);

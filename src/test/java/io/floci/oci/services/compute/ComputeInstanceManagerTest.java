@@ -3,6 +3,7 @@ package io.floci.oci.services.compute;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -10,7 +11,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerReachableEndpoint;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -345,7 +345,7 @@ class ComputeInstanceManagerTest {
 
         assertEquals(12201, manager.start(instance, ComputeCatalog.IMAGES.get(0), Map.of(), List.of()).sshHostPort());
         verify(ports, times(1)).allocate(12200, 12299);
-        verify(ports, never()).reclaim(anyInt());
+        verify(ports, never()).allocateIfFree(anyInt());
         verify(ports, never()).release(anyInt());
     }
 
