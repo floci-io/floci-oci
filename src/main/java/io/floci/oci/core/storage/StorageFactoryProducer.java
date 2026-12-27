@@ -36,10 +36,10 @@ public class StorageFactoryProducer {
     public StorageFactory storageFactory(EmulatorConfig config, OciContext ociContext) {
         String defaultTenancy = config.defaultTenancyId();
         String defaultRegion = config.defaultRegion();
-        StoreScoping regional = (backend, file) -> TenancyAwareStorageBackend.partitioned(backend,
+        StoreScoping regional = (backend, file) -> TenancyAwareStorageBackend.regional(backend,
                 () -> TenancyAwareStorageBackend.regionalPartition(ociContext.tenancyId(), ociContext.region()),
                 TenancyAwareStorageBackend.regionalPartition(defaultTenancy, defaultRegion));
-        StoreScoping global = (backend, file) -> TenancyAwareStorageBackend.partitioned(backend,
+        StoreScoping global = (backend, file) -> TenancyAwareStorageBackend.global(backend,
                 ociContext::tenancyId, defaultTenancy);
         return new StorageFactory(new EmulatorStorageSettings(config),
                 regional.onCreate((factory, view, file) -> factory.afterLoad(() -> migrateToDefaultRegion(

@@ -147,7 +147,7 @@ public class AuthTokenService implements AuthTokenResolver {
         byte[] presented = sha256(token).getBytes(StandardCharsets.US_ASCII);
         for (Map.Entry<String, Map<String, StoredAuthToken>> partition
                 : TenancyAwareStorageBackend.entriesByPartition(tokens, ociContext.tenancyId()).entrySet()) {
-            String tenancy = TenancyAwareStorageBackend.tenancyOf(partition.getKey());
+            String tenancy = partition.getKey();
             if (!inTenancy.test(tenancy)) {
                 continue;
             }
