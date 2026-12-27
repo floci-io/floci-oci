@@ -315,6 +315,23 @@ class ObjectStorageServiceTest {
     }
 
     @Test
+    void listObjects_startAfter_excludesTheNameItself() {
+        bucket("after");
+        for (String name : List.of("a", "b", "b/1", "c", "d")) {
+            put("after", name, "x");
+        }
+
+        ObjectListing page = service.listObjects(NS, "after", null, null, null, "b", null, 2);
+        assertEquals(List.of("b/1", "c"), page.objects().stream().map(StoredOsObject::getName).toList());
+        assertEquals("d", page.nextStartWith());
+
+        ObjectListing bounded = service.listObjects(NS, "after", null, "a", "d", "b/1", null, null);
+        assertEquals(List.of("c"), bounded.objects().stream().map(StoredOsObject::getName).toList());
+
+        assertTrue(service.listObjects(NS, "after", null, null, null, "d", null, null).objects().isEmpty());
+    }
+
+    @Test
     void renameObjectMovesData() {
         bucket("mv");
         put("mv", "old", "content");

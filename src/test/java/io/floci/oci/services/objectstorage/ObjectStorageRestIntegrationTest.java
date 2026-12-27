@@ -258,6 +258,13 @@ class ObjectStorageRestIntegrationTest {
                 .body("objects", hasSize(1))
                 .body("nextStartWith", equalTo("logs/2026/02.log"));
 
+        given()
+            .queryParam("startAfter", "logs/2026/01.log")
+            .when().get("/n/" + NS + "/b/" + bucket + "/o")
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("objects.name", equalTo(List.of("logs/2026/02.log", "readme.md")));
+
         for (String name : List.of("logs/2026/01.log", "logs/2026/02.log", "readme.md")) {
             given().when().delete("/n/" + NS + "/b/" + bucket + "/o/" + name).then().statusCode(204);
         }

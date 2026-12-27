@@ -186,6 +186,31 @@ class ObjectStorageCompatibilityTest {
     }
 
     @Test
+    void listObjectsStartAfter() {
+        String bucket = createBucket("sdk-start-after");
+        byte[] data = "x".getBytes(StandardCharsets.UTF_8);
+        for (String name : List.of("a", "b", "c", "d")) {
+            client.putObject(PutObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name)
+                    .putObjectBody(new ByteArrayInputStream(data))
+                    .contentLength((long) data.length)
+                    .build());
+        }
+
+        assertThat(client.listObjects(ListObjectsRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).startAfter("b").limit(2).build())
+                .getListObjects().getObjects())
+                .extracting(summary -> summary.getName()).containsExactly("c", "d");
+
+        for (String name : List.of("a", "b", "c", "d")) {
+            client.deleteObject(DeleteObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name).build());
+        }
+        client.deleteBucket(DeleteBucketRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    @Test
     void listObjectsWithPrefixAndDelimiter() {
         String bucket = createBucket("sdk-list");
         for (String name : List.of("a/1.txt", "a/2.txt", "top.txt")) {

@@ -253,11 +253,12 @@ public class ObjectStorageController {
                                 @QueryParam("prefix") String prefix,
                                 @QueryParam("start") String start,
                                 @QueryParam("end") String end,
+                                @QueryParam("startAfter") String startAfter,
                                 @QueryParam("delimiter") String delimiter,
                                 @QueryParam("limit") Integer limit,
                                 @QueryParam("fields") String fields) {
         ObjectStorageService.ObjectListing listing =
-                service.listObjects(namespaceName, bucketName, prefix, start, end, delimiter, limit);
+                service.listObjects(namespaceName, bucketName, prefix, start, end, startAfter, delimiter, limit);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("objects", listing.objects().stream()
                 .map(o -> objectSummary(o, fields))
