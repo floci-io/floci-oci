@@ -81,7 +81,8 @@ final class ComputeCloudConfig {
         }
         parts(lines, BOOTHOOKS_DIR, "boothook", boothooks);
         guarded(lines, ignored, "bootcmd", out -> commands(out, "bootcmd", config.get("bootcmd")));
-        guarded(lines, ignored, "write_files", out -> writeFiles(out, config.get("write_files"), false));
+        boolean filesApplied = guarded(lines, ignored, "write_files",
+                out -> writeFiles(out, config.get("write_files"), false));
         guarded(lines, ignored, "groups", out -> groups(out, config.get("groups")));
         guarded(lines, ignored, "users", out -> users(out, config.get("users"), defaultUser));
         if (config.get("ssh_authorized_keys") != null) {
@@ -94,8 +95,8 @@ final class ComputeCloudConfig {
                             + " /etc/localtime && echo " + quote(zone) + " > /etc/timezone"));
         }
         guarded(lines, ignored, "packages", out -> packages(out, config));
-        if (!ignored.contains("write_files")) {
-            writeFiles(lines, config.get("write_files"), true);
+        if (filesApplied) {
+            guarded(lines, ignored, "write_files", out -> writeFiles(out, config.get("write_files"), true));
         }
         parts(lines, SCRIPTS_DIR, "part", scripts);
         guarded(lines, ignored, "runcmd", out -> commands(out, "runcmd", config.get("runcmd")));
@@ -146,18 +147,19 @@ final class ComputeCloudConfig {
 
     /**
      * The lines of one module, added only when it builds: a value of the wrong shape leaves the
-     * module out, names it in {@code ignored} and says so in the output log.
+     * module out, names it in {@code ignored} and says so in the output log. Returns whether it was added.
      */
-    private static void guarded(List<String> lines, List<String> ignored, String key, Consumer<List<String>> module) {
+    private static boolean guarded(List<String> lines, List<String> ignored, String key, Consumer<List<String>> module) {
         List<String> out = new ArrayList<>();
         try {
             module.accept(out);
         } catch (IllegalArgumentException e) {
             ignored.add(key + " (" + e.getMessage() + ")");
             lines.add("echo " + quote("floci-oci: " + e.getMessage() + "; " + key + " was not applied"));
-            return;
+            return false;
         }
         lines.addAll(out);
+        return true;
     }
 
     /**

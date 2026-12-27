@@ -205,6 +205,24 @@ class ComputeCloudConfigTest {
     }
 
     @Test
+    void writeFilesOfTheWrongShapeIsReportedOnceAndTheOthersStillApply(@TempDir Path dir) throws Exception {
+        Path written = dir.resolve("written");
+        ComputeCloudConfig.Script script = ComputeCloudConfig.toScript(String.join("\n",
+                "#cloud-config",
+                "write_files: {path: /etc/app.conf}",
+                "runcmd:",
+                "  - printf still > " + written,
+                ""), "opc");
+
+        assertEquals(List.of("write_files (#cloud-config write_files must be a list)"), script.ignored());
+        String output = run(script.text());
+        String notApplied = "floci-oci: #cloud-config write_files must be a list; write_files was not applied";
+        assertEquals(output.indexOf(notApplied), output.lastIndexOf(notApplied), output);
+        assertTrue(output.contains(notApplied), output);
+        assertEquals("still", Files.readString(written));
+    }
+
+    @Test
     void mergeLetsALaterPartReplaceATopLevelKeyWhole() {
         Map<String, Object> merged = ComputeCloudConfig.merge(List.of(
                 ComputeCloudConfig.parse("runcmd: [a]\nfinal_message: one\napt: {sources: {x: 1}, proxy: p}\n"),
