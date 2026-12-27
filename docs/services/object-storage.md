@@ -9,7 +9,7 @@ OCI Object Storage — unversioned paths under `/n/{namespace}/b/{bucket}/o/{obj
 | Namespace | GetNamespace (`/n`), GetNamespaceMetadata |
 | Buckets | Create, Get, Head, List, Update (including `versioning`), Delete (must hold no objects or object versions) |
 | Objects | Put (Content-MD5 check, `opc-meta-*`, conditional headers), Get (Range → 206), Head, Delete; `versionId` on Get, Head and Delete |
-| Listing | ListObjects with `prefix`/`start`/`end`/`delimiter`/`limit`/`fields`, `nextStartWith` truncation; ListObjectVersions (`/objectversions`), paged with `opc-next-page` |
+| Listing | ListObjects with `prefix`/`start`/`startAfter`/`end`/`delimiter`/`limit`/`fields`, `nextStartWith` truncation; ListObjectVersions (`/objectversions`), paged with `opc-next-page` |
 | Actions | RenameObject; CopyObject (`sourceVersionId`, async, work request, terminal status `COMPLETED`); BatchDeleteObjects (per-object success/failure results, optional per-entry `ifMatch`, `isSkipDeletedResult`) |
 | Multipart | CreateMultipartUpload, UploadPart, Commit, Abort, List |
 | Pre-authenticated requests | Create, Get, List, Delete; anonymous data path via `/p/{token}/…` |

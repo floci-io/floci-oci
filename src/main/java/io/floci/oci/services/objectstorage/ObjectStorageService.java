@@ -556,12 +556,17 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     }
 
     /**
-     * ListObjects: lexicographic order, {@code prefix}/{@code start}/{@code end} filters,
+     * ListObjects: lexicographic order, {@code prefix}/{@code start}/{@code end}/{@code startAfter} filters,
      * delimiter grouping, and {@code nextStartWith} truncation — its own contract, not
      * the opc-next-page header pagination.
      */
     public ObjectListing listObjects(String namespaceName, String bucketName, String prefix,
                                      String start, String end, String delimiter, Integer limit) {
+        return listObjects(namespaceName, bucketName, prefix, start, end, null, delimiter, limit);
+    }
+
+    public ObjectListing listObjects(String namespaceName, String bucketName, String prefix, String start,
+                                     String end, String startAfter, String delimiter, Integer limit) {
         getBucket(namespaceName, bucketName);
         int effectiveLimit = limit != null && limit > 0 ? Math.min(limit, 1000) : 1000;
 
@@ -569,6 +574,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
                 .filter(o -> prefix == null || o.getName().startsWith(prefix))
                 .filter(o -> start == null || o.getName().compareTo(start) >= 0)
                 .filter(o -> end == null || o.getName().compareTo(end) < 0)
+                .filter(o -> startAfter == null || o.getName().compareTo(startAfter) > 0)
                 .sorted(Comparator.comparing(StoredOsObject::getName))
                 .toList();
 
