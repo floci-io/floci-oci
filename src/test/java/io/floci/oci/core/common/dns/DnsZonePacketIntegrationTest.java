@@ -1,5 +1,8 @@
 package io.floci.oci.core.common.dns;
 
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsServer;
 import io.floci.oci.services.dns.DnsService;
 import io.floci.oci.services.dns.DnsZoneRecordSource;
 import io.floci.oci.services.dns.model.StoredView;
@@ -63,7 +66,7 @@ class DnsZonePacketIntegrationTest {
         assertTrue((ByteBuffer.wrap(response).getShort(2) & 0x0400) != 0, "authoritative answer");
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(request.length);
-        assertEquals("www." + zone, EmbeddedDnsServer.readName(packet, response));
+        assertEquals("www." + zone, DnsPackets.readName(packet, response));
         assertEquals(1, packet.getShort());
         assertEquals(1, packet.getShort());
         assertEquals(120, packet.getInt());
@@ -87,13 +90,13 @@ class DnsZonePacketIntegrationTest {
         packet.position(request.length);
         List<String> chain = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
-            String owner = EmbeddedDnsServer.readName(packet, response);
+            String owner = DnsPackets.readName(packet, response);
             int type = packet.getShort();
             packet.getShort();
             int ttl = packet.getInt();
             int length = Short.toUnsignedInt(packet.getShort());
             int start = packet.position();
-            String data = type == 5 ? EmbeddedDnsServer.readName(packet, response)
+            String data = type == 5 ? DnsPackets.readName(packet, response)
                     : (packet.get() & 0xFF) + "." + (packet.get() & 0xFF) + "." + (packet.get() & 0xFF) + "."
                     + (packet.get() & 0xFF);
             assertEquals(start + length, packet.position());
@@ -129,13 +132,13 @@ class DnsZonePacketIntegrationTest {
         assertHeader(response, 0x2323, 0, 1, 1);
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(request.length);
-        assertEquals("alias." + zone, EmbeddedDnsServer.readName(packet, response));
+        assertEquals("alias." + zone, DnsPackets.readName(packet, response));
         assertEquals(5, packet.getShort());
         packet.getShort();
         packet.getInt();
         int length = Short.toUnsignedInt(packet.getShort());
         packet.position(packet.position() + length);
-        assertEquals(target, EmbeddedDnsServer.readName(packet, response), "the SOA of the zone the chain ends in");
+        assertEquals(target, DnsPackets.readName(packet, response), "the SOA of the zone the chain ends in");
         assertEquals(6, packet.getShort());
         packet.getShort();
         assertEquals(300, packet.getInt());
@@ -155,7 +158,7 @@ class DnsZonePacketIntegrationTest {
         assertHeader(nx, 0x3333, 3, 0, 1);
         ByteBuffer packet = ByteBuffer.wrap(nx);
         packet.position(DnsTestQuery.query("absent." + zone, 1, 0x3333).length);
-        assertEquals(zone, EmbeddedDnsServer.readName(packet, nx));
+        assertEquals(zone, DnsPackets.readName(packet, nx));
         assertEquals(6, packet.getShort());
         packet.getShort();
         assertEquals(300, packet.getInt(), "the lesser of the SOA TTL (300) and its minimum (1800)");
@@ -166,7 +169,7 @@ class DnsZonePacketIntegrationTest {
         byte[] request = DnsTestQuery.query("txt." + zone, 16, 0x3336);
         byte[] txt = query(request);
         assertHeader(txt, 0x3336, 0, 1, 0);
-        byte[] expected = new DnsRecord.Txt("\"hello\" \"world\"").data();
+        byte[] expected = new TxtRecord("\"hello\" \"world\"").data();
         assertArrayEquals(expected, Arrays.copyOfRange(txt, txt.length - expected.length, txt.length));
     }
 
@@ -265,13 +268,11 @@ class DnsZonePacketIntegrationTest {
     }
 
     private byte[] query(byte[] request) throws Exception {
-        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of(), List.of(source));
-        DatagramSocket listener = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
+        DnsServer server = new DnsServer(vertx, new EmbeddedDnsServer(List.of(), List.of(source)), List.of());
+        DatagramSocket listener = server.listen("127.0.0.1", 0, true)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         try {
-            listener.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            listener.handler(packet -> server.handleQuery(vertx, listener, packet.data().getBytes(),
-                    packet.sender().host(), packet.sender().port(), "127.0.0.1"));
             client.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             CompletableFuture<byte[]> received = new CompletableFuture<>();
             client.handler(packet -> received.complete(packet.data().getBytes()));

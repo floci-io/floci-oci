@@ -25,7 +25,7 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 | `FLOCI_OCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS` | – | Comma-separated browser origins (`http://localhost:3000`) that get CORS headers and preflight answers; `*` allows any origin. Empty leaves CORS off |
 | `FLOCI_OCI_TLS_ENABLED` | `false` | Serve HTTPS + HTTP on the same port |
 | `FLOCI_OCI_TLS_HTTPS_PORT` | `443` | Extra HTTPS binding for clients that assume 443 (0 disables) |
-| `FLOCI_OCI_DNS_HOST_PORT` | – | When floci-oci runs on the host, the embedded DNS server also answers on `127.0.0.1:<port>` (for example `dig @127.0.0.1 -p 5354 app.example.internal`). Ignored in a container, where it serves port 53 to the sidecars |
+| `FLOCI_OCI_DNS_HOST_PORT` | – | When floci-oci runs on the host, the embedded DNS server also answers on `127.0.0.1:<port>` (for example `dig @127.0.0.1 -p 5354 app.example.internal`). It refuses names it does not hold instead of forwarding them. Ignored in a container, where it serves port 53 to the sidecars |
 | `FLOCI_OCI_SERVICES_IDENTITY_ENABLED` | `true` | Enable/disable Identity |
 | `FLOCI_OCI_SERVICES_OBJECTSTORAGE_ENABLED` | `true` | Enable/disable Object Storage |
 | `FLOCI_OCI_SERVICES_OBJECTSTORAGE_LIFECYCLE_SWEEP_INTERVAL_SECONDS` | `60` | How often object lifecycle policies run |

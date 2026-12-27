@@ -1,7 +1,7 @@
 package io.floci.oci.services.dns;
 
+import io.floci.core.dns.DnsRecord;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.dns.DnsRecord;
 import io.netty.util.NetUtil;
 
 import java.net.Inet6Address;

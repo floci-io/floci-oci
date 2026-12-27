@@ -1,10 +1,11 @@
 package io.floci.oci.services.dns;
 
+import io.floci.core.dns.DnsRecord;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.common.dns.DnsAnswer;
-import io.floci.oci.core.common.dns.DnsRecord;
 import io.floci.oci.core.common.dns.DnsRecordSource;
+import io.floci.oci.core.common.dns.TxtRecord;
 import io.floci.oci.services.dns.model.StoredRecord;
 import io.floci.oci.services.dns.model.StoredZone;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -165,7 +166,7 @@ public class DnsZoneRecordSource implements DnsRecordSource {
                 case "AAAA" -> new DnsRecord.Address(TYPE_AAAA, record.getRdata());
                 case "CNAME" -> new DnsRecord.Cname(record.getRdata());
                 case "NS" -> new DnsRecord.Ns(record.getRdata());
-                case "TXT" -> new DnsRecord.Txt(record.getRdata());
+                case "TXT" -> new TxtRecord(record.getRdata());
                 case "SOA" -> new DnsRecord.Soa(record.getRdata());
                 default -> null;
             };

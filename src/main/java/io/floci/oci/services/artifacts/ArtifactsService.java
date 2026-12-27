@@ -1,5 +1,6 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -15,7 +16,6 @@ import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
-import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
 import io.floci.oci.services.artifacts.model.StoredDeletedImage;
@@ -89,7 +89,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     static final Duration RESTORE_WINDOW = Duration.ofHours(48);
     private static final String CONFIGURATION_KEY = "configuration";
     private static final long GIGABYTE = 1024L * 1024L * 1024L;
-    private static final String OCIR_DOMAIN = EmbeddedDnsServer.DEFAULT_SUFFIX;
+    private static final String OCIR_DOMAIN = EmulatorNamesResolver.DEFAULT_SUFFIX;
 
     private final StorageBackend<String, StoredContainerRepository> repositories;
     private final StorageBackend<String, Map<String, Object>> configurations;

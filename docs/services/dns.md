@@ -109,6 +109,7 @@ floci-oci starts resolve the records managed through the API.
 - **Only in a container:** the server starts only when floci-oci itself runs in Docker (as with
   `docker compose`). On the host, the sidecars keep Docker's resolver; set
   `FLOCI_OCI_DNS_HOST_PORT` to query the server from the host with `dig @127.0.0.1 -p <port>`.
+  That listener refuses names it does not hold instead of forwarding them.
 - **Which zones:** every `ACTIVE` zone of every tenancy, region and view, `GLOBAL` and `PRIVATE`
   alike. The most specific zone covering a name answers it. When several zones share that name, the
   oldest answers and the collision is logged at debug level. Views do not scope resolution yet.
@@ -120,6 +121,8 @@ floci-oci starts resolve the records managed through the API.
     name answers the CNAMEs and adds the SOA of the zone it ends in, so the negative-cache TTL holds.
   - Other types (MX, SRV, CAA and the rest) answer NODATA.
 - **Names outside every zone** are forwarded upstream as before.
+- **floci-oci's own names**, such as `*.localhost.floci.io`, answer A with the emulator's address. An
+  AAAA query for one that no zone holds answers with no data instead of being forwarded.
 - **Changes apply at once:** the server reads the zones on every query.
 
 ### Limits
@@ -131,7 +134,8 @@ floci-oci starts resolve the records managed through the API.
   `api/agent/drivers/docker/docker.go` builds a `HostConfig` without `Dns`, and `cookie.go` sets
   only the network mode), so functions keep Docker's resolver and do not see zone records.
 - **No wildcard records** (`*.example.com`) in resolution, and no zone transfers.
-- **UDP only:** an answer larger than 512 bytes is truncated (`TC`), and there is no TCP fallback.
+- **UDP only:** an answer can hold 512 bytes, or the size the client accepts through EDNS, up to
+  4,096. A larger one is truncated (`TC`), and there is no TCP fallback.
 
 ## RDATA normalization
 
