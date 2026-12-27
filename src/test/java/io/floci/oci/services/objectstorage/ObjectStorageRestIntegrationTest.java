@@ -225,6 +225,50 @@ class ObjectStorageRestIntegrationTest {
     }
 
     @Test
+    void getObject_range_isSatisfiedRefusedOrMalformed() {
+        String bucket = uniqueBucket("it-range");
+        createBucket(bucket);
+        String objects = "/n/" + NS + "/b/" + bucket + "/o/";
+        given().contentType("text/plain").body("ninebytes").when().put(objects + "nine").then().statusCode(200);
+        given().contentType("text/plain").body(new byte[0]).when().put(objects + "empty").then().statusCode(200);
+
+        Map<String, String> satisfied = Map.of(
+                "bytes=8-8", "bytes 8-8/9",
+                "bytes=4-", "bytes 4-8/9",
+                "bytes=-4", "bytes 5-8/9",
+                "bytes=-20", "bytes 0-8/9",
+                "bytes=0-5000000000", "bytes 0-8/9");
+        satisfied.forEach((range, contentRange) -> given().header("Range", range).when().get(objects + "nine")
+                .then().statusCode(206).header("content-range", equalTo(contentRange)));
+
+        for (String range : List.of("bytes=9-9", "bytes=9-", "bytes=5000000000-", "bytes=-0")) {
+            assertRangeRefused(objects + "nine", range, 416, "InvalidRange",
+                    "The requested range is not satisfiable: " + range);
+        }
+        for (String range : List.of("bytes=-1", "bytes=0-", "bytes=0-0")) {
+            assertRangeRefused(objects + "empty", range, 416, "InvalidRange",
+                    "The requested range is not satisfiable: " + range);
+        }
+        for (String range : List.of("bytes=5-2", "bytes=-", "bytes=a-b", "bytes=--5", "bytes=0-1,3-4")) {
+            assertRangeRefused(objects + "nine", range, 400, "InvalidParameter", "Invalid Range: " + range);
+        }
+
+        for (String name : List.of("nine", "empty")) {
+            given().when().delete(objects + name).then().statusCode(204);
+        }
+        given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
+    }
+
+    private static void assertRangeRefused(String path, String range, int status, String code, String message) {
+        given().header("Range", range).when().get(path)
+            .then().statusCode(status)
+                .header("opc-request-id", notNullValue())
+                .header("content-range", nullValue())
+                .body("code", equalTo(code))
+                .body("message", equalTo(message));
+    }
+
+    @Test
     void objectNamesWithSlashesAndListing() {
         String bucket = uniqueBucket("it-list");
         createBucket(bucket);

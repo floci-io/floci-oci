@@ -106,6 +106,15 @@ public class OciException extends RuntimeException {
         return new OciException("ObjectNotFound", message, 404);
     }
 
+    /**
+     * A byte range that holds no byte of the object. Not in Oracle's global error catalog: Oracle's Python
+     * download manager expects the 416 (oci-python-sdk DownloadConfiguration.py), and the code is the one of
+     * the S3 Compatibility API, not confirmed for the native one.
+     */
+    public static OciException invalidRange(String message) {
+        return new OciException("InvalidRange", message, 416);
+    }
+
     public static OciException bucketAlreadyExists(String message) {
         return new OciException("BucketAlreadyExists", message, 409);
     }

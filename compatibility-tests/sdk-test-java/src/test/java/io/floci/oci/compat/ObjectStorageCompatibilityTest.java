@@ -1,6 +1,7 @@
 package io.floci.oci.compat;
 
 import com.oracle.bmc.model.BmcException;
+import com.oracle.bmc.model.Range;
 import com.oracle.bmc.objectstorage.ObjectStorageClient;
 import com.oracle.bmc.objectstorage.model.BatchDeleteObjectIdentifier;
 import com.oracle.bmc.objectstorage.model.BatchDeleteObjectsDetails;
@@ -258,6 +259,42 @@ class ObjectStorageCompatibilityTest {
         }
         client.deleteBucket(DeleteBucketRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    @Test
+    void getObjectRanges() throws Exception {
+        String bucket = createBucket("sdk-range");
+        for (String name : List.of("nine", "empty")) {
+            byte[] data = name.equals("empty") ? new byte[0] : "ninebytes".getBytes(StandardCharsets.UTF_8);
+            client.putObject(PutObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name)
+                    .putObjectBody(new ByteArrayInputStream(data))
+                    .contentLength((long) data.length)
+                    .build());
+        }
+
+        GetObjectResponse tail = client.getObject(rangeOf(bucket, "nine", new Range(null, 5L)));
+        assertThat(tail.getInputStream().readAllBytes()).isEqualTo("bytes".getBytes(StandardCharsets.UTF_8));
+        assertThat(tail.getContentRange().getStartByte()).isEqualTo(4);
+
+        for (GetObjectRequest refused : List.of(rangeOf(bucket, "nine", new Range(9L, 9L)),
+                rangeOf(bucket, "empty", new Range(null, 1L)))) {
+            assertThatThrownBy(() -> client.getObject(refused))
+                    .isInstanceOfSatisfying(BmcException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(416));
+        }
+
+        for (String name : List.of("nine", "empty")) {
+            client.deleteObject(DeleteObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name).build());
+        }
+        client.deleteBucket(DeleteBucketRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    private static GetObjectRequest rangeOf(String bucket, String object, Range range) {
+        return GetObjectRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).objectName(object).range(range).build();
     }
 
     @Test
