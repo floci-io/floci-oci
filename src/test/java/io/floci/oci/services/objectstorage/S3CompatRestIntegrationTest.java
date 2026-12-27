@@ -126,7 +126,8 @@ class S3CompatRestIntegrationTest {
             .then().statusCode(200).extract().header("ETag");
 
         s3().when().get("/" + bucket + "/big.bin?uploadId=" + uploadId)
-            .then().statusCode(200).body("ListPartsResult.Part.PartNumber", contains("1", "2"));
+            .then().statusCode(200).body("ListPartsResult.Part.PartNumber", contains("1", "2"))
+                .body("ListPartsResult.Part.ETag", contains(etag1, etag2));
 
         String complete = "<CompleteMultipartUpload>"
                 + "<Part><PartNumber>1</PartNumber><ETag>" + etag1 + "</ETag></Part>"
