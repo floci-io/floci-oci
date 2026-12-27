@@ -136,6 +136,14 @@ public class OciException extends RuntimeException {
         return new OciException("LifecyclePolicyNotFound", message, 404);
     }
 
+    /**
+     * An unknown multipart upload. Not in Oracle's global error catalog: the code is the one real OCI sent for
+     * ListMultipartUploadParts (oci-cli object_storage_multipart_test_resume_with_unknown_upload_id.yml).
+     */
+    public static OciException uploadNotFound(String message) {
+        return new OciException("UploadNotFound", message, 404);
+    }
+
     /** A replication policy conflicts with another: the real code for a second policy on one source bucket. */
     public static OciException replicationPolicyConflict(String message) {
         return new OciException("ReplicationPolicyConflict", message, 409);

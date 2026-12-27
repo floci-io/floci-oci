@@ -11,7 +11,7 @@ OCI Object Storage — unversioned paths under `/n/{namespace}/b/{bucket}/o/{obj
 | Objects | Put (Content-MD5 check, `opc-meta-*`, conditional headers), Get (Range → 206), Head, Delete; `versionId` on Get, Head and Delete |
 | Listing | ListObjects with `prefix`/`start`/`startAfter`/`end`/`delimiter`/`limit`/`fields`, `nextStartWith` truncation; ListObjectVersions (`/objectversions`), paged with `opc-next-page` |
 | Actions | RenameObject; CopyObject (`sourceVersionId`, async, work request, terminal status `COMPLETED`); BatchDeleteObjects (per-object success/failure results, optional per-entry `ifMatch`, `isSkipDeletedResult`) |
-| Multipart | CreateMultipartUpload, UploadPart, Commit, Abort, List |
+| Multipart | CreateMultipartUpload, UploadPart, Commit, Abort, List, ListMultipartUploadParts (paged with `opc-next-page`) |
 | Pre-authenticated requests | Create, Get, List, Delete; anonymous data path via `/p/{token}/…` |
 | Lifecycle policies | PutObjectLifecyclePolicy, GetObjectLifecyclePolicy, DeleteObjectLifecyclePolicy (`/l`); see [below](#lifecycle-policies) |
 | Replication | CreateReplicationPolicy, GetReplicationPolicy, ListReplicationPolicies, DeleteReplicationPolicy, ListReplicationSources, MakeBucketWritable |
