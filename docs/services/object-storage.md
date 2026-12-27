@@ -53,6 +53,9 @@ oci os object get $E --namespace floci-local --bucket-name demo \
   must exist in that region and the copy lands there. The copy completes immediately; its work
   request (`COMPLETED`) is read from the source region.
 - `Content-MD5` is verified on upload; `opc-content-md5` is returned.
+- A `Range` that holds no byte of the object, such as one that starts past its end or any range of an
+  empty object, answers `416 InvalidRange`. The code is not confirmed against a real tenancy. A malformed
+  range answers `400 InvalidParameter`.
 - Buckets emit `createbucket`, `updatebucket` and `deletebucket` events, and objects emit
   `createobject`, `updateobject` and `deleteobject` on buckets created or updated with
   `objectEventsEnabled: true`. Rules in [Events](events.md) deliver them to Functions and Streaming.
