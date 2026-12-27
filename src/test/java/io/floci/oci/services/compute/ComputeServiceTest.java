@@ -101,7 +101,7 @@ class ComputeServiceTest {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments, images,
                 config, null,
                 workRequests, withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, Runnable::run);
+                ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, Runnable::run);
     }
 
     private static Map<String, Object> details() {
@@ -750,7 +750,7 @@ class ComputeServiceTest {
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                     volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                    ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
+                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptInterrupted = new CountDownLatch(1);
             when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
@@ -793,7 +793,7 @@ class ComputeServiceTest {
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                     volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                    ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock, pool);
+                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptEnded = new CountDownLatch(1);
             when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
@@ -992,7 +992,7 @@ class ComputeServiceTest {
         List<Runnable> queued = new ArrayList<>();
         ComputeService queuedService = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments,
                 volumes, volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config),
-                network, vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(),
+                network, vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(),
                 clock, queued::add);
         doThrow(new IllegalStateException("Minimum memory limit allowed is 6MB")).when(manager).resize(any(), anyMap());
 
@@ -1015,7 +1015,7 @@ class ComputeServiceTest {
     private ComputeService queued(List<Runnable> queue) {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments,
                 images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
-                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
                 queue::add);
     }
 
@@ -1092,7 +1092,7 @@ class ComputeServiceTest {
         }).when(watched).finish(anyString(), anyString(), anyString(), eq("SUCCEEDED"));
         ComputeService service = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, watched, manager, OciContext.fromConfig(config), network,
-                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
                 Runnable::run);
 
         String workRequestId = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
@@ -1313,7 +1313,7 @@ class ComputeServiceTest {
         StoredImage image = real.createImage(imageDetails(source.getId())).image();
         ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
-                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
                 task -> { });
         StoredInstance launching = stalled.launch(launchFrom(image.getId())).instance();
         assertEquals("PROVISIONING", launching.getLifecycleState());
@@ -1334,7 +1334,7 @@ class ComputeServiceTest {
         StoredInstance source = real.launch(details()).instance();
         ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
-                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), (tenancy, region, task) -> task.run(), clock,
+                vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
                 task -> { });
         ComputeService.ImageChange created = stalled.createImage(imageDetails(source.getId()));
         assertEquals("PROVISIONING", created.image().getLifecycleState());
