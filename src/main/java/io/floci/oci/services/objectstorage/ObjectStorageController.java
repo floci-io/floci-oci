@@ -765,7 +765,7 @@ public class ObjectStorageController {
     private static Map<String, Object> partSummary(int partNumber, StoredMultipartUpload.Part part) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("etag", part.getEtag());
-        summary.put("md5", ObjectStorageService.md5Base64(part.getData()));
+        summary.put("md5", ObjectStorageService.partMd5(part));
         summary.put("size", part.getData().length);
         summary.put("partNumber", partNumber);
         return summary;

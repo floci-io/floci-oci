@@ -791,9 +791,10 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             // Changed on a copy: a save that fails keeps the stored upload without the part.
             StoredMultipartUpload u = new StoredMultipartUpload(getUpload(bucketName, uploadId, objectName));
             String etag = Etags.newEtag();
-            u.getParts().put(partNum, new StoredMultipartUpload.Part(etag, data));
+            String md5 = md5Base64(data);
+            u.getParts().put(partNum, new StoredMultipartUpload.Part(etag, md5, data));
             uploads.put(uploadKey(bucketName, uploadId), u);
-            return new UploadedPart(etag, md5Base64(data));
+            return new UploadedPart(etag, md5);
         });
     }
 
@@ -1255,6 +1256,11 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("MD5 unavailable", e);
         }
+    }
+
+    /** The part's base64 MD5, computed from its data when it was stored without one. */
+    static String partMd5(StoredMultipartUpload.Part part) {
+        return part.getMd5() != null ? part.getMd5() : md5Base64(part.getData());
     }
 
     static String multipartMd5(List<byte[]> partsInOrder) {
