@@ -868,6 +868,16 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
                 .toList();
     }
 
+    /** The parts uploaded so far, by part number. */
+    public List<Map.Entry<Integer, StoredMultipartUpload.Part>> listMultipartUploadParts(
+            String namespaceName, String bucketName, String objectName, String uploadId) {
+        getBucket(namespaceName, bucketName);
+        StoredMultipartUpload upload = uploads.get(uploadKey(bucketName, uploadId))
+                .filter(u -> u.getObject().equals(objectName))
+                .orElseThrow(() -> OciException.uploadNotFound("No such upload"));
+        return upload.getParts().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
+    }
+
     StoredMultipartUpload getUpload(String bucketName, String uploadId, String objectName) {
         StoredMultipartUpload u = uploads.get(uploadKey(bucketName, uploadId))
                 .orElseThrow(() -> OciException.notAuthorizedOrNotFound(

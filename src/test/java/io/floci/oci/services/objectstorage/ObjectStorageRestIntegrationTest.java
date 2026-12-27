@@ -5,6 +5,8 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestRegions;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -428,6 +430,56 @@ class ObjectStorageRestIntegrationTest {
                 .header("opc-multipart-md5", nullValue());
 
         given().when().delete("/n/" + NS + "/b/" + bucket + "/o/assembled.bin").then().statusCode(204);
+        given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
+    }
+
+    @Test
+    void listMultipartUploadParts_pagesByPartNumberAndRefusesAnUnknownUpload() {
+        String bucket = uniqueBucket("it-parts");
+        createBucket(bucket);
+        String path = "/n/" + NS + "/b/" + bucket + "/u/dir/big.bin";
+        String uploadId = given().contentType("application/json").body(Map.of("object", "dir/big.bin"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/u")
+            .then().statusCode(200).extract().path("uploadId");
+
+        given().queryParam("uploadId", uploadId).when().get(path)
+            .then().statusCode(200).header("opc-request-id", notNullValue()).body("$", hasSize(0));
+
+        for (int number : List.of(10, 2, 1)) {
+            given().contentType("application/octet-stream").body("part".getBytes())
+                .queryParam("uploadId", uploadId).queryParam("uploadPartNum", number)
+                .when().put(path).then().statusCode(200);
+        }
+        ExtractableResponse<Response> replaced = given()
+                .contentType("application/octet-stream").body("hello ".getBytes())
+                .queryParam("uploadId", uploadId).queryParam("uploadPartNum", 1)
+            .when().put(path).then().statusCode(200).extract();
+
+        String nextPage = given().queryParam("uploadId", uploadId).queryParam("limit", 2).when().get(path)
+            .then().statusCode(200)
+                .body("partNumber", equalTo(List.of(1, 2)))
+                .body("[0]", equalTo(Map.of("etag", replaced.header("etag"),
+                        "md5", replaced.header("opc-content-md5"), "size", 6, "partNumber", 1)))
+                .header("opc-next-page", notNullValue())
+                .extract().header("opc-next-page");
+        given().queryParam("uploadId", uploadId).queryParam("limit", 2).queryParam("page", nextPage)
+            .when().get(path)
+            .then().statusCode(200)
+                .body("partNumber", equalTo(List.of(10)))
+                .header("opc-next-page", nullValue());
+
+        given().when().get(path)
+            .then().statusCode(400).body("code", equalTo("MissingParameter"));
+        given().queryParam("uploadId", "UNKNOWN_UPLOAD_ID").when().get(path)
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("UploadNotFound")).body("message", equalTo("No such upload"));
+        given().queryParam("uploadId", uploadId).when().get("/n/" + NS + "/b/" + bucket + "/u/other.bin")
+            .then().statusCode(404).body("code", equalTo("UploadNotFound"));
+
+        given().queryParam("uploadId", uploadId).when().delete(path).then().statusCode(204);
+        given().queryParam("uploadId", uploadId).when().get(path)
+            .then().statusCode(404).body("code", equalTo("UploadNotFound"));
         given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
     }
 

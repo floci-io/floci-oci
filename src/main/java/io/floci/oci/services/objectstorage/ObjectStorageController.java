@@ -469,6 +469,28 @@ public class ObjectStorageController {
         return builder.build();
     }
 
+    @GET
+    @Path("/n/{namespaceName}/b/{bucketName}/u/{objectName:.+}")
+    public Response listMultipartUploadParts(@PathParam("namespaceName") String namespaceName,
+                                             @PathParam("bucketName") String bucketName,
+                                             @PathParam("objectName") String objectName,
+                                             @QueryParam("uploadId") String uploadId,
+                                             @QueryParam("limit") Integer limit,
+                                             @QueryParam("page") String page) {
+        if (uploadId == null) {
+            throw OciException.missingParameter("uploadId is required");
+        }
+        OciPage.Page<Map.Entry<Integer, StoredMultipartUpload.Part>> result = OciPage.paginate(
+                service.listMultipartUploadParts(namespaceName, bucketName, objectName, uploadId), limit, page);
+        Response.ResponseBuilder builder = Response.ok(result.items().stream()
+                .map(part -> partSummary(part.getKey(), part.getValue()))
+                .toList());
+        if (result.hasNextPage()) {
+            builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
+        }
+        return builder.build();
+    }
+
     // ── Pre-authenticated requests (management plane) ──────────────────────────
 
     @POST
@@ -725,6 +747,15 @@ public class ObjectStorageController {
         } catch (NumberFormatException e) {
             throw OciException.invalidParameter("Invalid Range: " + range);
         }
+    }
+
+    private static Map<String, Object> partSummary(int partNumber, StoredMultipartUpload.Part part) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("etag", part.getEtag());
+        summary.put("md5", ObjectStorageService.md5Base64(part.getData()));
+        summary.put("size", part.getData().length);
+        summary.put("partNumber", partNumber);
+        return summary;
     }
 
     private static Map<String, Object> bucketSummary(StoredBucket b) {

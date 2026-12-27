@@ -14,6 +14,7 @@ import com.oracle.bmc.objectstorage.model.CreatePreauthenticatedRequestDetails;
 import com.oracle.bmc.objectstorage.model.CreateReplicationPolicyDetails;
 import com.oracle.bmc.objectstorage.model.DeletedObjectResult;
 import com.oracle.bmc.objectstorage.model.FailedObjectResult;
+import com.oracle.bmc.objectstorage.model.MultipartUploadPartSummary;
 import com.oracle.bmc.objectstorage.model.PreauthenticatedRequest;
 import com.oracle.bmc.objectstorage.model.RenameObjectDetails;
 import com.oracle.bmc.objectstorage.model.ReplicationPolicy;
@@ -36,6 +37,7 @@ import com.oracle.bmc.objectstorage.requests.GetObjectRequest;
 import com.oracle.bmc.objectstorage.requests.GetReplicationPolicyRequest;
 import com.oracle.bmc.objectstorage.requests.GetWorkRequestRequest;
 import com.oracle.bmc.objectstorage.requests.HeadObjectRequest;
+import com.oracle.bmc.objectstorage.requests.ListMultipartUploadPartsRequest;
 import com.oracle.bmc.objectstorage.requests.ListObjectsRequest;
 import com.oracle.bmc.objectstorage.requests.ListReplicationPoliciesRequest;
 import com.oracle.bmc.objectstorage.requests.ListReplicationSourcesRequest;
@@ -44,6 +46,7 @@ import com.oracle.bmc.objectstorage.requests.PutObjectRequest;
 import com.oracle.bmc.objectstorage.requests.RenameObjectRequest;
 import com.oracle.bmc.objectstorage.requests.UploadPartRequest;
 import com.oracle.bmc.objectstorage.responses.GetObjectResponse;
+import com.oracle.bmc.objectstorage.responses.ListMultipartUploadPartsResponse;
 import com.oracle.bmc.objectstorage.responses.UploadPartResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -337,6 +340,21 @@ class ObjectStorageCompatibilityTest {
                 .uploadPartBody(new ByteArrayInputStream(part2))
                 .contentLength((long) part2.length)
                 .build());
+
+        ListMultipartUploadPartsResponse firstPage = client.listMultipartUploadParts(
+                ListMultipartUploadPartsRequest.builder()
+                        .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")
+                        .uploadId(upload.getUploadId()).limit(1).build());
+        assertThat(firstPage.getOpcNextPage()).isNotBlank();
+        assertThat(client.getPaginators().listMultipartUploadPartsRecordIterator(
+                ListMultipartUploadPartsRequest.builder()
+                        .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")
+                        .uploadId(upload.getUploadId()).limit(1).build()))
+                .extracting(MultipartUploadPartSummary::getPartNumber, MultipartUploadPartSummary::getEtag,
+                        MultipartUploadPartSummary::getMd5, MultipartUploadPartSummary::getSize)
+                .containsExactly(
+                        tuple(1, up1.getETag(), up1.getOpcContentMd5(), (long) part1.length),
+                        tuple(2, up2.getETag(), up2.getOpcContentMd5(), (long) part2.length));
 
         String committedMd5 = client.commitMultipartUpload(CommitMultipartUploadRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")
