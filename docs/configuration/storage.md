@@ -15,7 +15,8 @@ Persistent state is written under `floci-oci.storage.persistent-path` (default `
 
 When a store cannot write its file during a request (a full disk, a read-only volume), the request
 answers `500 InternalServerError` in the usual OCI error shape, with an `opc-request-id`; on the OCIR
-registry protocol (`/v2/*`) it is a registry error with the code `UNKNOWN`. The file path and the cause
+registry protocol (`/v2/*`) it is a registry error with the code `UNKNOWN`, and on the S3 Compatibility
+API it is an S3 `InternalError`. The file path and the cause
 are logged, never returned. This covers writes made while the request runs: a write that happens
 after the response, such as the periodic flush in `hybrid` mode, cannot change a response already sent.
 Whether a client retries the 500 depends on its SDK and retry policy (the OCI SDKs' default policies
