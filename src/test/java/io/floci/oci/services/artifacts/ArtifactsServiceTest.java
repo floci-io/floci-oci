@@ -1,5 +1,6 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ContainerImageResolver.ImageUnavailableException;
@@ -34,6 +35,7 @@ class ArtifactsServiceTest {
     private ArtifactsService service;
     private EmulatorConfig config;
     private ObjectStorageService objectStorage;
+    private DockerHostResolver dockerHostResolver;
 
     @BeforeEach
     void setUp() {
@@ -44,6 +46,7 @@ class ArtifactsServiceTest {
         lenient().when(config.services().artifacts().mock()).thenReturn(true);
         lenient().when(config.services().artifacts().enabled()).thenReturn(true);
         objectStorage = mock(ObjectStorageService.class);
+        dockerHostResolver = mock(DockerHostResolver.class);
         lenient().when(objectStorage.namespaceOf(anyString())).thenReturn("testns");
         service = new ArtifactsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, objectStorage);
     }
@@ -232,7 +235,8 @@ class ArtifactsServiceTest {
 
     private ArtifactsService withRegistry(ArtifactsRegistryManager registry) {
         when(config.services().artifacts().mock()).thenReturn(false);
-        return new ArtifactsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, objectStorage, registry);
+        return new ArtifactsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, objectStorage, registry,
+                dockerHostResolver);
     }
 
     @Test
@@ -255,7 +259,7 @@ class ArtifactsServiceTest {
         when(config.services().artifacts().mock()).thenReturn(false);
         InMemoryStorage<String, StoredContainerRepository> repositories = new InMemoryStorage<>();
         ArtifactsService real = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage,
-                registry);
+                registry, dockerHostResolver);
         StoredContainerRepository repository = repository("repo", "2026-01-01T00:00:00Z");
         repository.setDisplayName("project/app");
         repository.getHiddenTags().put("v1", "sha256:aaa");
@@ -306,9 +310,9 @@ class ArtifactsServiceTest {
     }
 
     @Test
-    void registryMirrorRoutesEveryLocalOcirHostOfTheRegionToTheSidecar() {
+    void registryMirrorRoutesEveryLocalOcirHostOfTheRegionToFlociOci() {
         ArtifactsRegistryManager registry = mock(ArtifactsRegistryManager.class);
-        when(registry.sidecarEndpoint()).thenReturn("host.docker.internal:5201");
+        when(dockerHostResolver.resolve()).thenReturn("host.docker.internal");
         when(config.port()).thenReturn(4599);
         ArtifactsService real = withRegistry(registry);
 
@@ -319,8 +323,7 @@ class ArtifactsServiceTest {
                 "us-ashburn-1.ocir.localhost.floci.io", "us-ashburn-1.ocir.localhost.floci.io:4599",
                 "ocir.us-ashburn-1.oci.localhost.floci.io", "ocir.us-ashburn-1.oci.localhost.floci.io:4599"),
                 mirror.hosts());
-        assertEquals("http://host.docker.internal:5201", mirror.endpoint());
-        assertEquals("iad/", mirror.pathPrefix());
+        assertEquals("http://host.docker.internal:4599", mirror.endpoint());
         for (String host : mirror.hosts()) {
             assertEquals("us-ashburn-1", OcirHosts.regionOf(host).orElseThrow(), host);
         }
@@ -331,7 +334,7 @@ class ArtifactsServiceTest {
     @Test
     void registryMirrorAlsoCoversTheConfiguredHostname() {
         ArtifactsRegistryManager registry = mock(ArtifactsRegistryManager.class);
-        when(registry.sidecarEndpoint()).thenReturn("172.18.0.4:5000");
+        when(dockerHostResolver.resolve()).thenReturn("172.18.0.3");
         when(config.port()).thenReturn(4599);
         when(config.hostname()).thenReturn(Optional.of("floci-oci"));
         ArtifactsService real = withRegistry(registry);
@@ -341,8 +344,7 @@ class ArtifactsServiceTest {
         assertTrue(mirror.hosts().contains("phx.ocir.floci-oci:4599"));
         assertTrue(mirror.hosts().contains("phx.ocir.localhost.floci.io"));
         assertEquals(12, mirror.hosts().size());
-        assertEquals("http://172.18.0.4:5000", mirror.endpoint());
-        assertEquals("phx/", mirror.pathPrefix());
+        assertEquals("http://172.18.0.3:4599", mirror.endpoint());
     }
 
     @Test

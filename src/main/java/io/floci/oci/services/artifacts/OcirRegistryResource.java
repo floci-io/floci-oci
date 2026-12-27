@@ -60,7 +60,8 @@ import java.util.regex.Pattern;
  * <p>Requests are only served for a Host with an {@code ocir} label, such as
  * {@code iad.ocir.localhost.floci.io:4599} (resolves to 127.0.0.1, which Docker treats as an
  * insecure registry, so no TLS setup is needed). Login is a Bearer challenge answered by the token
- * endpoint; {@link OcirLogin} decides who gets a token and which tokens the registry accepts.
+ * endpoint; {@link OcirLogin} decides who gets a token and which tokens the registry accepts. OKE
+ * nodes pull through here as a containerd mirror instead ({@link #mirroredRegion}).
  */
 @Path("/")
 @ApplicationScoped
@@ -158,7 +159,7 @@ public class OcirRegistryResource {
 
     private Response handle(String method, String rawPath, HttpHeaders headers, UriInfo uri, InputStream body) {
         String host = Optional.ofNullable(headers.getHeaderString("Host")).orElse("");
-        Optional<String> region = OcirHosts.regionOf(host);
+        Optional<String> region = OcirHosts.regionOf(host).or(() -> mirroredRegion(method, uri));
         if (region.isEmpty()) {
             throw OciException.notAuthorizedOrNotFound("No registry is served at " + host);
         }
@@ -258,6 +259,18 @@ public class OcirRegistryResource {
             LOG.warnv("OCIR request to {0} failed: {1}", target, e.getMessage());
             return registryError(502, "UNAVAILABLE", "the registry is unavailable: " + e.getMessage());
         }
+    }
+
+    /**
+     * The region of a pull that reached floci-oci as a registry mirror: the containerd in an OKE
+     * sidecar calls it by its address on the Docker host and names the registry the image reference
+     * gave in the {@code ns} query parameter. Mirrors are for reads only. The parameter grants nothing:
+     * the node logs in like any client, with its cluster's secret.
+     */
+    private static Optional<String> mirroredRegion(String method, UriInfo uri) {
+        String registryHost = uri.getQueryParameters().getFirst("ns");
+        boolean read = "GET".equals(method) || "HEAD".equals(method);
+        return read && registryHost != null ? OcirHosts.regionOf(registryHost) : Optional.empty();
     }
 
     /** {@link ArtifactsService#deletedReference} for a pushed manifest; one that is not JSON is left to the registry. */

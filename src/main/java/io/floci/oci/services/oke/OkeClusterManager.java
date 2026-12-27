@@ -20,6 +20,9 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HexFormat;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
@@ -109,7 +112,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      * and exits at once, so {@link #buildCmd} always supplies {@code server}. Values travel as env
      * vars so nothing from the cluster record is ever interpolated into the script. When
      * {@link #REGISTRIES_ENV} is set, its value becomes k3s's {@code registries.yaml}, which k3s
-     * reads at startup and which routes the local OCIR hosts to the registry sidecar. Only the
+     * reads at startup and which routes the local OCIR hosts to floci-oci's registry endpoint. Only the
      * container's first start writes it: {@link #registryMirrorMoved()} rewrites the file in place
      * and restarts the container, and the env, fixed at create, must not undo that.
      */
@@ -237,7 +240,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
         // volume only when it was confirmed absent before this start created it.
         boolean createdVolume = false;
         try {
-            String registries = registriesYaml(clusterRegion(cluster));
+            String registries = registriesYaml(cluster);
             boolean adopted = lifecycleManager.isContainerRunning(containerName)
                     && createdForThisCluster(containerName, cluster, registries)
                     && mirrorsToCurrentRegistry(containerName, registries);
@@ -424,14 +427,16 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
     }
 
     /**
-     * The k3s {@code registries.yaml} that sends pulls of the local OCIR hosts for {@code region} to
-     * the registry sidecar over plain HTTP, rewriting {@code <namespace>/<repo>} to the
-     * {@code <region code>/<namespace>/<repo>} path the registry stores it under (k3s private
-     * registry configuration: mirrors with an endpoint list and a rewrite map). {@code null} when
+     * The k3s {@code registries.yaml} that sends pulls of the local OCIR hosts for the cluster's region to
+     * floci-oci's registry endpoint over plain HTTP (k3s private registry configuration: mirrors
+     * with an endpoint list). containerd names the host it stands in for in the {@code ns} query
+     * parameter, which gives the endpoint the region, and logs in with the cluster's own secret, so
+     * pods need no image pull secret. {@code null} when
      * there is no local registry, or when it could not be started: the cluster then runs without the
      * mirror rather than failing.
      */
-    String registriesYaml(String region) {
+    String registriesYaml(StoredOkeCluster cluster) {
+        String region = clusterRegion(cluster);
         Optional<RegistryMirror> mirror;
         try {
             mirror = registryMirrors.apply(region);
@@ -446,11 +451,30 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
         for (String host : mirror.get().hosts()) {
             yaml.append("  \"").append(host).append("\":\n")
                     .append("    endpoint:\n")
-                    .append("      - \"").append(mirror.get().endpoint()).append("\"\n")
-                    .append("    rewrite:\n")
-                    .append("      \"^(.*)$\": \"").append(mirror.get().pathPrefix()).append("$1\"\n");
+                    .append("      - \"").append(mirror.get().endpoint()).append("\"\n");
         }
+        yaml.append("configs:\n")
+                .append("  \"").append(URI.create(mirror.get().endpoint()).getAuthority()).append("\":\n")
+                .append("    auth:\n")
+                .append("      username: \"").append(cluster.getTenancyId()).append('/').append(cluster.getId())
+                .append("\"\n")
+                .append("      password: \"").append(mirrorSecret(cluster)).append("\"\n");
         return yaml.toString();
+    }
+
+    /**
+     * What the cluster's nodes log in to the local OCIR with. Derived from the cluster's API token, so
+     * it outlives a floci-oci restart without being stored, and does not give that token away.
+     */
+    static String mirrorSecret(StoredOkeCluster cluster) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(cluster.getApiToken().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(
+                    mac.doFinal(("ocir-mirror:" + cluster.getId()).getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 unavailable", e);
+        }
     }
 
     /** Whether the cluster's sidecar container is running. */
@@ -741,7 +765,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      */
     private void refreshRegistryMirror(ActiveClusterRef ref) {
         String clusterId = ref.cluster().getId();
-        String registries = registriesYaml(clusterRegion(ref.cluster()));
+        String registries = registriesYaml(ref.cluster());
         MirrorRefresh refresh = mirrorRefresh(ref.containerName(), registries);
         if (refresh == MirrorRefresh.NONE) {
             LOG.debugv("k3s sidecar {0} needs no OCIR mirror refresh", ref.containerName());

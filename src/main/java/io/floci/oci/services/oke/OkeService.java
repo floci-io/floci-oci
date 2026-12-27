@@ -12,6 +12,7 @@ import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.RegistryMirrorLogin;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -28,6 +29,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -48,7 +51,7 @@ import java.util.stream.Stream;
  * Business logic service for OCI Container Engine for Kubernetes (OKE) API emulation.
  */
 @ApplicationScoped
-public class OkeService implements Resettable, CompartmentUsage, NetworkUsage {
+public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, RegistryMirrorLogin {
 
     private static final Logger LOG = Logger.getLogger(OkeService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -334,6 +337,17 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage {
      */
     Optional<StoredOkeCluster> findCluster(String owner, String clusterId) {
         return TenancyAwareStorageBackend.findInTenancy(clusters, owner, clusterId);
+    }
+
+    /** A cluster's nodes log in to the local OCIR with {@link OkeClusterManager#mirrorSecret}. */
+    @Override
+    public boolean accepts(String tenancyId, String clusterId, String secret) {
+        return findCluster(tenancyId, clusterId)
+                .filter(cluster -> cluster.getApiToken() != null && !cluster.getApiToken().isBlank())
+                .map(cluster -> MessageDigest.isEqual(
+                        OkeClusterManager.mirrorSecret(cluster).getBytes(StandardCharsets.UTF_8),
+                        secret.getBytes(StandardCharsets.UTF_8)))
+                .orElse(false);
     }
 
     /** Stores a cluster in the partition of the tenancy and region it was created in. */

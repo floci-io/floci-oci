@@ -182,4 +182,18 @@ class ArtifactsRestIntegrationTest {
         given().when().get("/20180419/docker/token")
             .then().statusCode(200).body("token", notNullValue()).body("access_token", notNullValue());
     }
+
+    @Test
+    void aMirrorPullIsServedForTheRegistryItNamesAndOnlyForReads() {
+        String manifest = "/v2/floci-local/app/manifests/v1";
+        given().header("Host", "host.docker.internal:4599").queryParam("ns", "iad.ocir.localhost.floci.io:4599")
+            .when().get(manifest)
+            .then().statusCode(503).body("errors[0].code", equalTo("UNAVAILABLE"));
+        given().header("Host", "host.docker.internal:4599").queryParam("ns", "docker.io")
+            .when().get(manifest)
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().header("Host", "host.docker.internal:4599").queryParam("ns", "iad.ocir.localhost.floci.io:4599")
+            .when().delete(manifest)
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+    }
 }
