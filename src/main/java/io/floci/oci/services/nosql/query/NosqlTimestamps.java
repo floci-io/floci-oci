@@ -16,7 +16,8 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * TIMESTAMP values. A row keeps the ISO 8601 text it was written with, and one instant has many
+ * TIMESTAMP values. A row keeps the ISO 8601 text it was written with unless its column keeps fewer
+ * fractional digits ({@link #toPrecision}), and one instant has many
  * spellings ({@code 2026-01-01}, {@code 2026-01-01T00:00:00Z}, {@code 2026-01-01T02:00:00.000+02:00}),
  * so keys and comparisons go by the instant a text names.
  */
@@ -30,6 +31,9 @@ public final class NosqlTimestamps {
             .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME).optionalStart().parseLenient().appendOffsetId()
             .parseStrict().optionalEnd().toFormatter(Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT).withChronology(IsoChronology.INSTANCE);
+
+    /** The latest TIMESTAMP, Oracle's {@code max} in nosql-java-sdk {@code TimestampTest}. */
+    private static final Instant MAX = Instant.parse("9999-12-31T23:59:59.999999999Z");
 
     private NosqlTimestamps() {
     }
@@ -61,7 +65,8 @@ public final class NosqlTimestamps {
 
     /**
      * {@code instant} with {@code precision} fractional digits, rounded half up, as Oracle's driver tests
-     * expect of a TIMESTAMP(p) column (nosql-java-sdk {@code TimestampTest.roundUp}).
+     * expect of a TIMESTAMP(p) column (nosql-java-sdk {@code TimestampTest.roundUp}). One that would pass
+     * the latest TIMESTAMP is truncated instead, as there.
      */
     public static Instant round(Instant instant, int precision) {
         long unit = 1;
@@ -69,6 +74,25 @@ public final class NosqlTimestamps {
             unit *= 10;
         }
         long excess = instant.getLong(ChronoField.NANO_OF_SECOND) % unit;
-        return instant.plusNanos(excess * 2 >= unit && excess > 0 ? unit - excess : -excess);
+        Instant truncated = instant.minusNanos(excess);
+        if (excess == 0 || excess * 2 < unit) {
+            return truncated;
+        }
+        Instant up = truncated.plusNanos(unit);
+        return up.isAfter(MAX) ? truncated : up;
+    }
+
+    /**
+     * {@code text} as a TIMESTAMP(precision) column stores it: unchanged when the column can hold its
+     * instant or it is not a timestamp, else the rounded instant in UTC with {@code precision} digits.
+     */
+    public static String toPrecision(String text, int precision) {
+        Optional<Instant> instant = parse(text);
+        if (instant.isEmpty()) {
+            return text;
+        }
+        Instant rounded = round(instant.get(), precision);
+        return rounded.equals(instant.get()) ? text
+                : new DateTimeFormatterBuilder().appendInstant(precision).toFormatter(Locale.ROOT).format(rounded);
     }
 }

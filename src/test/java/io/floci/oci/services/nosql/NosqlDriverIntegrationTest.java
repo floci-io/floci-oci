@@ -210,7 +210,7 @@ class NosqlDriverIntegrationTest {
                 + " ts TIMESTAMP(3), data BINARY, PRIMARY KEY (id))");
 
         MapValue row = user(1, "ana").put("big", 1L << 40)
-                .put("ts", new TimestampValue("2026-01-02T03:04:05.678Z"))
+                .put("ts", new TimestampValue("2026-01-02T03:04:05.6775Z"))
                 .put("data", new byte[] {1, 2, 3})
                 .putFromJson("info", "{\"city\":\"Lima\",\"tags\":[1,2],\"none\":null}", null);
         PutResult first = put(handle, name, row);
@@ -224,6 +224,7 @@ class NosqlDriverIntegrationTest {
         assertTrue(got.getValue().get("info").asMap().get("none").isJsonNull());
         assertArrayEquals(new byte[] {1, 2, 3}, got.getValue().getBinary("data"));
         assertTrue(got.getValue().get("ts").isTimestamp());
+        assertEquals(new TimestampValue("2026-01-02T03:04:05.678Z"), got.getValue().get("ts"));
         assertArrayEquals(first.getVersion().getBytes(), got.getVersion().getBytes());
         assertTrue(got.getModificationTime() > 0);
 
