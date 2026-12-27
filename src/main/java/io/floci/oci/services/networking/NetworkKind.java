@@ -18,6 +18,9 @@ public enum NetworkKind {
     SECURITY_LIST("securityLists", "securitylist"),
     NETWORK_SECURITY_GROUP("networkSecurityGroups", "networksecuritygroup"),
     DHCP_OPTIONS("dhcps", "dhcpoptions"),
+    DRG("drgs", "drg"),
+    /** Not in {@link #COLLECTIONS}: a create carries no compartmentId and a list has filters of its own. */
+    DRG_ATTACHMENT("drgAttachments", "drgattachment"),
     /** Not in {@link #COLLECTIONS}: VNICs are created by the services that attach them, never by CRUD. */
     VNIC("vnics", "vnic"),
     /**
@@ -29,7 +32,7 @@ public enum NetworkKind {
     /** The JAX-RS path regex matching every collection, for one generic CRUD resource. */
     public static final String COLLECTIONS =
             "vcns|subnets|internetGateways|natGateways|serviceGateways|routeTables|securityLists"
-                    + "|networkSecurityGroups|dhcps";
+                    + "|networkSecurityGroups|dhcps|drgs";
 
     private final String collection;
     private final String ocidType;
@@ -47,9 +50,9 @@ public enum NetworkKind {
         return ocidType;
     }
 
-    /** VCN and subnet compartment moves are asynchronous and return {@code opc-work-request-id}. */
+    /** VCN, subnet and DRG compartment moves are asynchronous and return {@code opc-work-request-id}. */
     public boolean compartmentMoveIsWorkRequest() {
-        return this == VCN || this == SUBNET;
+        return this == VCN || this == SUBNET || this == DRG;
     }
 
     public static Optional<NetworkKind> byCollection(String collection) {
