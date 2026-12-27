@@ -249,7 +249,11 @@ public class ComputeController {
             }
             StoredVolume volume = service.createVolume(body);
             if (backupPolicyId != null) {
-                backupPolicies.assign(Map.of("assetId", volume.getId(), "policyId", backupPolicyId));
+                try {
+                    backupPolicies.assign(Map.of("assetId", volume.getId(), "policyId", backupPolicyId));
+                } catch (RuntimeException e) {
+                    throw service.undoingCreate(volume, e);
+                }
             }
             // An activated volume is still hydrating when OCI answers its create; with no data to
             // copy, hydration finishes at once, so only this answer says so.

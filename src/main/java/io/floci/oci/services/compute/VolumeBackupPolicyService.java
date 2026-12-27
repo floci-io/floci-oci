@@ -81,7 +81,8 @@ public class VolumeBackupPolicyService implements Resettable {
 
     /**
      * CreateVolumeBackupPolicyAssignment. A volume has at most one policy: assigning one silently
-     * unassigns the one before, and assigning the same one again makes a new assignment too.
+     * unassigns the one before, and assigning the same one again makes a new assignment too. The one
+     * before goes only once the new one is saved, so a failed save leaves the volume with its policy.
      */
     public synchronized StoredVolumeBackupPolicyAssignment assign(Map<String, Object> details) {
         String policyId = ComputeRequests.requireString(details, "policyId");
@@ -100,13 +101,18 @@ public class VolumeBackupPolicyService implements Resettable {
             throw OciException.incorrectState("Incorrect State");
         }
         forgetTerminated();
-        assignments.scan(k -> true).stream()
+        List<StoredVolumeBackupPolicyAssignment> before = assignments.scan(k -> true).stream()
                 .filter(assignment -> assetId.equals(assignment.assetId()))
-                .forEach(assignment -> assignments.delete(assignment.id()));
+                .toList();
         StoredVolumeBackupPolicyAssignment assignment = new StoredVolumeBackupPolicyAssignment(
                 Ocids.generate(ASSIGNMENT_TYPE, ociContext.realm(), ociContext.regionCode()),
                 assetId, policyId, xrcKmsKeyId, clock.instant().toString(), Etags.newEtag());
         assignments.put(assignment.id(), assignment);
+        try {
+            before.forEach(replaced -> assignments.delete(replaced.id()));
+        } catch (RuntimeException e) {
+            throw ComputeService.undoing(e, () -> assignments.delete(assignment.id()));
+        }
         LOG.infov("assign volume backup policy {0} to {1}", policyId, assetId);
         return assignment;
     }

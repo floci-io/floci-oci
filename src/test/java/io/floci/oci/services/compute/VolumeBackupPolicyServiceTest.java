@@ -1,6 +1,7 @@
 package io.floci.oci.services.compute;
 
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
@@ -27,7 +28,7 @@ class VolumeBackupPolicyServiceTest {
     private static final String SILVER =
             "ocid1.volumebackuppolicy.oc1..aaaaaaaa7hwv7iscewqqcmyqe2zuzfce6setvckhbxduswtxf6ctew7e54ja";
 
-    private final InMemoryStorage<String, StoredVolumeBackupPolicyAssignment> assignments = new InMemoryStorage<>();
+    private final FailingStore assignments = new FailingStore();
     private final Map<String, String> volumeStates = new HashMap<>();
     private VolumeBackupPolicyService service;
 
@@ -135,6 +136,29 @@ class VolumeBackupPolicyServiceTest {
     }
 
     @Test
+    void anAssignmentThatCannotBeSavedKeepsTheOneBefore() {
+        StoredVolumeBackupPolicyAssignment before = assign(VOLUME, GOLD);
+
+        assignments.failingPuts = true;
+        assertThrows(StorageException.class, () -> assign(VOLUME, SILVER));
+        assignments.failingPuts = false;
+
+        assertEquals(Optional.of(before), service.assignmentOf(VOLUME));
+        assertEquals(List.of(before), assignments.scan(k -> true));
+    }
+
+    @Test
+    void anAssignmentThatCannotReplaceTheOneBeforeIsNotKept() {
+        StoredVolumeBackupPolicyAssignment before = assign(VOLUME, GOLD);
+
+        assignments.undeletable = before.id();
+        assertThrows(StorageException.class, () -> assign(VOLUME, SILVER));
+        assignments.undeletable = null;
+
+        assertEquals(List.of(before), assignments.scan(k -> true));
+    }
+
+    @Test
     void aTerminatedVolumeLosesItsAssignmentAndTakesNoOther() {
         StoredVolumeBackupPolicyAssignment assignment = assign(VOLUME, GOLD);
         volumeStates.put(VOLUME, "TERMINATED");
@@ -192,5 +216,28 @@ class VolumeBackupPolicyServiceTest {
         service.clear();
 
         assertEquals(Optional.empty(), service.assignmentOf(VOLUME));
+    }
+
+    /** A store whose saves fail on demand, keeping what it held as a failed save does. */
+    private static final class FailingStore extends InMemoryStorage<String, StoredVolumeBackupPolicyAssignment> {
+
+        boolean failingPuts;
+        String undeletable;
+
+        @Override
+        public synchronized void put(String key, StoredVolumeBackupPolicyAssignment value) {
+            if (failingPuts) {
+                throw new StorageException("Simulated failed save of " + key);
+            }
+            super.put(key, value);
+        }
+
+        @Override
+        public synchronized void delete(String key) {
+            if (key.equals(undeletable)) {
+                throw new StorageException("Simulated failed removal of " + key);
+            }
+            super.delete(key);
+        }
     }
 }

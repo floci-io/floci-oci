@@ -1,17 +1,23 @@
 package io.floci.oci.services.compute;
 
+import io.floci.core.storage.StorageException;
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 @QuarkusTest
 class VolumeBackupPolicyRestIntegrationTest {
@@ -19,6 +25,9 @@ class VolumeBackupPolicyRestIntegrationTest {
     private static final String AD = "Floc:US-ASHBURN-AD-1";
 
     private static String compartment;
+
+    @InjectSpy
+    VolumeBackupPolicyService backupPolicies;
 
     @BeforeEach
     void createCompartment() {
@@ -101,6 +110,25 @@ class VolumeBackupPolicyRestIntegrationTest {
         given().when().get("/20160918/volumeBackupPolicyAssignments/" + id)
             .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
         assignmentsOf(volumeId).body("size()", equalTo(0));
+    }
+
+    /** The replica lives in another region than the request addresses, so undoing the create must reach it there. */
+    @Test
+    void aCreateWhosePolicyCannotBeAssignedKeepsNeitherVolumeNorReplica() {
+        String own = TestCompartments.create("itbackuppolicyundo");
+        doThrow(new StorageException("Simulated failed save")).when(backupPolicies).assign(anyMap());
+
+        given().contentType("application/json")
+                .body(Map.of("compartmentId", own, "availabilityDomain", AD, "backupPolicyId", policy("gold"),
+                        "blockVolumeReplicas", List.of(Map.of("availabilityDomain", "Floc:PHX-AD-1"))))
+            .when().post("/20160918/volumes")
+            .then().statusCode(500);
+
+        verify(backupPolicies).assign(anyMap());
+        given().queryParam("compartmentId", own).when().get("/20160918/volumes")
+            .then().statusCode(200).body("size()", equalTo(0));
+        given().header("Host", "iaas.us-phoenix-1.oraclecloud.com").queryParam("compartmentId", own).when().get("/20160918/blockVolumeReplicas")
+            .then().statusCode(200).body("size()", equalTo(0));
     }
 
     @Test
