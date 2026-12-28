@@ -13,6 +13,8 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
 | Gateways | Internet, NAT and service gateways: Create, Get, List, Update, Delete, ChangeCompartment; AttachServiceId, DetachServiceId |
 | Services | ListServices, GetService |
 | Route tables | Create, Get, List, Update, Delete, ChangeCompartment |
+| DRGs | CreateDrg, GetDrg, ListDrgs, UpdateDrg, DeleteDrg, ChangeDrgCompartment, GetDrgRedundancyStatus |
+| DRG attachments | CreateDrgAttachment, GetDrgAttachment, ListDrgAttachments, UpdateDrgAttachment, DeleteDrgAttachment (VCN attachments only) |
 | Security lists | Create, Get, List, Update, Delete, ChangeCompartment |
 | Network security groups | Create, Get, List, Update, Delete, ChangeCompartment; AddNetworkSecurityGroupSecurityRules, UpdateNetworkSecurityGroupSecurityRules, RemoveNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupSecurityRules, ListNetworkSecurityGroupVnics |
 | VNICs | GetVnic, UpdateVnic (VNICs are created by the services that attach them: Container Instances, and Compute, whose VNIC attachments are on [Compute](compute.md)) |
@@ -25,7 +27,7 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
 - Create, get and update return the resource with an `etag` header (CreateServiceGateway
   returns none); delete returns `204`. Lists are **bare JSON arrays** paginated with
   `opc-next-page`. `sortBy=TIMECREATED` sorts newest first, `DISPLAYNAME` A to Z.
-- Every resource is `AVAILABLE` as soon as it is created. A deleted resource reads as
+- Every resource is `AVAILABLE` (a DRG attachment `ATTACHED`) as soon as it is created. A deleted resource reads as
   `404 NotAuthorizedOrNotFound`, which Terraform accepts as gone.
 - **CreateVcn makes three defaults** and returns their OCIDs as
   `defaultRouteTableId`, `defaultSecurityListId` and `defaultDhcpOptionsId`:
@@ -40,9 +42,50 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
   (`CIDR_BLOCK` by default) and `routeType: STATIC`, as Terraform expects.
 - ListServices returns `All <CODE> Services In Oracle Services Network` and
   `OCI <CODE> Object Storage` for the region; their OCIDs are stable across restarts.
-- VCN and subnet compartment moves return `202` with `opc-work-request-id`, polled at
+- VCN, subnet and DRG compartment moves return `202` with `opc-work-request-id`, polled at
   `/20160918/workRequests/{id}` (the path the Core work-request client uses). The other
   compartment moves return `200`.
+
+## Dynamic routing gateways
+
+A DRG joins VCNs to each other. floci-oci keeps DRGs and their VCN attachments as state: no traffic is
+routed between VCNs. The answers below, error messages included, were recorded from real OCI except
+where they are marked inferred.
+
+- A new DRG has two default DRG route tables, one for VCN attachments (`defaultDrgRouteTables.vcn`)
+  and one shared by the other three types, and a `defaultExportDrgRouteDistributionId`. Only their
+  OCIDs are served: the operations on DRG route tables, their rules and route distributions are not
+  implemented. `UpdateDrg` can point a default at the DRG's other table.
+- `GetDrgRedundancyStatus` is always `NOT_AVAILABLE`, OCI's answer for a DRG without IPSec tunnels or
+  virtual circuits.
+- `CreateDrgAttachment` names the VCN in `networkDetails` or in the deprecated `vcnId`, not in both.
+  `vcnRouteType` is `SUBNET_CIDRS` and `drgRouteTableId` the DRG's `vcn` default unless given. Both the
+  current and the deprecated members come back. The attachment is in the VCN's compartment (inferred).
+- A VCN has one attachment, a DRG many. VCNs with overlapping CIDR blocks can share a DRG.
+- The VCN route table of an attachment can be replaced, not removed: `routeTableId: null` changes nothing.
+- A route rule can target any existing DRG, attached to the VCN or not. A rule holds neither the
+  attachment nor the DRG: both can be deleted, and the rule stays (that it outlives the DRG is inferred).
+- `ListDrgAttachments` returns VCN attachments; `attachmentType=ALL` returns the same, and any other
+  type an empty list.
+
+| Request | Result |
+|---|---|
+| Create, list or move DRGs without a compartment | `404 NotAuthorizedOrNotFound` |
+| `if-match` with another etag, on a DRG or an attachment (on a compartment move: inferred) | `400 InvalidParameter` |
+| Move a DRG to the compartment it is in | `409 IncorrectState` |
+| Delete a DRG or a VCN that is attached, or attach a VCN twice | `409 IncorrectState` |
+| Attach without `drgId`, without a network, or with both `vcnId` and `networkDetails` | `400 InvalidParameter` |
+| Attach an unknown DRG or VCN | `404 NotAuthorizedOrNotFound` |
+| `networkDetails` without `type` or with an unknown one, or an unknown `vcnRouteType` | `400 InvalidParameter` |
+| A DRG route table of another DRG, or a VCN route table of another VCN | `400 InvalidParameter` |
+| A VCN route table with a rule to anything but a local peering gateway, service gateway or private IP, or such a rule added while an attachment uses the table | `400 InvalidParameter` |
+| Route rule to a DRG that does not exist | `400 InvalidParameter` |
+| Attach an IPSec tunnel, virtual circuit or remote peering connection | `400 InvalidParameter` (OCI creates these with their network; the message is floci-oci's own) |
+| Loopback attachments, `drgNatPolicyId`, `exportDrgRouteDistributionId`, `doesPreserveOriginalRoutesWithNat: true` | `501 MethodNotImplemented` |
+
+Real OCI takes 10 to 20 seconds over a create or delete, through `PROVISIONING`, `ATTACHING`,
+`TERMINATING` and `DETACHING`; floci-oci finishes at once. OCI also sends an `opc-work-request-id`
+on those four calls, which the SDKs do not declare and floci-oci leaves out.
 
 ## DNS resolver association
 
@@ -166,10 +209,10 @@ refresh, and `GetIpv6` is `404 NotAuthorizedOrNotFound`.
 
 ## Notes and limitations
 
-VCN and subnet CIDR changes (add, modify and remove CIDR, IPv6), VLANs, DRGs, local peering
-gateways, public IP objects (so a reserved private IP cannot be the target of a public IP) and the
-IPv6 address operations other than
-`ListIpv6s` and `GetIpv6` are not implemented.
+VCN and subnet CIDR changes (add, modify and remove CIDR, IPv6), VLANs, DRG route tables and route
+distributions, local peering gateways, public IP objects (so a reserved private IP cannot be the
+target of a public IP) and the IPv6 address operations other than `ListIpv6s` and `GetIpv6`
+are not implemented.
 
 OKE (clusters and node pools), Functions and Database with PostgreSQL check every VCN, subnet and
 network security group OCID they receive against this service: one that does not exist in the

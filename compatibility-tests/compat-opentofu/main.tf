@@ -496,6 +496,48 @@ resource "oci_core_route_table" "tf_private_rt" {
   }
 }
 
+# A transit hub: a DRG, the VCN attached to it, and a route to the networks behind it.
+resource "oci_core_drg" "tf_drg" {
+  compartment_id = var.tenancy_ocid
+  display_name   = "tf-compat-drg"
+}
+
+resource "oci_core_drg_attachment" "tf_drg_attachment" {
+  drg_id             = oci_core_drg.tf_drg.id
+  drg_route_table_id = oci_core_drg.tf_drg.default_drg_route_tables[0].vcn
+  display_name       = "tf-compat-drg-attachment"
+
+  network_details {
+    type           = "VCN"
+    id             = oci_core_vcn.tf_vcn.id
+    vcn_route_type = "VCN_CIDRS"
+  }
+}
+
+resource "oci_core_route_table" "tf_drg_rt" {
+  compartment_id = var.tenancy_ocid
+  vcn_id         = oci_core_vcn.tf_vcn.id
+  display_name   = "tf-compat-drg-rt"
+
+  route_rules {
+    destination       = "192.168.0.0/16"
+    network_entity_id = oci_core_drg_attachment.tf_drg_attachment.drg_id
+  }
+}
+
+data "oci_core_drg_attachments" "tf_drg_attachments" {
+  compartment_id = var.tenancy_ocid
+  drg_id         = oci_core_drg_attachment.tf_drg_attachment.drg_id
+}
+
+output "drg_attachment_state" {
+  value = oci_core_drg_attachment.tf_drg_attachment.state
+}
+
+output "drg_attachments_listed" {
+  value = length(data.oci_core_drg_attachments.tf_drg_attachments.drg_attachments)
+}
+
 resource "oci_core_security_list" "tf_sl" {
   compartment_id = var.tenancy_ocid
   vcn_id         = oci_core_vcn.tf_vcn.id

@@ -44,13 +44,13 @@ public class DrgController {
         this.compartments = compartments;
     }
 
-    /** A DRG with no IPSec tunnel or virtual circuit, the only kind floci-oci has. */
+    /** OCI's answer for a DRG with no IPSec tunnel or virtual circuit, attached to a VCN or not (observed). */
     @GET
     @Path("/drgs/{drgId}/redundancyStatus")
     public Response redundancyStatus(@PathParam("drgId") String drgId) {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("id", service.get(NetworkKind.DRG, drgId).getId());
-        json.put("status", "NOT_REDUNDANT_NO_CONNECTION");
+        json.put("status", "NOT_AVAILABLE");
         return Response.ok(json).build();
     }
 
@@ -80,7 +80,10 @@ public class DrgController {
         return Response.noContent().build();
     }
 
-    /** ListDrgAttachments (list_drg_attachments_request_response.go): VCN attachments unless another type is asked. */
+    /**
+     * ListDrgAttachments (list_drg_attachments_request_response.go): VCN attachments unless another type is asked.
+     * An unknown type or DRG lists nothing (observed).
+     */
     @GET
     @Path("/drgAttachments")
     public Response list(@QueryParam("compartmentId") String compartmentId,
@@ -97,7 +100,7 @@ public class DrgController {
                          @QueryParam("limit") Integer limit,
                          @QueryParam("page") String page) {
         if (compartmentId == null) {
-            throw OciException.missingParameter("compartmentId is required");
+            throw OciException.invalidParameter("query param compartmentId must not be null");
         }
         compartments.requireInQuery(compartmentId);
         boolean vcnAttachments = attachmentType == null || "VCN".equals(attachmentType) || "ALL".equals(attachmentType);
@@ -122,7 +125,10 @@ public class DrgController {
         return Response.ok(toWire(r)).header("etag", r.getEtag()).build();
     }
 
-    /** DrgAttachment (drg_attachment.go), with the deprecated top-level {@code vcnId} and {@code routeTableId}. */
+    /**
+     * DrgAttachment (drg_attachment.go), with the deprecated top-level {@code vcnId} and {@code routeTableId}.
+     * OCI sends the members that are not set as null (observed).
+     */
     static Map<String, Object> toWire(StoredNetworkResource r) {
         Map<String, Object> a = r.getAttributes();
         Map<String, Object> network = new LinkedHashMap<>();
@@ -139,7 +145,10 @@ public class DrgController {
         json.put("vcnId", r.getVcnId());
         json.put("routeTableId", a.get("routeTableId"));
         json.put("networkDetails", network);
-        json.put("isCrossTenancy", a.get("isCrossTenancy"));
+        json.put("isCrossTenancy", false);
+        json.put("doesPreserveOriginalRoutesWithNat", false);
+        json.put("drgNatPolicyId", null);
+        json.put("exportDrgRouteDistributionId", null);
         json.put("lifecycleState", r.getLifecycleState());
         json.put("timeCreated", r.getTimeCreated());
         json.put("freeformTags", r.getFreeformTags());
