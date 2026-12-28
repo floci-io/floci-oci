@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -208,7 +209,8 @@ class DrgServiceTest {
         refused(400, "InvalidParameter", "drgId must not be null",
                 () -> service.createDrgAttachment(Map.of("vcnId", vcn.getId())));
         refused(400, "InvalidParameter", "The requested Either networkDetails or vcnId must be specified 'null'"
-                + " is invalid for this request type.", () -> service.createDrgAttachment(Map.of("drgId", drg.getId())));
+                + " is invalid for this request type.",
+                () -> service.createDrgAttachment(Map.of("drgId", drg.getId())));
         refused(400, "InvalidParameter", "It is an error to set both networkDetails and vcnId, one of either parameter"
                 + " must be specified", () -> service.createDrgAttachment(
                 Map.of("drgId", drg.getId(), "vcnId", vcn.getId(), "networkDetails", network)));
@@ -245,6 +247,7 @@ class DrgServiceTest {
         OciException e = assertThrows(OciException.class, () -> service.createDrgAttachment(
                 Map.of("drgId", drg.getId(), "networkDetails", Map.of("type", type, "id", vcn.getId()))));
         assertEquals(status, e.getHttpStatus());
+        assertTrue(e.getMessage().toUpperCase(Locale.ROOT).contains(type), e.getMessage());
     }
 
     @ParameterizedTest
