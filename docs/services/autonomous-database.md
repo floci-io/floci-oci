@@ -84,7 +84,8 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
     | Delete | `TERMINATING` | `TERMINATED` | removed |
 
     A database is `AVAILABLE` once Docker reports the container `healthy` (the image's own
-    `HEALTHCHECK`: the instance runs and the listener serves every service). A request while an
+    `HEALTHCHECK`: the instance runs and the listener serves every service) and the image has set the
+    `ADMIN` password, which on a first start happens a little later. A request while an
     operation is under way answers `409 IncorrectState`, which SDKs retry; in a settled state that
     does not allow it, `409 Conflict`.
 - **Failures in real mode (inferred).** The Autonomous Database API has no `FAILED` state, so a
