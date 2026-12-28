@@ -1,5 +1,6 @@
 package io.floci.oci.core.common.dns;
 
+import io.floci.core.dns.ContainerDns;
 import io.floci.core.dns.DnsPackets;
 import io.floci.core.dns.DnsQuery;
 import io.floci.core.dns.DnsRecord;
@@ -43,7 +44,7 @@ import java.util.OptionalInt;
  */
 @ApplicationScoped
 @Startup
-public class EmbeddedDnsServer implements DnsResolver {
+public class EmbeddedDnsServer implements DnsResolver, ContainerDns {
 
     private static final Logger LOG = Logger.getLogger(EmbeddedDnsServer.class);
 
@@ -83,6 +84,7 @@ public class EmbeddedDnsServer implements DnsResolver {
         }
     }
 
+    @Override
     public Optional<String> getServerIp() {
         return server == null ? Optional.empty() : server.containerAddress();
     }
