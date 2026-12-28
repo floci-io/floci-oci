@@ -60,7 +60,8 @@ marked inferred.
   virtual circuits.
 - `CreateDrgAttachment` names the VCN in `networkDetails` or in the deprecated `vcnId`, not in both.
   `vcnRouteType` is `SUBNET_CIDRS` and `drgRouteTableId` the DRG's `vcn` default unless given. Both the
-  current and the deprecated members come back. The attachment is in the VCN's compartment (inferred).
+  current and the deprecated members come back. The attachment is in the VCN's compartment
+  and moves with the VCN (inferred).
 - A VCN has one attachment, a DRG many. VCNs with overlapping CIDR blocks can share a DRG.
 - The VCN route table of an attachment can be replaced, not removed: `routeTableId: null` changes nothing.
 - A route rule can target any existing DRG, attached to the VCN or not. A rule holds neither the

@@ -394,10 +394,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         if (kind == NetworkKind.SUBNET) {
             for (StoredNetworkResource held : secondaryIpsWhere(ip -> id.equals(ip.getAttributes().get("subnetId"))
                     && ip.getAttributes().get("vnicId") == null)) {
-                StoredNetworkResource moved = held.copy();
-                moved.setCompartmentId(compartmentId);
-                moved.setEtag(Etags.newEtag());
-                resources.put(moved.getId(), moved);
+                moveAlong(held, compartmentId);
+            }
+        } else if (kind == NetworkKind.VCN) {
+            for (StoredNetworkResource attachment : children(id, NetworkKind.DRG_ATTACHMENT)) {
+                moveAlong(attachment, compartmentId);
             }
         }
         String workRequestId = null;
@@ -408,6 +409,13 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
                             API_PREFIX + "/" + kind.collection() + "/" + id)));
         }
         return new CompartmentMove(r, workRequestId);
+    }
+
+    private void moveAlong(StoredNetworkResource held, String compartmentId) {
+        StoredNetworkResource moved = held.copy();
+        moved.setCompartmentId(compartmentId);
+        moved.setEtag(Etags.newEtag());
+        resources.put(moved.getId(), moved);
     }
 
     // ── Service gateways: attach and detach ────────────────────────────────────

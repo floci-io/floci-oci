@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -199,6 +200,29 @@ class DrgServiceTest {
         assertEquals("SUBNET_CIDRS", attachment.getAttributes().get("vcnRouteType"));
         assertEquals(tables(drg).get("vcn"), attachment.getAttributes().get("drgRouteTableId"));
         assertNull(attachment.getAttributes().get("routeTableId"));
+    }
+
+    /** Inferred: an attachment has no move of its own, so it follows its VCN and not its DRG. */
+    @Test
+    void attachmentMovesWithItsVcnAndNotWithItsDrg() {
+        String target = "ocid1.compartment.oc1..drgmoved";
+        StoredNetworkResource attachment = attach(drg, vcn);
+        String etag = attachment.getEtag();
+        StoredNetworkResource other = attach(drg, vcn("10.1.0.0/16"));
+
+        service.changeCompartment(NetworkKind.DRG, drg.getId(), target, null);
+        assertEquals(Set.of(attachment.getId(), other.getId()), attachmentsIn(VCN_COMPARTMENT));
+
+        service.changeCompartment(NetworkKind.VCN, vcn.getId(), target, null);
+        assertEquals(Set.of(attachment.getId()), attachmentsIn(target));
+        assertEquals(Set.of(other.getId()), attachmentsIn(VCN_COMPARTMENT));
+        assertNotEquals(etag, service.get(NetworkKind.DRG_ATTACHMENT, attachment.getId()).getEtag());
+    }
+
+    private Set<String> attachmentsIn(String compartmentId) {
+        return service.list(NetworkKind.DRG_ATTACHMENT, compartmentId, null, null, null, null, null).stream()
+                .map(StoredNetworkResource::getId)
+                .collect(Collectors.toSet());
     }
 
     @Test
