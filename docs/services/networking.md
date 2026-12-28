@@ -49,8 +49,8 @@ port 4599. Resources are kept as state only: no Docker network is created for a 
 ## Dynamic routing gateways
 
 A DRG joins VCNs to each other. floci-oci keeps DRGs and their VCN attachments as state: no traffic is
-routed between VCNs. The answers below, error messages included, were recorded from real OCI except
-where they are marked inferred.
+routed between VCNs. The statuses and error codes below were recorded from real OCI except where they are
+marked inferred.
 
 - A new DRG has two default DRG route tables, one for VCN attachments (`defaultDrgRouteTables.vcn`)
   and one shared by the other three types, and a `defaultExportDrgRouteDistributionId`. Only their

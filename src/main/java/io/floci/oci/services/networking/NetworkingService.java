@@ -1067,7 +1067,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             throw OciException.invalidParameter(missingTypeMessage);
         }
         if (AUTOMATIC_ATTACHMENT_TYPES.contains(type)) {
-            throw OciException.invalidParameter("A " + type + " attachment is created with its network, not by itself");
+            throw OciException.invalidParameter(type + " attachments are created with their network, not directly");
         }
         if ("LOOPBACK".equals(type)) {
             throw OciException.notImplemented("Loopback attachments are not emulated by floci-oci");
