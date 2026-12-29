@@ -56,7 +56,7 @@ class EventsServiceTest {
 
     private static OciEvents.Event createObject(String bucket) {
         return new OciEvents.Event("com.oraclecloud.objectstorage.createobject", "objectstorage", COMPARTMENT,
-                "a.txt", "", null, null, Map.of("bucketName", bucket, "namespace", "ns"));
+                "a.txt", "", null, null, null, Map.of("bucketName", bucket, "namespace", "ns"));
     }
 
     @Test

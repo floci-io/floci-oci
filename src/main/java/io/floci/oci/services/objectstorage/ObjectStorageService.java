@@ -1196,7 +1196,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         details.put("eTag", b.getEtag());
         // Oracle's bucket example carries the compartment OCID as resourceId (eventsproducers.htm).
         emit(new OciEvents.Event("com.oraclecloud.objectstorage." + type, "objectstorage", b.getCompartmentId(),
-                b.getName(), b.getCompartmentId(),
+                b.getName(), b.getCompartmentId(), null,
                 b.getFreeformTags() != null ? b.getFreeformTags() : Map.of(),
                 b.getDefinedTags() != null ? b.getDefinedTags() : Map.of(), details));
     }
@@ -1215,7 +1215,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         details.put("bucketName", b.getName());
         details.put("bucketId", b.getId());
         emit(new OciEvents.Event("com.oraclecloud.objectstorage." + type, "objectstorage", b.getCompartmentId(),
-                o.getName(), "", null, null, details));
+                o.getName(), "", null, null, null, details));
     }
 
     private void emit(OciEvents.Event event) {

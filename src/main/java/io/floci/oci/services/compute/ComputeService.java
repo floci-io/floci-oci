@@ -10,6 +10,7 @@ import io.floci.oci.core.common.KeyedSerialExecutor;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Regions;
@@ -159,6 +160,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final Function<String, Optional<String>> availabilityDomainRegion;
     private final PartitionRunner partitions;
     private final Clock clock;
+    private final ComputeInstanceEvents events;
     private final KeyedSerialExecutor lifecycle;
     private final ExecutorService ownedLifecycle;
     private final Executor userDataRunner;
@@ -168,7 +170,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     public ComputeService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                           WorkRequestService workRequests, ComputeInstanceManager manager, OciContext ociContext,
                           Instance<NetworkReferences> networkReferences, ComputeVnics vnics,
-                          IdentityService identity, RequestContextPropagation requestContexts) {
+                          IdentityService identity, RequestContextPropagation requestContexts,
+                          Instance<OciEvents> events) {
         this(storageFactory.create("compute", "compute-instances.json",
                         new TypeReference<Map<String, StoredInstance>>() {}),
                 storageFactory.create("compute", "compute-vnic-attachments.json",
@@ -191,7 +194,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 // With Identity disabled any domain is accepted, and one it cannot place is in this region.
                 ad -> config.services().identity().enabled() ? identity.availabilityDomainRegion(ad)
                         : identity.availabilityDomainRegion(ad).or(() -> Optional.of(ociContext.region())),
-                requestContexts::runAs, Clock.systemUTC(), null);
+                requestContexts::runAs, Clock.systemUTC(), null, OciEvents.of(events));
     }
 
     /**
@@ -214,7 +217,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                    Function<String, String> vnicPrivateIp, Predicate<String> knownAvailabilityDomain,
                    StorageBackend<String, StoredBlockVolumeReplica> replicas,
                    Function<String, Optional<String>> availabilityDomainRegion,
-                   PartitionRunner partitions, Clock clock, Executor lifecycle) {
+                   PartitionRunner partitions, Clock clock, Executor lifecycle, OciEvents events) {
         this.instances = instances;
         this.vnicAttachments = vnicAttachments;
         this.bootVolumes = bootVolumes;
@@ -234,6 +237,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.availabilityDomainRegion = availabilityDomainRegion;
         this.partitions = partitions;
         this.clock = clock;
+        this.events = new ComputeInstanceEvents(events);
         // No thread starts until the first task is submitted, which only real mode does.
         this.ownedLifecycle = lifecycle != null ? null : Executors.newCachedThreadPool(daemon());
         this.userDataRunner = lifecycle != null ? lifecycle : ownedLifecycle;
@@ -508,9 +512,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         bootVolumeAttachments.put(bootAttachment.id(), bootAttachment);
         instances.put(instance.getId(), instance);
         LOG.infov("launchInstance {0} ({1}) from {2}", instance.getDisplayName(), instance.getId(), image.displayName());
+        events.begin(ComputeInstanceEvents.LAUNCH, instance);
         if (realMode()) {
             String launchWorkRequest = workRequestId;
             submit(instance, () -> runLaunch(instance.getId(), launchWorkRequest));
+        } else {
+            events.end(ComputeInstanceEvents.LAUNCH, instance);
         }
         return new Changed(instance, workRequestId);
     }
@@ -1099,10 +1106,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (shape != null && realMode()) {
             String workRequestId = workRequests.inProgress(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
                     resources);
-            long generation = queueResize(instance, workRequestId, previousShape, previousShapeConfig);
+            long generation = queueResize(instance, workRequestId, previousShape, previousShapeConfig,
+                    !SHAPE_FIELDS.containsAll(d.keySet()));
             submit(instance, () -> runResize(id, generation));
             return new Changed(instance, workRequestId);
         }
+        events.updated(instance);
         String workRequestId = workRequests.succeeded(WR_SERVICE, "UpdateInstance", instance.getCompartmentId(),
                 resources);
         return new Changed(instance, workRequestId);
@@ -1113,15 +1122,19 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     static final String APPLIED_SHAPE = "appliedShape";
     static final String APPLIED_SHAPE_CONFIG = "appliedShapeConfig";
     static final String RESIZE_GENERATION = "resizeGeneration";
+    private static final String UPDATES_MORE = "updatesMore";
+    private static final Set<String> SHAPE_FIELDS = Set.of("shape", "shapeConfig");
 
     /**
      * Records a shape change waiting for its resize on the stored instance, so a restart of
      * floci-oci can carry it out: its work request, its generation (one more than the instance's
      * last) and the shape it asks for. The first one also records the shape the container has,
      * {@code appliedShape}, which a refused resize falls back to.
+     *
+     * @param updatesMore whether the request also changes something that a refused resize leaves changed
      */
     private long queueResize(StoredInstance instance, String workRequestId, String previousShape,
-                             Map<String, Object> previousShapeConfig) {
+                             Map<String, Object> previousShapeConfig, boolean updatesMore) {
         Map<String, Object> a = instance.getAttributes();
         a.putIfAbsent(APPLIED_SHAPE, previousShape);
         a.putIfAbsent(APPLIED_SHAPE_CONFIG, previousShapeConfig);
@@ -1132,6 +1145,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         pending.put("generation", generation);
         pending.put("shape", instance.getShape());
         pending.put("shapeConfig", a.get("shapeConfig"));
+        pending.put(UPDATES_MORE, updatesMore);
         List<Map<String, Object>> queued = pendingResizes(instance);
         queued.add(pending);
         a.put(PENDING_RESIZES, queued);
@@ -1210,7 +1224,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
     }
 
-    /** Applies a finished resize to the record, then removes its pending entry, in one write. */
+    /**
+     * Applies a finished resize to the record and removes its pending entry, in one write. The event of
+     * the update follows: a refused resize has one only when the update changed something else too.
+     */
     private void settleResize(StoredInstance instance, long generation, Map<String, Object> pending,
                               boolean succeeded) {
         Map<String, Object> a = instance.getAttributes();
@@ -1232,6 +1249,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             touch(instance);
         } else {
             instances.put(instance.getId(), instance);
+        }
+        if (!GONE.contains(instance.getLifecycleState())
+                && (succeeded || Boolean.TRUE.equals(pending.get(UPDATES_MORE)))) {
+            events.updated(instance);
         }
     }
 
@@ -1271,6 +1292,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             throw incorrectState(instance);
         }
         String now = clock.instant().toString();
+        events.begin(ComputeInstanceEvents.CHANGE_COMPARTMENT, instance);
         instance.setCompartmentId(compartmentId);
         for (StoredVnicAttachment attachment : vnicAttachmentsOf(id)) {
             vnicAttachments.put(attachment.id(), attachment.withCompartmentId(compartmentId));
@@ -1282,6 +1304,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         touch(instance);
         LOG.infov("changeInstanceCompartment {0} to {1}", id, compartmentId);
+        events.end(ComputeInstanceEvents.CHANGE_COMPARTMENT, instance);
         String workRequestId = workRequests.succeeded(WR_SERVICE, "ChangeInstanceCompartment", compartmentId,
                 List.of(resource("UPDATED", id)));
         return new Changed(instance, workRequestId);
@@ -1314,9 +1337,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 }
                 requireState(instance, "STOPPED");
                 if (!realMode()) {
-                    return transition(instance, "RUNNING");
+                    return actAtOnce(instance, action, "RUNNING");
                 }
-                transition(instance, "STARTING");
+                beginAction(instance, action, "STARTING");
                 submit(instance, () -> {
                     runPower(id, "STARTING", "RUNNING", this::startOrResume);
                     startUserDataAgain(id);
@@ -1328,19 +1351,18 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 }
                 requireState(instance, "RUNNING");
                 if (!realMode()) {
-                    return transition(instance, "STOPPED");
+                    return actAtOnce(instance, action, "STOPPED");
                 }
-                transition(instance, "STOPPING");
+                beginAction(instance, action, "STOPPING");
                 cancelUserData(id);
                 submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
             }
             case "RESET", "SOFTRESET" -> {
                 requireState(instance, "RUNNING");
                 if (!realMode()) {
-                    touch(instance);
-                    return instance;
+                    return actAtOnce(instance, action, "RUNNING");
                 }
-                transition(instance, "STARTING");
+                beginAction(instance, action, "STARTING");
                 cancelUserData(id);
                 submit(instance, () -> {
                     runPower(id, "STARTING", "RUNNING", current -> {
@@ -1354,6 +1376,23 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
             default -> throw OciException.notImplemented("Instance action " + action + " is not emulated by floci-oci");
         }
+        return instance;
+    }
+
+    /** The InstanceAction an instance is carrying out, kept in its attributes and never on the wire. */
+    static final String PENDING_ACTION = "pendingAction";
+
+    /** Records {@code action} on the instance, so its end event also follows a restart of floci-oci. */
+    private void beginAction(StoredInstance instance, String action, String state) {
+        instance.getAttributes().put(PENDING_ACTION, action);
+        transition(instance, state);
+        events.actionBegin(action, instance);
+    }
+
+    private StoredInstance actAtOnce(StoredInstance instance, String action, String state) {
+        events.actionBegin(action, instance);
+        transition(instance, state);
+        events.actionEnd(action, instance);
         return instance;
     }
 
@@ -1377,7 +1416,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         boolean preserve = Boolean.TRUE.equals(preserveBootVolume);
         if (!realMode()) {
+            events.begin(ComputeInstanceEvents.TERMINATE, instance);
             markTerminated(instance, preserve);
+            events.end(ComputeInstanceEvents.TERMINATE, instance);
             return workRequests.succeeded(WR_SERVICE, "TerminateInstance", instance.getCompartmentId(), resources);
         }
         finishPending(instance, "The instance was terminated");
@@ -1386,6 +1427,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         instance.setWorkRequestId(workRequestId);
         instance.getAttributes().put("preserveBootVolume", preserve);
         transition(instance, "TERMINATING");
+        events.begin(ComputeInstanceEvents.TERMINATE, instance);
         cancelUserData(id);
         submit(instance, () -> runTerminate(id, workRequestId));
         return workRequestId;
@@ -2281,6 +2323,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 instance.setLifecycleDetails(null);
                 transition(instance, "RUNNING");
                 workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "SUCCEEDED");
+                events.end(ComputeInstanceEvents.LAUNCH, instance);
                 startUserData(current);
             }
         }
@@ -2495,7 +2538,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         manager.runUserData(instance, script.text().getBytes(StandardCharsets.UTF_8));
     }
 
-    /** One power transition: {@code work} runs on the container, then the instance takes {@code done}. */
+    /**
+     * One power transition: {@code work} runs on the container, then the instance takes {@code done}. The end event
+     * follows only when an InstanceAction asked for it: a restart of floci-oci also starts containers again.
+     */
     private void runPower(String id, String pending, String done, PowerStep work) {
         StoredInstance current = snapshot(id);
         if (current == null || !pending.equals(current.getLifecycleState())) {
@@ -2511,9 +2557,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         synchronized (this) {
             StoredInstance instance = instances.get(id).orElse(null);
             if (instance != null && pending.equals(instance.getLifecycleState())) {
+                Object action = instance.getAttributes().remove(PENDING_ACTION);
                 if (failure == null) {
                     instance.setLifecycleDetails(null);
                     transition(instance, done);
+                    if (action != null) {
+                        events.actionEnd(action.toString(), instance);
+                    }
                 } else {
                     // A refused stop leaves the container running, so the instance is RUNNING again and
                     // the next STOP retries; a failed start leaves it STOPPED.
@@ -2629,6 +2679,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             instance.setLifecycleDetails(null);
             markTerminated(instance, Boolean.TRUE.equals(instance.getAttributes().remove("preserveBootVolume")));
             workRequests.finish(instance.getTenancyId(), instance.getRegion(), workRequestId, "SUCCEEDED");
+            events.end(ComputeInstanceEvents.TERMINATE, instance);
         }
         reapVolumes();
     }

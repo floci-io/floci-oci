@@ -45,10 +45,23 @@ A rule receives events from its own compartment and every child compartment.
 |---|---|---|
 | Object Storage buckets | `com.oraclecloud.objectstorage.createbucket`, `updatebucket`, `deletebucket` | Always |
 | Object Storage objects | `com.oraclecloud.objectstorage.createobject`, `updateobject`, `deleteobject` | Only on buckets with `objectEventsEnabled: true` |
+| Compute instances | `com.oraclecloud.computeapi.launchinstance`, `instanceaction`, `changeinstancecompartment` and `terminateinstance`, each with `.begin` and `.end`, and `updateinstance` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
 new one), DeleteObject and BatchDeleteObjects.
+
+An instance's `.begin` event fires when the request is accepted and its `.end` event when the work
+has succeeded: the instance is `RUNNING`, `STOPPED` or `TERMINATED`. An operation that fails has no
+`.end` event, and an action on an instance already in that state has no event at all (inferred). Every
+accepted UpdateInstance and ChangeInstanceCompartment has its events, even when the values it sends are
+the current ones (inferred). `updateinstance` follows a change of shape once the container has its new
+limits, and one that Docker refuses has none unless the request changed something else. The payload
+follows Oracle's instance examples: `source` is `ComputeApi`, `availabilityDomain` is the instance's, and
+`additionalDetails` holds `imageId`, `shape` and `type`, plus `instanceActionType` for an action.
+Oracle's example shows `start`; the other actions are lowercased the same way (inferred). On a move,
+`.begin` carries the old compartment and `.end` the new one (inferred). The attach and detach events
+of volumes, boot volumes and VNICs are not emitted.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -85,8 +98,10 @@ The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 | `ONS` | The envelope is published to the topic as a JSON message (see [Notifications](notifications.md)) |
 
 Delivery runs in the background after the request that caused the event has returned. A
-failed delivery is logged and never fails that request. An action whose target service
-(Functions, Streaming or Notifications) is disabled is skipped.
+failed delivery is logged and never fails that request. Each delivery runs on its own, so
+events close together can arrive in another order; `eventTime` has the real one. Events are not
+stored: one that floci-oci was about to emit or deliver when it stopped is lost. An action
+whose target service (Functions, Streaming or Notifications) is disabled is skipped.
 
 ## Quickstart
 
@@ -102,5 +117,5 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage emits events today. Delivery has no retries and no dead-letter
-handling.
+Only Object Storage and Compute instances emit events today. Delivery has no retries and no
+dead-letter handling.
