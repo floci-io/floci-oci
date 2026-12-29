@@ -226,6 +226,112 @@ class ObjectStorageRestIntegrationTest {
         given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
     }
 
+    private static final Map<String, String> CONTENT_HEADERS = Map.of(
+            "Cache-Control", "max-age=3600, public",
+            "Content-Disposition", "attachment; filename=\"report.pdf\"",
+            "Content-Encoding", "br",
+            "Content-Language", "pt-BR");
+
+    private static void assertContentHeaders(String path) {
+        given().when().get(path).then().statusCode(200).headers(CONTENT_HEADERS);
+        given().when().head(path).then().statusCode(200).headers(CONTENT_HEADERS);
+    }
+
+    @Test
+    void contentHeadersAreReturnedByGetAndHead() {
+        String bucket = uniqueBucket("it-headers");
+        createBucket(bucket);
+        String objects = "/n/" + NS + "/b/" + bucket + "/o/";
+
+        given().contentType("text/plain").headers(CONTENT_HEADERS).body("pdf")
+            .when().put(objects + "report.pdf")
+            .then().statusCode(200);
+        assertContentHeaders(objects + "report.pdf");
+        given().header("Range", "bytes=0-0")
+            .when().get(objects + "report.pdf")
+            .then().statusCode(206).headers(CONTENT_HEADERS);
+
+        given().contentType("text/plain").body("pdf")
+            .when().put(objects + "report.pdf")
+            .then().statusCode(200);
+        for (String header : CONTENT_HEADERS.keySet()) {
+            given().when().head(objects + "report.pdf").then().statusCode(200).header(header, nullValue());
+        }
+    }
+
+    @Test
+    void contentHeadersFollowARenameAndACopy() {
+        String bucket = uniqueBucket("it-headers-copy");
+        createBucket(bucket);
+        String objects = "/n/" + NS + "/b/" + bucket + "/o/";
+        given().contentType("text/plain").headers(CONTENT_HEADERS).body("pdf")
+            .when().put(objects + "original.pdf")
+            .then().statusCode(200);
+
+        given()
+            .contentType("application/json")
+            .body(Map.of("sourceName", "original.pdf", "newName", "renamed.pdf"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/actions/renameObject")
+            .then().statusCode(200);
+        assertContentHeaders(objects + "renamed.pdf");
+
+        given()
+            .contentType("application/json")
+            .body(Map.of("sourceObjectName", "renamed.pdf", "destinationRegion", "us-ashburn-1",
+                    "destinationNamespace", NS, "destinationBucket", bucket,
+                    "destinationObjectName", "copied.pdf"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/actions/copyObject")
+            .then().statusCode(202);
+        assertContentHeaders(objects + "copied.pdf");
+    }
+
+    @Test
+    void multipartUploadKeepsTheContentHeadersItWasCreatedWith() {
+        String bucket = uniqueBucket("it-headers-mp");
+        createBucket(bucket);
+        String upload = "/n/" + NS + "/b/" + bucket + "/u";
+        String uploadId = given()
+                .contentType("application/json")
+                .body(Map.of("object", "report.pdf",
+                        "cacheControl", CONTENT_HEADERS.get("Cache-Control"),
+                        "contentDisposition", CONTENT_HEADERS.get("Content-Disposition"),
+                        "contentEncoding", CONTENT_HEADERS.get("Content-Encoding"),
+                        "contentLanguage", CONTENT_HEADERS.get("Content-Language")))
+            .when().post(upload)
+            .then().statusCode(200).extract().path("uploadId");
+        String etag = given()
+                .contentType("application/octet-stream").body("pdf".getBytes())
+                .queryParam("uploadId", uploadId).queryParam("uploadPartNum", 1)
+            .when().put(upload + "/report.pdf")
+            .then().statusCode(200).extract().header("etag");
+        given()
+            .contentType("application/json")
+            .queryParam("uploadId", uploadId)
+            .body(Map.of("partsToCommit", List.of(Map.of("partNum", 1, "etag", etag))))
+            .when().post(upload + "/report.pdf")
+            .then().statusCode(200);
+
+        assertContentHeaders("/n/" + NS + "/b/" + bucket + "/o/report.pdf");
+    }
+
+    @Test
+    void preauthenticatedRequestWritesAndReadsContentHeaders() {
+        String bucket = uniqueBucket("it-headers-par");
+        createBucket(bucket);
+        String accessUri = given()
+                .contentType("application/json")
+                .body(Map.of("name", "share", "accessType", "ObjectReadWrite",
+                        "timeExpires", "2999-01-01T00:00:00Z", "objectName", "report.pdf"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/p")
+            .then().statusCode(200).extract().path("accessUri");
+
+        given().contentType("text/plain").headers(CONTENT_HEADERS).body("pdf")
+            .when().put(accessUri)
+            .then().statusCode(200);
+        given().when().get(accessUri).then().statusCode(200).headers(CONTENT_HEADERS);
+        assertContentHeaders("/n/" + NS + "/b/" + bucket + "/o/report.pdf");
+    }
+
     @Test
     void getObject_range_isSatisfiedRefusedOrMalformed() {
         String bucket = uniqueBucket("it-range");

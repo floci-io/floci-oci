@@ -266,12 +266,12 @@ class ObjectStorageServiceTest {
         bucket("gate");
         byte[] data = "v1".getBytes(StandardCharsets.UTF_8);
         List<Boolean> replaces = new ArrayList<>();
-        service.putObject(NS, "gate", "o", data, null, null, null, null, null, replaces::add);
-        service.putObject(NS, "gate", "o", data, null, null, null, null, null, replaces::add);
+        service.putObject(NS, "gate", "o", data, null, null, null, null, null, null, replaces::add);
+        service.putObject(NS, "gate", "o", data, null, null, null, null, null, null, replaces::add);
         assertEquals(List.of(false, true), replaces);
 
         assertThrows(IllegalStateException.class, () -> service.putObject(NS, "gate", "new", data, null, null,
-                null, null, null, ignored -> {
+                null, null, null, null, ignored -> {
                     throw new IllegalStateException();
                 }));
         assertThrows(OciException.class, () -> service.getObject(NS, "gate", "new"));

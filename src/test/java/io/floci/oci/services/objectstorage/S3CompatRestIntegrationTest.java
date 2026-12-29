@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -162,6 +163,72 @@ class S3CompatRestIntegrationTest {
             .when().put("/" + bucket + "/chunked.txt")
             .then().statusCode(200);
         s3().when().get("/" + bucket + "/chunked.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    @Test
+    void contentHeadersAreSharedWithTheNativeApi() {
+        String bucket = bucket();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        Map<String, String> contentHeaders = Map.of("Cache-Control", "no-cache", "Content-Language", "en",
+                "Content-Disposition", "attachment; filename=\"a.txt\"", "Content-Encoding", "br");
+        s3().headers(contentHeaders).body("hello").when().put("/" + bucket + "/a.txt").then().statusCode(200);
+
+        s3().when().get("/" + bucket + "/a.txt").then().statusCode(200).headers(contentHeaders);
+        s3().when().head("/" + bucket + "/a.txt").then().statusCode(200).headers(contentHeaders);
+        given().when().get("/n/" + NAMESPACE + "/b/" + bucket + "/o/a.txt")
+            .then().statusCode(200).headers(contentHeaders);
+
+        s3().header("x-amz-copy-source", "/" + bucket + "/a.txt").when().put("/" + bucket + "/copy.txt")
+            .then().statusCode(200);
+        s3().when().head("/" + bucket + "/copy.txt").then().statusCode(200).headers(contentHeaders);
+
+        s3().header("x-amz-copy-source", "/" + bucket + "/a.txt").header("x-amz-metadata-directive", "REPLACE")
+                .header("Cache-Control", "max-age=60")
+            .when().put("/" + bucket + "/replaced.txt")
+            .then().statusCode(200);
+        s3().when().head("/" + bucket + "/replaced.txt")
+            .then().statusCode(200)
+                .header("Cache-Control", equalTo("max-age=60"))
+                .header("Content-Disposition", nullValue());
+    }
+
+    @Test
+    void multipartUploadKeepsItsContentHeaders() {
+        String bucket = bucket();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        String uploadId = s3().header("Content-Disposition", "inline")
+            .when().post("/" + bucket + "/big.bin?uploads")
+            .then().statusCode(200).extract().path("InitiateMultipartUploadResult.UploadId");
+        String etag = s3().body("part").when().put("/" + bucket + "/big.bin?partNumber=1&uploadId=" + uploadId)
+            .then().statusCode(200).extract().header("ETag");
+        s3().body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag
+                + "</ETag></Part></CompleteMultipartUpload>")
+            .when().post("/" + bucket + "/big.bin?uploadId=" + uploadId)
+            .then().statusCode(200);
+
+        s3().when().head("/" + bucket + "/big.bin")
+            .then().statusCode(200).header("Content-Disposition", equalTo("inline"));
+    }
+
+    @Test
+    void awsChunkedIsNeverStoredAsTheContentEncoding() {
+        String bucket = bucket();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        String chunked = "5;chunk-signature=aa\r\nhello\r\n0;chunk-signature=bb\r\n\r\n";
+        Map<String, String> storedBySent = new LinkedHashMap<>();
+        storedBySent.put("aws-chunked", null);
+        storedBySent.put("aws-chunked,br", "br");
+        storedBySent.put("br, AWS-CHUNKED", "br");
+        storedBySent.forEach((sent, stored) -> {
+            s3().header("Content-Encoding", sent)
+                    .header("x-amz-content-sha256", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD")
+                    .header("x-amz-decoded-content-length", "5")
+                    .body(chunked.getBytes(StandardCharsets.ISO_8859_1))
+                .when().put("/" + bucket + "/chunked.txt")
+                .then().statusCode(200);
+            s3().when().get("/" + bucket + "/chunked.txt")
+                .then().statusCode(200).header("Content-Encoding", equalTo(stored)).body(equalTo("hello"));
+        });
     }
 
     @Test

@@ -15,6 +15,7 @@ public class StoredMultipartUpload {
     private String uploadId;
     private String timeCreated;
     private String contentType;
+    private ContentHeaders contentHeaders;
     private Map<String, String> metadata;
     private Map<Integer, Part> parts = new LinkedHashMap<>();
 
@@ -29,6 +30,7 @@ public class StoredMultipartUpload {
         this.uploadId = other.uploadId;
         this.timeCreated = other.timeCreated;
         this.contentType = other.contentType;
+        this.contentHeaders = other.contentHeaders;
         this.metadata = other.metadata == null ? null : new LinkedHashMap<>(other.metadata);
         this.parts = other.parts == null ? null : new LinkedHashMap<>(other.parts);
     }
@@ -121,6 +123,14 @@ public class StoredMultipartUpload {
 
     public void setContentType(String contentType) {
         this.contentType = contentType;
+    }
+
+    public ContentHeaders getContentHeaders() {
+        return contentHeaders;
+    }
+
+    public void setContentHeaders(ContentHeaders contentHeaders) {
+        this.contentHeaders = contentHeaders;
     }
 
     public Map<String, String> getMetadata() {

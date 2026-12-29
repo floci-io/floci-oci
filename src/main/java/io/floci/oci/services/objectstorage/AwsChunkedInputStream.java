@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.stream.Collectors;
 
 /**
  * Decodes an {@code aws-chunked} body as it is read, for the S3 Compatibility API, which accepts
@@ -73,6 +75,18 @@ final class AwsChunkedInputStream extends InputStream {
     static boolean isAwsChunked(String contentEncoding, String contentSha256) {
         return (contentEncoding != null && contentEncoding.toLowerCase().contains("aws-chunked"))
                 || (contentSha256 != null && contentSha256.startsWith("STREAMING-"));
+    }
+
+    /** The encodings left once {@code aws-chunked} is taken out of a {@code Content-Encoding}, or null for none. */
+    static String withoutAwsChunked(String contentEncoding) {
+        if (contentEncoding == null) {
+            return null;
+        }
+        String encodings = Arrays.stream(contentEncoding.split(","))
+                .map(String::trim)
+                .filter(encoding -> !encoding.equalsIgnoreCase("aws-chunked"))
+                .collect(Collectors.joining(","));
+        return encodings.isEmpty() ? null : encodings;
     }
 
     @Override

@@ -12,6 +12,7 @@ import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.identity.policy.PolicyEnforcer;
 import io.floci.oci.services.identity.policy.PolicyEvaluator.Permission;
 import io.floci.oci.services.objectstorage.ObjectStorageService.BatchDeleteResult;
+import io.floci.oci.services.objectstorage.model.ContentHeaders;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredLifecyclePolicy;
 import io.floci.oci.services.objectstorage.model.StoredLifecycleRule;
@@ -194,7 +195,7 @@ public class ObjectStorageController {
                               InputStream body) throws IOException {
         byte[] data = body.readAllBytes();
         StoredOsObject o = service.putObject(namespaceName, bucketName, objectName, data,
-                contentType, contentMd5, opcMeta(headers), ifMatch, ifNoneMatch,
+                contentType, contentHeaders(headers), contentMd5, opcMeta(headers), ifMatch, ifNoneMatch,
                 replaces -> refuseIfDenied("PutObject", List.of(List.of(replaces
                         ? ObjectStoragePermissions.OBJECT_OVERWRITE : ObjectStoragePermissions.OBJECT_CREATE)),
                         namespaceName, bucketName, objectName));
@@ -401,7 +402,10 @@ public class ObjectStorageController {
             refuseIfDenied("createMultipartUpload", namespaceName, bucketName, str(body, "object"));
         }
         StoredMultipartUpload u = service.createMultipartUpload(namespaceName, bucketName,
-                str(body, "object"), str(body, "contentType"), stringMap(body, "metadata"));
+                str(body, "object"), str(body, "contentType"),
+                new ContentHeaders(str(body, "cacheControl"), str(body, "contentDisposition"),
+                        str(body, "contentEncoding"), str(body, "contentLanguage")),
+                stringMap(body, "metadata"));
         return Response.ok(multipartJson(u)).build();
     }
 
@@ -719,6 +723,7 @@ public class ObjectStorageController {
         if (contentRange != null) {
             builder.header("content-range", contentRange);
         }
+        addContentHeaders(builder, o);
         if (o.getMetadata() != null) {
             o.getMetadata().forEach((k, v) -> builder.header("opc-meta-" + k, v));
         }
@@ -916,6 +921,22 @@ public class ObjectStorageController {
             builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
         }
         return builder.build();
+    }
+
+    static ContentHeaders contentHeaders(HttpHeaders headers) {
+        return new ContentHeaders(headers.getHeaderString("Cache-Control"),
+                headers.getHeaderString("Content-Disposition"), headers.getHeaderString("Content-Encoding"),
+                headers.getHeaderString("Content-Language"));
+    }
+
+    static void addContentHeaders(Response.ResponseBuilder builder, StoredOsObject o) {
+        ContentHeaders contentHeaders = o.getContentHeaders();
+        if (contentHeaders != null) {
+            builder.header("cache-control", contentHeaders.cacheControl())
+                    .header("content-disposition", contentHeaders.contentDisposition())
+                    .header("content-encoding", contentHeaders.contentEncoding())
+                    .header("content-language", contentHeaders.contentLanguage());
+        }
     }
 
     private static Map<String, String> opcMeta(HttpHeaders headers) {

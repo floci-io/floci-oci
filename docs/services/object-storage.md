@@ -8,7 +8,7 @@ OCI Object Storage — unversioned paths under `/n/{namespace}/b/{bucket}/o/{obj
 |---|---|
 | Namespace | GetNamespace (`/n`), GetNamespaceMetadata |
 | Buckets | Create, Get, Head, List, Update (including `versioning`), Delete (must hold no objects or object versions) |
-| Objects | Put (Content-MD5 check, `opc-meta-*`, conditional headers), Get (Range → 206), Head, Delete; `versionId` on Get, Head and Delete |
+| Objects | Put (Content-MD5 check, `opc-meta-*`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, conditional headers), Get (Range → 206), Head, Delete; `versionId` on Get, Head and Delete |
 | Listing | ListObjects with `prefix`/`start`/`startAfter`/`end`/`delimiter`/`limit`/`fields`, `nextStartWith` truncation; ListObjectVersions (`/objectversions`), paged with `opc-next-page` |
 | Actions | RenameObject; CopyObject (`sourceVersionId`, async, work request, terminal status `COMPLETED`); BatchDeleteObjects (per-object success/failure results, optional per-entry `ifMatch`, `isSkipDeletedResult`) |
 | Multipart | CreateMultipartUpload, UploadPart, Commit, Abort, List, ListMultipartUploadParts (paged with `opc-next-page`) |
@@ -215,6 +215,8 @@ reaches the native API as before.
   compartment), as on real OCI.
 - ETags are the hex MD5 S3 clients expect; a multipart object's is the hex MD5 of the part
   MD5s followed by `-<parts>`. `x-amz-meta-*` maps to `opc-meta-*`.
+- `Cache-Control`, `Content-Disposition`, `Content-Encoding` and `Content-Language` are kept and
+  returned as on the native API. `aws-chunked` is left out of the stored `Content-Encoding`.
 - `aws-chunked` uploads (`STREAMING-*` payloads, with or without trailing checksums) are
   decoded. When signature verification applies, the chunk and trailer signatures are checked too
   (see below); trailing checksum values are not checked. A body that ends early or breaks the

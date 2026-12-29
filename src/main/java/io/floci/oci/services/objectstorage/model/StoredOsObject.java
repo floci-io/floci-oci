@@ -14,6 +14,8 @@ public class StoredOsObject {
     private String multipartMd5;
     private String etag;
     private String contentType;
+    /** Null on an object stored before these headers were kept. */
+    private ContentHeaders contentHeaders;
     private String storageTier;
     private String timeCreated;
     private String timeModified;
@@ -72,6 +74,14 @@ public class StoredOsObject {
 
     public void setContentType(String contentType) {
         this.contentType = contentType;
+    }
+
+    public ContentHeaders getContentHeaders() {
+        return contentHeaders;
+    }
+
+    public void setContentHeaders(ContentHeaders contentHeaders) {
+        this.contentHeaders = contentHeaders;
     }
 
     public String getStorageTier() {
