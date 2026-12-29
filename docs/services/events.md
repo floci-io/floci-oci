@@ -62,6 +62,8 @@ A rule receives events from its own compartment and every child compartment.
 | Kubernetes Engine | `com.oraclecloud.clustersapi.create<type>`, `update<type>` and `delete<type>` for `cluster` and `nodepool`, each with `.begin` and `.end` | Always |
 | Container repositories | `com.oraclecloud.artifacts.createcontainerrepository`, `updatecontainerrepository`, `changecontainerrepositorycompartment` and `deletecontainerrepository`, and `updatecontainerconfiguration` | Always |
 | Container images | `com.oraclecloud.artifacts.uploaddockerimage`, `readdockerrepositorymanifest`, `removecontainerversion`, `deletecontainerimage` and `restorecontainerimage` | Always |
+| Vaults | `com.oraclecloud.keymanagementservice.createvault`, `changevaultcompartment`, `schedulevaultdeletion` and `cancelvaultdeletion`, each with `.begin` and `.end` | Always |
+| Keys | `com.oraclecloud.keymanagementservice.createkey`, `createkeyversion`, `enablekey`, `disablekey`, `schedulekeydeletion` and `cancelkeydeletion`, each with `.begin` and `.end` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -101,6 +103,11 @@ A cluster's `createcluster.end` follows once its Kubernetes API answers. Every m
 a pull downloads has its own event, so a multi-platform image has one for the index and one for each
 platform, and a HEAD request has none (inferred). The types Oracle marks as legacy, such as
 `deletedockerrepository`, are not sent next to the ones that replaced them.
+
+Importing a key or a key version sends the same events as creating one (inferred). A key's
+`additionalDetails` hold `vaultId`, and a key version's `keyId` and `keyversionId` too; the `lsn`, `state`
+and `lastModifiedTimestamp` of Oracle's examples are left out. Oracle lists no events for updating a
+vault or a key, or for secrets.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -158,5 +165,5 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 ## Notes and limitations
 
 Only Object Storage, Compute, Block Volume, Networking, Identity, Functions, Notifications, API
-Gateway, Kubernetes Engine and Container Registry emit events today. `getunsubscription`, for an
+Gateway, Kubernetes Engine, Container Registry and Vault emit events today. `getunsubscription`, for an
 opened unsubscribe link, is not emitted. Delivery has no retries and no dead-letter handling.

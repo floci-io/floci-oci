@@ -2,6 +2,7 @@ package io.floci.oci.services.kms;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.kms.model.StoredKey;
 import io.floci.oci.services.kms.model.StoredKey.StoredKeyVersion;
@@ -18,9 +19,11 @@ import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
@@ -34,6 +37,7 @@ class KmsServiceTest {
 
     private static final String COMPARTMENT = "ocid1.compartment.oc1..kmstestcompartment";
 
+    private final List<OciEvents.Event> events = new ArrayList<>();
     private KmsService service;
     private InMemoryStorage<String, StoredVault> vaultStore;
 
@@ -44,7 +48,8 @@ class KmsServiceTest {
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
         vaultStore = new InMemoryStorage<>();
-        service = new KmsService(vaultStore, new InMemoryStorage<>(), new InMemoryStorage<>(), config);
+        service = new KmsService(vaultStore, new InMemoryStorage<>(), new InMemoryStorage<>(), config,
+                events::add);
     }
 
     @Test
@@ -89,6 +94,42 @@ class KmsServiceTest {
         StoredVault cancelled = service.cancelVaultDeletion(v.getId(), null);
         assertEquals("ACTIVE", cancelled.getLifecycleState());
         assertNull(cancelled.getTimeOfDeletion());
+    }
+
+    @Test
+    void vaultsAndKeysEmitTheirEvents() throws Exception {
+        StoredVault vault = vault();
+        StoredKey key = aesKey(vault);
+        String wrapped = Base64.getEncoder().encodeToString(rsaOaepSha256(new byte[32]));
+        service.importKey(COMPARTMENT, "imported", "AES", 32, null, null, wrapped, "RSA_OAEP_SHA256", null, null);
+        StoredKeyVersion version = service.createKeyVersion(null, key.getId());
+        service.importKeyVersion(key.getId(), wrapped, "RSA_OAEP_SHA256");
+        service.setKeyEnabled(null, key.getId(), false, null);
+        service.setKeyEnabled(null, key.getId(), true, null);
+        service.updateKey(null, key.getId(), "renamed", null, null, null);
+        service.scheduleKeyDeletion(null, key.getId(), null, null);
+        service.cancelKeyDeletion(null, key.getId(), null);
+        service.changeVaultCompartment(vault.getId(), "other", null);
+        service.scheduleVaultDeletion(vault.getId(), null, null);
+        service.cancelVaultDeletion(vault.getId(), null);
+
+        List<String> expected = new ArrayList<>();
+        for (String operation : List.of("createvault", "createkey", "createkey", "createkeyversion",
+                "createkeyversion", "disablekey", "enablekey", "schedulekeydeletion", "cancelkeydeletion",
+                "changevaultcompartment", "schedulevaultdeletion", "cancelvaultdeletion")) {
+            expected.add("com.oraclecloud.keymanagementservice." + operation + ".begin");
+            expected.add("com.oraclecloud.keymanagementservice." + operation + ".end");
+        }
+        assertEquals(expected, events.stream().map(OciEvents.Event::eventType).toList());
+        assertEquals(new OciEvents.Event("com.oraclecloud.keymanagementservice.createvault.end",
+                "KeyManagementService", COMPARTMENT, "test-vault", vault.getId(), null, null, null, null),
+                events.get(1));
+        assertEquals(new OciEvents.Event("com.oraclecloud.keymanagementservice.createkeyversion.end",
+                "KeyManagementService", COMPARTMENT, "aes-key", key.getId(), null, null, null,
+                Map.of("vaultId", vault.getId(), "keyId", key.getId(), "keyversionId", version.getId())),
+                events.get(7));
+        assertEquals(List.of(COMPARTMENT, "other"),
+                List.of(events.get(18).compartmentId(), events.get(19).compartmentId()));
     }
 
     @Test

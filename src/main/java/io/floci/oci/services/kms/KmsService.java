@@ -6,6 +6,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -18,6 +19,7 @@ import io.floci.oci.services.kms.model.StoredWrappingKey;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -74,10 +76,12 @@ public class KmsService implements CompartmentUsage {
     private final EmulatorConfig config;
     private final OciContext ociContext;
     private final ServiceRegistry serviceRegistry;
+    private final KmsEvents events;
 
     @Inject
     public KmsService(StorageFactory storageFactory, EmulatorConfig config,
-                      ServiceRegistry serviceRegistry, OciContext ociContext) {
+                      ServiceRegistry serviceRegistry, OciContext ociContext, Instance<OciEvents> events) {
+        this.events = new KmsEvents(OciEvents.of(events));
         this.config = config;
         this.ociContext = ociContext;
         this.serviceRegistry = serviceRegistry;
@@ -91,6 +95,12 @@ public class KmsService implements CompartmentUsage {
 
     KmsService(StorageBackend<String, StoredVault> vaults, StorageBackend<String, StoredKey> keys,
                StorageBackend<String, StoredWrappingKey> wrappingKeys, EmulatorConfig config) {
+        this(vaults, keys, wrappingKeys, config, OciEvents.NONE);
+    }
+
+    KmsService(StorageBackend<String, StoredVault> vaults, StorageBackend<String, StoredKey> keys,
+               StorageBackend<String, StoredWrappingKey> wrappingKeys, EmulatorConfig config, OciEvents events) {
+        this.events = new KmsEvents(events);
         this.ociContext = OciContext.fromConfig(config);
         this.vaults = vaults;
         this.keys = keys;
@@ -129,6 +139,7 @@ public class KmsService implements CompartmentUsage {
         v.setEtag(Etags.newEtag());
         vaults.put(v.getId(), v);
         LOG.infof("createVault %s (%s)", displayName, v.getId());
+        events.vault("createvault", v);
         return v;
     }
 
@@ -172,6 +183,7 @@ public class KmsService implements CompartmentUsage {
                 : Instant.now().plusSeconds(30 * 24 * 3600).toString());
         v.setEtag(Etags.newEtag());
         vaults.put(vaultId, v);
+        events.vault("schedulevaultdeletion", v);
         return v;
     }
 
@@ -182,6 +194,7 @@ public class KmsService implements CompartmentUsage {
         v.setTimeOfDeletion(null);
         v.setEtag(Etags.newEtag());
         vaults.put(vaultId, v);
+        events.vault("cancelvaultdeletion", v);
         return v;
     }
 
@@ -189,9 +202,11 @@ public class KmsService implements CompartmentUsage {
         StoredVault v = getVault(vaultId);
         Etags.checkIfMatch(ifMatch, v.getEtag());
         require(compartmentId, "compartmentId");
+        String from = v.getCompartmentId();
         v.setCompartmentId(compartmentId);
         v.setEtag(Etags.newEtag());
         vaults.put(vaultId, v);
+        events.vaultMoved(v, from);
     }
 
     /**
@@ -256,6 +271,7 @@ public class KmsService implements CompartmentUsage {
         addVersion(key);
         keys.put(key.getId(), key);
         LOG.infof("createKey %s (%s, %s-%d)", displayName, key.getId(), algorithm, length);
+        events.key("createkey", key);
         return key;
     }
 
@@ -303,6 +319,7 @@ public class KmsService implements CompartmentUsage {
         key.setLifecycleState(enabled ? "ENABLED" : "DISABLED");
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
+        events.key(enabled ? "enablekey" : "disablekey", key);
         return key;
     }
 
@@ -315,6 +332,7 @@ public class KmsService implements CompartmentUsage {
                 : Instant.now().plusSeconds(30 * 24 * 3600).toString());
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
+        events.key("schedulekeydeletion", key);
         return key;
     }
 
@@ -325,6 +343,7 @@ public class KmsService implements CompartmentUsage {
         key.setTimeOfDeletion(null);
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
+        events.key("cancelkeydeletion", key);
         return key;
     }
 
@@ -333,6 +352,7 @@ public class KmsService implements CompartmentUsage {
         StoredKeyVersion version = addVersion(key);
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
+        events.keyVersionCreated(key, version);
         return version;
     }
 
@@ -420,6 +440,7 @@ public class KmsService implements CompartmentUsage {
         key.setCurrentKeyVersionId(version.getId());
         keys.put(key.getId(), key);
         LOG.infov("importKey {0} ({1}, {2}-{3})", displayName, key.getId(), algorithm, length);
+        events.key("createkey", key);
         return key;
     }
 
@@ -435,6 +456,7 @@ public class KmsService implements CompartmentUsage {
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
         LOG.infov("importKeyVersion {0} ({1})", keyId, version.getId());
+        events.keyVersionCreated(key, version);
         return version;
     }
 

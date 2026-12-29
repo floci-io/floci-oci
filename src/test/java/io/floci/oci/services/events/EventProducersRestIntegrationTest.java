@@ -109,6 +109,16 @@ class EventProducersRestIntegrationTest {
         assertDelivered("artifacts.createcontainerrepository", "artifacts.deletecontainerrepository");
     }
 
+    @Test
+    void vault() {
+        String vault = post("/20180608/vaults", Map.of("compartmentId", compartment, "displayName", "itproducers",
+                "vaultType", "DEFAULT")).getString("id");
+        post("/20180608/vaults/" + vault + "/actions/scheduleDeletion", Map.of());
+
+        assertDelivered("keymanagementservice.createvault.begin", "keymanagementservice.createvault.end",
+                "keymanagementservice.schedulevaultdeletion.begin", "keymanagementservice.schedulevaultdeletion.end");
+    }
+
     /** In a compartment of its own, so its events do not reach the rule. */
     private static TestNetworks.Network network() {
         return TestNetworks.create(TestCompartments.create("itproducersnet"));
