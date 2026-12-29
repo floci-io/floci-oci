@@ -210,10 +210,10 @@ refresh, and `GetIpv6` is `404 NotAuthorizedOrNotFound`.
 
 ## Notes and limitations
 
-VCN and subnet CIDR changes (add, modify and remove CIDR, IPv6), VLANs, DRG route tables and route
-distributions, local peering gateways, public IP objects (so a reserved private IP cannot be the
-target of a public IP) and the IPv6 address operations other than `ListIpv6s` and `GetIpv6`
-are not implemented.
+VCN and subnet CIDR changes (add, modify and remove CIDR, IPv6), VLANs, DRG route tables, route
+distributions and NAT policies, `GetAllDrgAttachments`, `UpgradeDrg`, `GetUpgradeStatus`, local
+peering gateways, public IP objects (so a reserved private IP cannot be the target of a public IP)
+and the IPv6 address operations other than `ListIpv6s` and `GetIpv6` are not implemented.
 
 OKE (clusters and node pools), Functions and Database with PostgreSQL check every VCN, subnet and
 network security group OCID they receive against this service: one that does not exist in the
