@@ -172,6 +172,23 @@ class AutonomousDatabaseSidecarServiceTest {
     }
 
     @Test
+    void aHealthyContainerWhoseAdminPasswordIsNeverConfirmedTimesOutSayingSo() {
+        AutonomousDatabaseService.Result created = service.create(details());
+        when(containers.health(any())).thenReturn(Health.AWAITING_PASSWORD);
+        service.pollReadiness();
+        assertEquals("PROVISIONING", service.get(created.database().getId()).getLifecycleState());
+
+        clock.advance(Duration.ofSeconds(601));
+        service.pollReadiness();
+
+        StoredAutonomousDatabase database = service.get(created.database().getId());
+        assertEquals("UNAVAILABLE", database.getLifecycleState());
+        assertTrue(database.getLifecycleDetails().contains(
+                "was healthy but its ADMIN password was not confirmed as set after 600 seconds"),
+                database.getLifecycleDetails());
+    }
+
+    @Test
     void aFailedImagePullIsUnavailable() {
         doThrow(new IllegalStateException("pull timed out")).when(containers).create(any(), any());
 
