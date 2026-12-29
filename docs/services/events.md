@@ -50,6 +50,10 @@ A rule receives events from its own compartment and every child compartment.
 | Compute images | `com.oraclecloud.computeapi.createimage` with `.begin` and `.end`, `updateimage`, `moveimage` and `deleteimage` | Always |
 | Block volumes | `com.oraclecloud.blockvolumes.createvolume`, `updatevolume` and `deletevolume`, each with `.begin` and `.end` | Always |
 | Boot volumes | `com.oraclecloud.blockvolumes.updatebootvolume` and `deletebootvolume`, each with `.begin` and `.end` | Always |
+| Networking | `com.oraclecloud.virtualnetwork.create<type>`, `update<type>` and `delete<type>` for `vcn`, `subnet`, `internetgateway`, `routetable`, `securitylist`, `networksecuritygroup`, `dhcpoptions`, `drg`, `drgattachment` and `privateip`, and `updatevnic` | Always |
+| Networking moves | `com.oraclecloud.virtualnetwork.change<type>compartment` for `internetgateway`, `routetable`, `securitylist`, `networksecuritygroup` and `dhcpoptions` | Always |
+| NAT gateways | `com.oraclecloud.natgateway.createnatgateway`, `updatenatgateway`, `changenatgatewaycompartment` and `deletenatgateway` | Always |
+| Service gateways | `com.oraclecloud.servicegateway.createservicegateway`, `updateservicegateway`, `changeservicegatewaycompartment`, `attachserviceid`, `detachserviceid`, and `deleteservicegateway` with `.begin` and `.end` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -73,6 +77,11 @@ volume, VNICs and attachments that a launch creates and a terminate removes have
 own (inferred).
 
 `moveimage` has no `resourceName` or `availabilityDomain`, as Oracle documents.
+
+Oracle's reference lists no event for moving a VCN, a subnet or a DRG to another compartment or for
+changing the rules of a network security group, so there is none. The defaults that CreateVcn makes and
+DeleteVcn removes have no events of their own (inferred). `availabilityDomain` is `all` for a resource of
+the whole region (inferred).
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -129,5 +138,5 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage, Compute and Block Volume emit events today. Delivery has no retries and no
-dead-letter handling.
+Only Object Storage, Compute, Block Volume and Networking emit events today. Delivery has no
+retries and no dead-letter handling.
