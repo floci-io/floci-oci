@@ -91,13 +91,26 @@ final class NosqlDml {
 
     private static void checkExpression(StoredNosqlTable table, SelectQuery scope, Expr expr) {
         switch (expr) {
-            case PathExpr path -> requireColumn(table, columnPath(scope, path).getFirst());
+            case PathExpr path -> checkRead(table, columnPath(scope, path));
             case Variable variable when variable.name().equalsIgnoreCase(scope.alias()) ->
                     throw new NosqlSyntaxException("Reading the whole row as " + variable.name()
                             + " is not supported by floci-oci");
             case Aggregate aggregate -> throw new NosqlSyntaxException(aggregate.function()
                     + "() is only allowed in the SELECT list");
             default -> NosqlQueryParser.operands(expr).forEach(operand -> checkExpression(table, scope, operand));
+        }
+    }
+
+    /** A RECORD declares its fields, so naming another one is an error; a MAP or JSON value may lack any key. */
+    private static void checkRead(StoredNosqlTable table, List<String> steps) {
+        ColumnType type = NosqlService.columnType(requireColumn(table, steps.getFirst()));
+        for (int i = 1; i < steps.size() && type != null; i++) {
+            ColumnType member = memberType(type, steps.get(i));
+            if (member == null && "RECORD".equals(type.base())) {
+                throw new NosqlSyntaxException("There is no field named " + steps.get(i) + " in "
+                        + String.join(".", steps.subList(0, i)));
+            }
+            type = member;
         }
     }
 

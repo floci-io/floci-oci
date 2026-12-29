@@ -736,7 +736,7 @@ public final class NosqlQueryParser {
     private static Object number(String text) {
         if (text.contains(".") || text.contains("e") || text.contains("E")) {
             double value = Double.parseDouble(text);
-            BigDecimal exact = new BigDecimal(text);
+            BigDecimal exact = decimal(text);
             // A literal no DOUBLE holds exactly as written is a NUMBER, so storing it loses no digits.
             if (Double.isInfinite(value) || exact.compareTo(BigDecimal.valueOf(value)) != 0) {
                 return exact;
@@ -751,6 +751,14 @@ public final class NosqlQueryParser {
             return value;
         } catch (NumberFormatException e) {
             return new BigDecimal(text);
+        }
+    }
+
+    private static BigDecimal decimal(String text) {
+        try {
+            return new BigDecimal(text);
+        } catch (NumberFormatException e) {
+            throw new NosqlSyntaxException("The number " + text + " is out of range");
         }
     }
 }

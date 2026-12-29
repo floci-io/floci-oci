@@ -502,21 +502,23 @@ public final class NosqlQueryEvaluator {
         boolean floating = isFloating(l) || isFloating(r);
         BigDecimal a = decimal(l);
         BigDecimal b = decimal(r);
-        return switch (op) {
-            case '+' -> numeric(a.add(b), integral, floating);
-            case '-' -> numeric(a.subtract(b), integral, floating);
-            case '*' -> numeric(a.multiply(b), integral, floating);
-            case '/' -> {
-                if (b.signum() == 0) {
-                    if (writes) {
-                        throw new NosqlSyntaxException("Division by zero");
-                    }
-                    yield null;
-                }
-                yield a.divide(b, MathContext.DECIMAL64).doubleValue();
+        if (op == '/' && b.signum() == 0) {
+            if (writes) {
+                throw new NosqlSyntaxException("Division by zero");
             }
-            default -> null;
-        };
+            return null;
+        }
+        try {
+            return switch (op) {
+                case '+' -> numeric(a.add(b), integral, floating);
+                case '-' -> numeric(a.subtract(b), integral, floating);
+                case '*' -> numeric(a.multiply(b), integral, floating);
+                case '/' -> a.divide(b, MathContext.DECIMAL64).doubleValue();
+                default -> null;
+            };
+        } catch (ArithmeticException e) {
+            throw new NosqlSyntaxException("The result of " + op + " is out of range");
+        }
     }
 
     private static boolean isIntegral(Number n) {

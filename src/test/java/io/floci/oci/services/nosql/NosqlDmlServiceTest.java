@@ -216,6 +216,10 @@ class NosqlDmlServiceTest {
         assertEquals(Duration.ofDays(2), lifetime(1));
         items("UPDATE users SET age = 3, SET TTL age DAYS WHERE id = 1");
         assertEquals(Duration.ofDays(3), lifetime(1));
+        items("UPDATE users SET age = 3, SET TTL age DAYS, SET age = 4 WHERE id = 1");
+        assertEquals(Duration.ofDays(4), lifetime(1), "the TTL is evaluated after every SET");
+        items("UPDATE users SET TTL 1.9 DAYS WHERE id = 1");
+        assertEquals(Duration.ofDays(1), lifetime(1), "a fraction is cut off");
         items("UPDATE users SET TTL 1 DAYS, SET TTL -4 HOURS WHERE id = 1");
         assertNull(row(1).expiresAt());
         items("UPDATE users SET TTL USING TABLE DEFAULT WHERE id = 1");
@@ -288,6 +292,36 @@ class NosqlDmlServiceTest {
         assertTrue(refused("UPDATE users SET info.tags.a = 1 WHERE id = 1").contains("is an array"));
         assertTrue(refused("UPDATE users $u SET info = $u WHERE id = 1").contains("whole row"));
         refused("UPDATE users SET age = name + 1 WHERE id = 1");
+    }
+
+    @Test
+    void readingAFieldARecordDoesNotDeclareIsRefused() {
+        createTable("homes", "CREATE TABLE homes (id INTEGER, zip INTEGER, info JSON,"
+                + " addr RECORD(street STRING, geo RECORD(lat DOUBLE)), PRIMARY KEY (id))");
+        items("INSERT INTO homes (id, addr) VALUES (1, {\"street\" : \"a\"})");
+        String unknown = "UPDATE homes SET zip = addr.city WHERE id = 1";
+        assertEquals("There is no field named city in addr", refused(unknown));
+        assertEquals("There is no field named city in addr",
+                assertThrows(OciException.class, () -> service.prepare(COMPARTMENT, unknown)).getMessage());
+        assertEquals("There is no field named lon in addr.geo",
+                refused("DELETE FROM homes h WHERE h.addr.geo.lon = 1"));
+        assertEquals("There is no field named city in addr",
+                refused("DELETE FROM homes WHERE id = 1 RETURNING addr.city"));
+        items("UPDATE homes SET addr.street = info.any.key WHERE id = 1");
+        assertEquals(List.of(Map.of("NumRowsUpdated", 1)),
+                items("UPDATE homes SET info = ADDR.street WHERE id = 1"));
+    }
+
+    @Test
+    void aNumberOutOfRangeIsASyntaxError() {
+        seed();
+        assertTrue(refused("UPDATE users SET age = 1e3000000000 WHERE id = 1").contains("out of range"));
+        assertTrue(refused("SELECT * FROM users WHERE age < 1e3000000000").contains("out of range"));
+        assertEquals(400, assertThrows(OciException.class,
+                () -> service.prepare(COMPARTMENT, "SELECT 1e-3000000000 FROM users")).getHttpStatus());
+        assertTrue(service.summarize("SELECT 1e3000000000 FROM users").containsKey("syntaxError"));
+        assertTrue(refused("SELECT age + 1e999999999 FROM users").contains("out of range"));
+        assertEquals(2, items("SELECT id FROM users WHERE age < 1e400").size());
     }
 
     @Test
