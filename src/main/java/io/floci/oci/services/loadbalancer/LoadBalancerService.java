@@ -42,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Load Balancer management plane, API version {@code 20170115} (oci-go-sdk/loadbalancer
@@ -86,6 +87,11 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     static final int DEFAULT_INTERVAL_MILLIS = 10000;
     static final String DEFAULT_RESPONSE_BODY_REGEX = ".*";
     static final String DEFAULT_URL_PATH = "/";
+
+    /** An RFC 6265 cookie name (an RFC 7230 token), which the wildcard "*" is one of. */
+    private static final Pattern COOKIE_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+    /** An RFC 6265 attribute value: no control character and no semicolon. */
+    private static final Pattern COOKIE_ATTRIBUTE = Pattern.compile("[\\x20-\\x7E&&[^;]]+");
 
     private final StorageBackend<String, StoredLoadBalancer> loadBalancers;
     private final EmulatorConfig config;
@@ -428,7 +434,13 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                                    String ifMatch) {
         return mutate(loadBalancerId, ifMatch, "UpdateBackendSet", lb -> {
             backendSet(lb, backendSetName);
-            lb.getBackendSets().put(backendSetName, backendSet(backendSetName, details));
+            StoredBackendSet updated = backendSet(backendSetName, details);
+            for (StoredListener listener : lb.getListeners().values()) {
+                if (backendSetName.equals(listener.getDefaultBackendSetName())) {
+                    requireCookieFits(listener.getName(), listener.getProtocol(), updated);
+                }
+            }
+            lb.getBackendSets().put(backendSetName, updated);
         });
     }
 
@@ -821,7 +833,11 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                     + "lbCookieSessionPersistenceConfiguration cannot both be set");
         }
         if (session != null) {
-            requireString(session, "cookieName");
+            requireCookieName(requireString(session, "cookieName"));
+            bool(session, "disableFallback");
+        }
+        if (lbCookie != null) {
+            requireLbCookie(lbCookie);
         }
         StoredBackendSet set = new StoredBackendSet();
         set.setName(name);
@@ -845,6 +861,45 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
             }
         }
         return set;
+    }
+
+    /** The rules of LbCookieSessionPersistenceConfigurationDetails, and values a Set-Cookie header can carry. */
+    private static void requireLbCookie(Map<String, Object> details) {
+        String cookieName = string(details, "cookieName");
+        if (cookieName != null) {
+            requireCookieName(cookieName);
+        }
+        for (String field : List.of("domain", "path")) {
+            String value = string(details, field);
+            if (value != null && !COOKIE_ATTRIBUTE.matcher(value).matches()) {
+                throw OciException.invalidParameter("Invalid " + field + ": not a valid cookie attribute value");
+            }
+        }
+        Integer maxAge = integer(details, "maxAgeInSeconds");
+        if (maxAge != null && maxAge < 1) {
+            throw OciException.invalidParameter("maxAgeInSeconds must be at least 1");
+        }
+        for (String field : List.of("disableFallback", "isSecure", "isHttpOnly")) {
+            bool(details, field);
+        }
+    }
+
+    private static void requireCookieName(String cookieName) {
+        if (!COOKIE_NAME.matcher(cookieName).matches()) {
+            throw OciException.invalidParameter("Invalid cookieName: not a valid cookie name");
+        }
+    }
+
+    /**
+     * "If you set this field to true, you cannot associate the corresponding backend set with an
+     * HTTP listener" (oci-go-sdk lb_cookie_session_persistence_configuration_details.go, IsSecure).
+     */
+    private static void requireCookieFits(String listenerName, String protocol, StoredBackendSet set) {
+        Map<String, Object> lbCookie = set.getLbCookieSessionPersistenceConfiguration();
+        if ("HTTP".equals(protocol) && lbCookie != null && Boolean.TRUE.equals(lbCookie.get("isSecure"))) {
+            throw OciException.invalidParameter("Listener " + listenerName + ": an HTTP listener cannot use backend "
+                    + "set " + set.getName() + ", whose lbCookieSessionPersistenceConfiguration has isSecure true");
+        }
     }
 
     /** A HealthChecker from HealthCheckerDetails: only {@code protocol} is required, the rest default. */
@@ -929,6 +984,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         requirePort(port, "port");
         String protocol = requireString(details, "protocol");
         LoadBalancerCatalog.requireProtocol(protocol);
+        requireCookieFits(name, protocol, lb.getBackendSets().get(defaultBackendSetName));
         if (details.get("sslConfiguration") != null) {
             throw OciException.notImplemented("TLS listeners (sslConfiguration) are not emulated by floci-oci");
         }

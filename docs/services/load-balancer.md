@@ -51,6 +51,29 @@ backend set is a `501`.
   `CRITICAL`, gets no new connection. A `backup` backend gets traffic only when no other backend
   can take it. With no backend left, an HTTP listener answers `502` and a TCP listener closes the
   connection.
+- **WebSockets**: an HTTP or HTTP2 listener passes an HTTP/1.1 WebSocket handshake on to the
+  backend and, once it answers `101`, relays bytes both ways until either side closes. Any other
+  answer is relayed as a normal response. No other `Upgrade` is passed on. An open WebSocket counts
+  as a connection of its backend for `LEAST_CONNECTIONS`. It is closed when its listener or load
+  balancer is deleted, when the settings of the listener or its backend set change, when its backend
+  is removed or set `offline`, and on a state reset. Draining its backend, or changing another
+  backend, leaves it open.
+- **Session persistence** on HTTP and HTTP2 listeners, by one of two mutually exclusive
+  configurations of the backend set. Set neither on UpdateBackendSet to turn it off.
+    - `sessionPersistenceConfiguration` (application cookie): the session starts when a backend's
+      response sets the cookie `cookieName` (`*` is any cookie), and ends when the client no longer
+      sends that cookie, for example because the backend deleted it with a past expiration date.
+      The load balancer adds a cookie of its own, `X-Oracle-BMC-LBS-Route`, that leads back to the
+      backend.
+    - `lbCookieSessionPersistenceConfiguration` (load balancer cookie): the load balancer sets the
+      cookie `cookieName` (default `X-Oracle-BMC-LBS-Route`) with `Path` (default `/`), and with
+      `Domain`, `Max-Age`, `Secure` and `HttpOnly` when `domain`, `maxAgeInSeconds`, `isSecure` and
+      `isHttpOnly` ask for them. A backend set with `isSecure` cannot be used by an HTTP listener
+      (`400 InvalidParameter`).
+    - A `drain` backend still serves the sessions it has. When a session's backend is `offline`,
+      `CRITICAL` or removed, the policy picks another one, or with `disableFallback` the answer is
+      `502` until the client stops sending the cookie. A cookie the load balancer did not issue for
+      this backend set and configuration is ignored.
 - **Headers**: an HTTP listener drops hop-by-hop headers, and the headers a `Connection` header
   names, in both directions, and adds `X-Forwarded-For` (appended
   to), `X-Forwarded-Host`, `X-Forwarded-Port` (the listener's `port`), `X-Forwarded-Proto` and
@@ -58,7 +81,8 @@ backend set is a `501`.
   when the client sent one, generated otherwise, and set on the backend request and on the
   response (oci-go-sdk `load_balancer.go`).
 - **Idle timeout**: `connectionConfiguration.idleTimeout` when set, otherwise 60 s for HTTP and
-  300 s for TCP.
+  300 s for TCP. A WebSocket is closed when either direction carries nothing for that long:
+  traffic one way does not keep the other alive.
 - **Health checks** run every `intervalInMillis` with the backend set's health checker: an HTTP
   `GET` of `urlPath` that must answer `returnCode` with a body matching `responseBodyRegex`, or a
   TCP connect, on `port` (0 is the backend's port), within `timeoutInMillis`. The regex is
@@ -160,11 +184,20 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   `WARNING`, the `502` with no backend left, and the forwarded headers (taken from the Load
   Balancer documentation, not the SDK models). `healthCheckResults` holds one entry, from
   `sourceIpAddress` `127.0.0.1`, since floci-oci runs one load balancer node.
+- WebSockets: which changes close an open one (see above), and the `502` or `504` when the backend
+  cannot be reached.
+- Session persistence: the value of the load balancer's cookie (a keyed hash; Oracle only says to
+  treat it as opaque), its key lasting until floci-oci restarts, after which clients are balanced
+  anew, the name and `Path=/` of the cookie added for application cookie stickiness, the load
+  balancer cookie being set on every response of a backend, a session staying with its original
+  backend after a fallback until a new cookie is set, and the `400` for a cookie name, `domain` or
+  `path` that a `Set-Cookie` header cannot carry.
 
 ## Notes & limitations
 
-- Not in the data plane: TLS (listeners and backend sets reject `sslConfiguration`), session
-  persistence, `backendMaxConnections` and `maxConnections`, WebSocket upgrades, GRPC, and the
-  backend TCP proxy protocol.
+- Not in the data plane: TLS (listeners and backend sets reject `sslConfiguration`),
+  `backendMaxConnections` and `maxConnections`, GRPC, rule sets, and the backend TCP proxy protocol.
+- A WebSocket client must wait for the `101` before it sends data, as RFC 6455 section 4.1 requires:
+  what it sends earlier is dropped.
 - `ipMode` and `ipv6SubnetCidr` are accepted but have no effect. Reserved IPs are not emulated: `reservedIps` on create or update is a `501`.
 - `ListLoadBalancers` ignores `detail`: the full shape is always returned.

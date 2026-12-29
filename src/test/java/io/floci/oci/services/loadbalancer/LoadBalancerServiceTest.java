@@ -393,4 +393,48 @@ class LoadBalancerServiceTest {
         assertEquals(List.of("bs"), health.get("unknownStateBackendSetNames"));
         assertEquals(1, health.get("totalBackendSetCount"));
     }
+
+    // ── Session persistence ────────────────────────────────────────────────────
+
+    private OciException refusedBackendSet(String field, Map<String, Object> configuration) {
+        String lbId = createLoadBalancer();
+        Map<String, Object> details = backendSetDetails("sticky");
+        details.put(field, configuration);
+        return assertThrows(OciException.class, () -> service.createBackendSet(lbId, details, null));
+    }
+
+    @Test
+    void sessionPersistenceConfigurationsAreValidated() {
+        String lbId = createLoadBalancer();
+        Map<String, Object> both = backendSetDetails("sticky");
+        both.put("sessionPersistenceConfiguration", Map.of("cookieName", "*"));
+        both.put("lbCookieSessionPersistenceConfiguration", Map.of());
+        assertEquals(400, assertThrows(OciException.class,
+                () -> service.createBackendSet(lbId, both, null)).getHttpStatus());
+
+        String own = "lbCookieSessionPersistenceConfiguration";
+        assertEquals("InvalidParameter", refusedBackendSet(own, Map.of("maxAgeInSeconds", 0)).getCode());
+        assertEquals("InvalidParameter", refusedBackendSet(own, Map.of("path", "/\r\nX-Evil: 1")).getCode());
+        assertEquals("InvalidParameter", refusedBackendSet(own, Map.of("domain", "a.com; Secure")).getCode());
+        assertEquals("InvalidParameter", refusedBackendSet(own, Map.of("cookieName", "a b")).getCode());
+        assertEquals("InvalidParameter", refusedBackendSet("sessionPersistenceConfiguration",
+                Map.of("cookieName", "a=b")).getCode());
+    }
+
+    @Test
+    void anHttpListenerCannotUseABackendSetWithASecureCookie() {
+        String lbId = createLoadBalancer();
+        Map<String, Object> secure = backendSetDetails("sticky");
+        secure.put("lbCookieSessionPersistenceConfiguration", Map.of("isSecure", true));
+        service.createBackendSet(lbId, secure, null);
+        Map<String, Object> listener = Map.of("name", "http", "defaultBackendSetName", "sticky", "port", 80,
+                "protocol", "HTTP");
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.createListener(lbId, listener, null)).getCode());
+
+        service.updateBackendSet(lbId, "sticky", backendSetDetails("sticky"), null);
+        service.createListener(lbId, listener, null);
+        assertEquals("InvalidParameter", assertThrows(OciException.class,
+                () -> service.updateBackendSet(lbId, "sticky", secure, null)).getCode());
+    }
 }
