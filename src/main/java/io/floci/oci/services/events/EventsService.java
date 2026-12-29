@@ -55,7 +55,7 @@ public class EventsService implements OciEvents, CompartmentUsage {
 
     private static final Logger LOG = Logger.getLogger(EventsService.class);
     /** The producers whose examples spell the field {@code freeformTags}, as the API does, not {@code freeFormTags}. */
-    private static final Set<String> FREEFORM_TAGS_SOURCES = Set.of("ClustersAPI");
+    private static final Set<String> FREEFORM_TAGS_SOURCES = Set.of("ClustersAPI", "postgresql", "nosql");
 
     private static final Set<String> ACTION_TYPES = Set.of("ONS", "OSS", "FAAS");
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};

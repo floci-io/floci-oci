@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -825,5 +828,81 @@ class MysqlServiceTest {
                 .filter(workRequest -> !Set.of("SUCCEEDED", "FAILED", "CANCELED").contains(workRequest.getStatus()))
                 .map(StoredWorkRequest::getId)
                 .toList());
+    }
+
+    private MysqlService emitting(MysqlContainerManager manager, List<OciEvents.Event> events,
+                                  List<String> partitions) {
+        return new MysqlService(systems, config, null, workRequests, manager, configurations,
+                OciContext.fromConfig(config), ONE_SUBNET, clock, Runnable::run, events::add,
+                (tenancy, region, task) -> {
+                    partitions.add(tenancy + "/" + region);
+                    task.run();
+                });
+    }
+
+    @Test
+    void aMockDbSystemEmitsTheEventsOfItsOperations() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        MysqlService service = emitting(null, events, new ArrayList<>());
+
+        StoredMysqlDbSystem system = service.createDbSystem(createDetails()).system();
+        String id = system.getId();
+        String created = system.getTimeCreated();
+        service.updateDbSystem(id, Map.of("deletionPolicy", Map.of("isDeleteProtected", false)), null);
+        service.updateDbSystem(id, Map.of("mysqlVersion", "8.0.41"), null);
+        service.restartDbSystem(id, Map.of("shutdownType", "FAST"), null);
+        service.stopDbSystem(id, Map.of("shutdownType", "FAST"), null);
+        service.startDbSystem(id, null);
+        service.deleteDbSystem(id, null);
+
+        assertEquals(beginAndEnd("createdbsystem", "updatedbsystem", "upgradedbsystem", "restartdbsystem",
+                "stopdbsystem", "startdbsystem", "deletedbsystem"), types(events));
+        OciEvents.Event end = events.get(1);
+        assertEquals("Mysqlaas", end.source());
+        assertEquals("orders-db", end.resourceName());
+        assertEquals("Floc:US-ASHBURN-AD-1", end.availabilityDomain());
+        assertEquals("ACTIVE", end.additionalDetails().get("lifecycleState"));
+        assertEquals("MySQL.2", end.additionalDetails().get("shapeName"));
+        assertEquals(created, end.additionalDetails().get("timeCreated"));
+    }
+
+    @Test
+    void theEndEventFollowsWhenTheContainerAnswersInThePartitionOfTheSystem() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        List<String> partitions = new ArrayList<>();
+        MysqlService service = emitting(containers, events, partitions);
+
+        String id = service.createDbSystem(createDetails()).system().getId();
+        assertEquals(List.of("com.oraclecloud.mysqlaas.createdbsystem.begin"), types(events));
+        when(containers.probeReady(any())).thenReturn(true);
+        service.pollReadiness();
+        service.updateDbSystem(id, Map.of("mysqlVersion", "8.0.41"), null);
+        service.pollReadiness();
+
+        assertEquals(beginAndEnd("createdbsystem", "upgradedbsystem"), types(events));
+        assertEquals(List.of(TENANCY + "/us-ashburn-1", TENANCY + "/us-ashburn-1"), partitions);
+    }
+
+    @Test
+    void anOperationThatFailsHasNoEndEvent() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        MysqlService service = emitting(containers, events, new ArrayList<>());
+
+        MysqlService.Created created = service.createDbSystem(createDetails());
+        clock.advance(Duration.ofSeconds(181));
+        service.pollReadiness();
+
+        assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
+        assertEquals(List.of("com.oraclecloud.mysqlaas.createdbsystem.begin"), types(events));
+    }
+
+    private static List<String> beginAndEnd(String... operations) {
+        return Arrays.stream(operations).map(operation -> "com.oraclecloud.mysqlaas." + operation)
+                .flatMap(type -> Stream.of(type + ".begin", type + ".end"))
+                .toList();
+    }
+
+    private static List<String> types(List<OciEvents.Event> events) {
+        return events.stream().map(OciEvents.Event::eventType).toList();
     }
 }

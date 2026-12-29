@@ -2,6 +2,7 @@ package io.floci.oci.services.nosql;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -805,5 +806,30 @@ class NosqlServiceTest {
         row.setVersion(Base64.getEncoder().encodeToString(ByteBuffer.allocate(Long.BYTES).putLong(version).array()));
         row.setTimeModified(timeModified);
         rawRows.put(partition + "/" + table + "|" + row.getPrimaryKey(), row);
+    }
+
+    @Test
+    void tablesAndIndexesEmitTheirEvents() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        service = new NosqlService(new InMemoryStorage<>(), rows, config, workRequests, clock, events::add);
+
+        String table = createUsers();
+        service.updateTable(table, null, "ALTER TABLE users (ADD email STRING)", null, null, null, null);
+        service.createIndex(table, null, "nameIdx", List.of(new IndexKey("name", null, null)), null);
+        service.deleteIndex(table, null, "nameIdx", null, null);
+        service.changeCompartment(table, null, "ocid1.compartment.oc1..other", null);
+        service.deleteTable(table, null, null, null);
+
+        List<String> expected = new ArrayList<>();
+        for (String operation : List.of("createtable", "altertable", "createindex", "dropindex",
+                "changecompartment", "droptable")) {
+            expected.add("com.oraclecloud.nosql." + operation + ".begin");
+            expected.add("com.oraclecloud.nosql." + operation + ".end");
+        }
+        assertEquals(expected, events.stream().map(OciEvents.Event::eventType).toList());
+        assertTrue(events.stream().allMatch(event -> "users".equals(event.resourceName())
+                && table.equals(event.resourceId())), "an index event names its table");
+        assertEquals(COMPARTMENT, events.get(8).compartmentId());
+        assertEquals("ocid1.compartment.oc1..other", events.get(9).compartmentId());
     }
 }

@@ -6,9 +6,11 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Regions;
+import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -17,6 +19,7 @@ import io.floci.oci.services.psql.model.StoredBackup;
 import io.floci.oci.services.psql.model.StoredDbSystem;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -63,12 +66,16 @@ public class PsqlBackupsService implements CompartmentUsage {
     private final Clock clock;
     private final Executor worker;
     private final ExecutorService ownedWorker;
+    private final PsqlEvents events;
+    private final PsqlService.Partitions partitions;
 
     @Inject
     public PsqlBackupsService(StorageFactory storageFactory, WorkRequestService workRequests,
-                              PsqlContainerManager containers, OciContext ociContext, EmulatorConfig config) {
+                              PsqlContainerManager containers, OciContext ociContext, EmulatorConfig config,
+                              Instance<OciEvents> events, RequestContextPropagation requestContexts) {
         this(storageFactory.create("psql", "psql-backups.json", new TypeReference<Map<String, StoredBackup>>() {}),
-                workRequests, containers, ociContext, config, Clock.systemUTC(), null);
+                workRequests, containers, ociContext, config, Clock.systemUTC(), null,
+                OciEvents.of(events), requestContexts::runAs);
     }
 
     /**
@@ -80,6 +87,15 @@ public class PsqlBackupsService implements CompartmentUsage {
     PsqlBackupsService(StorageBackend<String, StoredBackup> backups, WorkRequestService workRequests,
                        PsqlContainerManager containers, OciContext ociContext, EmulatorConfig config, Clock clock,
                        Executor worker) {
+        this(backups, workRequests, containers, ociContext, config, clock, worker, OciEvents.NONE,
+                (tenancy, region, task) -> task.run());
+    }
+
+    PsqlBackupsService(StorageBackend<String, StoredBackup> backups, WorkRequestService workRequests,
+                       PsqlContainerManager containers, OciContext ociContext, EmulatorConfig config, Clock clock,
+                       Executor worker, OciEvents events, PsqlService.Partitions partitions) {
+        this.events = new PsqlEvents(events);
+        this.partitions = partitions;
         this.backups = backups;
         this.workRequests = workRequests;
         this.containers = containers;
@@ -144,13 +160,13 @@ public class PsqlBackupsService implements CompartmentUsage {
             if (!realMode()) {
                 backup.setLifecycleState("ACTIVE");
                 backups.put(backup.getId(), backup);
-                return workRequests.succeeded(PsqlService.WR_SERVICE, "CREATE_POSTGRESQL_DB_SYSTEM_BACKUP",
-                        compartmentId, resources(backup, "CREATED"));
+                return completed("CREATE_POSTGRESQL_DB_SYSTEM_BACKUP", backup, "CREATED");
             }
             backup.setLifecycleState("CREATING");
             backup.setWorkRequestId(workRequests.inProgress(PsqlService.WR_SERVICE,
                     "CREATE_POSTGRESQL_DB_SYSTEM_BACKUP", compartmentId, resources(backup, "CREATED")));
             backups.put(backup.getId(), backup);
+            events.begin("CREATE_POSTGRESQL_DB_SYSTEM_BACKUP", backup);
         }
         String workRequestId = backup.getWorkRequestId();
         worker.execute(() -> takeDump(backup.getTenancyId(), backup.getRegion(), backup.getId(), system));
@@ -186,6 +202,9 @@ public class PsqlBackupsService implements CompartmentUsage {
                     : List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", failure));
             workRequests.finish(tenancyId, region, backup.getWorkRequestId(), failure == null ? "SUCCEEDED" : "FAILED",
                     errors);
+            if (failure == null) {
+                partitions.runAs(tenancyId, region, () -> events.end("CREATE_POSTGRESQL_DB_SYSTEM_BACKUP", backup));
+            }
         }
     }
 
@@ -287,8 +306,15 @@ public class PsqlBackupsService implements CompartmentUsage {
         touch(backup);
         backups.put(backup.getId(), backup);
         LOG.infov("deleteBackup {0}", backupId);
-        return workRequests.succeeded(PsqlService.WR_SERVICE, "DELETE_POSTGRESQL_DB_SYSTEM_BACKUP",
-                backup.getCompartmentId(), resources(backup, "DELETED"));
+        return completed("DELETE_POSTGRESQL_DB_SYSTEM_BACKUP", backup, "DELETED");
+    }
+
+    /** The work request and the events of an operation that is done when its request returns. */
+    private String completed(String operationType, StoredBackup backup, String actionType) {
+        events.begin(operationType, backup);
+        events.end(operationType, backup);
+        return workRequests.succeeded(PsqlService.WR_SERVICE, operationType, backup.getCompartmentId(),
+                resources(backup, actionType));
     }
 
     public synchronized String changeCompartment(String backupId, String compartmentId, String ifMatch) {

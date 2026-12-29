@@ -3,7 +3,9 @@ package io.floci.oci.services.psql;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.tls.CertificateGenerator;
@@ -24,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
@@ -39,6 +42,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -1478,5 +1482,73 @@ class PsqlServiceTest {
                 .filter(workRequest -> !Set.of("SUCCEEDED", "FAILED", "CANCELED").contains(workRequest.getStatus()))
                 .map(StoredWorkRequest::getId)
                 .toList());
+    }
+
+    // ── Events ─────────────────────────────────────────────────────────────────
+
+    private PsqlService emitting(PsqlContainerManager manager, List<OciEvents.Event> events, List<String> partitions) {
+        return new PsqlService(systems, config, null, workRequests, manager, OciContext.fromConfig(config),
+                certificates, vaultSecrets, configurations, backups, clock, Runnable::run, NetworkReferences.NONE,
+                events::add, (tenancy, region, task) -> {
+                    partitions.add(tenancy + "/" + region);
+                    task.run();
+                });
+    }
+
+    @Test
+    void aMockDbSystemEmitsTheEventsOfItsOperations() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        PsqlService service = emitting(null, events, new ArrayList<>());
+
+        StoredDbSystem system = service.createDbSystem(with("freeformTags", Map.of("team", "data"))).system();
+        service.updateDbSystem(system.getId(), Map.of("displayName", "renamed"), null);
+        service.changeCompartment(system.getId(), "ocid1.compartment.oc1..other", null);
+        service.deleteDbSystem(system.getId(), null);
+
+        assertEquals(beginAndEnd("createdbsystem", "updatedbsystem", "deletedbsystem"), types(events),
+                "Oracle's reference has no event for a move");
+        assertEquals(new OciEvents.Event("com.oraclecloud.postgresql.createdbsystem.end", "postgresql", COMPARTMENT,
+                "orders-db", system.getId(), null, Map.of("team", "data"), system.getDefinedTags(), null),
+                events.get(1));
+    }
+
+    @Test
+    void theEndEventFollowsWhenTheContainerAnswersInThePartitionOfTheSystem() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        List<String> partitions = new ArrayList<>();
+        PsqlService service = emitting(containers, events, partitions);
+        when(containers.probeReady(any())).thenReturn(false);
+
+        service.createDbSystem(createDetails());
+        service.pollReadiness();
+        assertEquals(List.of("com.oraclecloud.postgresql.createdbsystem.begin"), types(events));
+        assertEquals(List.of(), partitions);
+
+        when(containers.probeReady(any())).thenReturn(true);
+        service.pollReadiness();
+        assertEquals(beginAndEnd("createdbsystem"), types(events));
+        assertEquals(List.of(TENANCY + "/us-ashburn-1"), partitions);
+    }
+
+    @Test
+    void anOperationThatFailsHasNoEndEvent() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        PsqlService service = emitting(containers, events, new ArrayList<>());
+        doThrow(new IllegalStateException("no such image")).when(containers).start(any(), any());
+
+        PsqlService.Created created = service.createDbSystem(createDetails());
+
+        assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
+        assertEquals(List.of("com.oraclecloud.postgresql.createdbsystem.begin"), types(events));
+    }
+
+    private static List<String> beginAndEnd(String... operations) {
+        return Arrays.stream(operations).map(operation -> "com.oraclecloud.postgresql." + operation)
+                .flatMap(type -> Stream.of(type + ".begin", type + ".end"))
+                .toList();
+    }
+
+    private static List<String> types(List<OciEvents.Event> events) {
+        return events.stream().map(OciEvents.Event::eventType).toList();
     }
 }

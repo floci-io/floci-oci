@@ -26,6 +26,7 @@ import static org.hamcrest.Matchers.is;
 class EventProducersRestIntegrationTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000";
+    private static final String PASSWORD = "BEstrO0ng_#11";
 
     private String compartment;
     private String streamId;
@@ -117,6 +118,52 @@ class EventProducersRestIntegrationTest {
 
         assertDelivered("keymanagementservice.createvault.begin", "keymanagementservice.createvault.end",
                 "keymanagementservice.schedulevaultdeletion.begin", "keymanagementservice.schedulevaultdeletion.end");
+    }
+
+    @Test
+    void postgresql() {
+        String system = post("/20220915/dbSystems", Map.of("compartmentId", compartment, "displayName", "itproducers",
+                "dbVersion", "15", "shape", "PostgreSQL.VM.Standard.E4.Flex.2.32GB",
+                "storageDetails", Map.of("systemType", "OCI_OPTIMIZED_STORAGE", "isRegionallyDurable", true),
+                "networkDetails", Map.of("subnetId", network().subnetId()),
+                "credentials", Map.of("username", "adminUser", "passwordDetails",
+                        Map.of("passwordType", "PLAIN_TEXT", "password", PASSWORD)))).getString("id");
+        given().when().delete("/20220915/dbSystems/" + system).then().statusCode(202);
+
+        assertDelivered("postgresql.createdbsystem.begin", "postgresql.createdbsystem.end",
+                "postgresql.deletedbsystem.begin", "postgresql.deletedbsystem.end");
+    }
+
+    @Test
+    void mysql() {
+        String system = post("/20190415/dbSystems", Map.of("compartmentId", compartment, "displayName", "itproducers",
+                "shapeName", "MySQL.2", "subnetId", network().subnetId(), "adminUsername", "adminUser",
+                "adminPassword", PASSWORD, "availabilityDomain", "Floc:US-ASHBURN-AD-1",
+                "deletionPolicy", Map.of("isDeleteProtected", false))).getString("id");
+        given().when().delete("/20190415/dbSystems/" + system).then().statusCode(202);
+
+        assertDelivered("mysqlaas.createdbsystem.begin", "mysqlaas.createdbsystem.end",
+                "mysqlaas.deletedbsystem.begin", "mysqlaas.deletedbsystem.end");
+    }
+
+    @Test
+    void autonomousDatabase() {
+        String database = post("/20160918/autonomousDatabases", Map.of("compartmentId", compartment,
+                "dbName", "itproducers", "adminPassword", PASSWORD)).getString("id");
+        given().when().delete("/20160918/autonomousDatabases/" + database).then().statusCode(204);
+
+        assertDelivered("databaseservice.autonomous.database.instance.create.begin",
+                "databaseservice.autonomous.database.instance.create.end",
+                "databaseservice.deleteautonomousdatabase.begin", "databaseservice.deleteautonomousdatabase.end");
+    }
+
+    @Test
+    void nosql() {
+        given().contentType("application/json").body(Map.of("compartmentId", compartment, "name", "itproducers",
+                        "ddlStatement", "CREATE TABLE itproducers (id INTEGER, PRIMARY KEY (id))"))
+                .when().post("/20190828/tables").then().statusCode(202);
+
+        assertDelivered("nosql.createtable.begin", "nosql.createtable.end");
     }
 
     /** In a compartment of its own, so its events do not reach the rule. */
