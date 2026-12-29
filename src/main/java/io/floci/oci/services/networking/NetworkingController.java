@@ -27,7 +27,7 @@ import java.util.Map;
 /**
  * OCI Core Virtual Network, {@code /20160918/...} beside Identity (the same API version prefix,
  * on the {@code iaas.<region>} host in real OCI). Every resource type shares one CRUD shape, so
- * one set of methods serves all nine collections: create, get and update return the resource with
+ * one set of methods serves all ten collections: create, get and update return the resource with
  * an {@code etag}; delete returns 204; lists are bare JSON arrays with {@code opc-next-page}
  * (oci-go-sdk/core/list_vcns_request_response.go and siblings).
  */
@@ -82,7 +82,7 @@ public class NetworkingController {
         NetworkKind kind = kind(collection);
         // ListNetworkSecurityGroups is the one list where compartmentId is optional.
         if (compartmentId == null && !(kind == NetworkKind.NETWORK_SECURITY_GROUP && vcnId != null)) {
-            throw OciException.missingParameter("compartmentId is required");
+            throw NetworkingService.missingCompartment(kind);
         }
         compartments.requireInQuery(compartmentId);
         List<Map<String, Object>> items = service.list(kind, compartmentId, vcnId, displayName,
@@ -371,8 +371,12 @@ public class NetworkingController {
         json.putAll(r.getAttributes());
         json.put("freeformTags", r.getFreeformTags());
         json.put("definedTags", r.getDefinedTags());
-        // Terraform marks systemTags computed; omitting it drifts on every plan.
-        json.put("systemTags", Map.of());
+        // Terraform marks systemTags computed; omitting it drifts on every plan. A DRG has none (drg.go).
+        if (r.getKind() == NetworkKind.DRG) {
+            json.remove(NetworkingService.DRG_ROUTE_TABLE_IDS);
+        } else {
+            json.put("systemTags", Map.of());
+        }
         return json;
     }
 

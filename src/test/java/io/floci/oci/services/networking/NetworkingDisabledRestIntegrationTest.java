@@ -27,6 +27,15 @@ class NetworkingDisabledRestIntegrationTest {
     }
 
     @Test
+    void disabledNetworkingCoversDrgAttachments() {
+        given()
+            .when().get("/20160918/drgAttachments")
+            .then()
+                .statusCode(503)
+                .body("code", equalTo("ServiceUnavailable"));
+    }
+
+    @Test
     void identityStillServesItsPathsUnderTheSamePrefix() {
         given()
             .when().get("/20160918/regions")

@@ -21,19 +21,23 @@ public final class Etags {
      * when the header is present and does not match the current etag.
      */
     public static void checkIfMatch(String ifMatchHeader, String currentEtag) {
-        if (ifMatchHeader == null || ifMatchHeader.isBlank()) {
-            return;
+        if (!satisfiesIfMatch(ifMatchHeader, currentEtag)) {
+            throw OciException.noEtagMatch(
+                    "The if-match etag does not match the current etag of the resource.");
         }
-        if ("*".equals(ifMatchHeader.trim())) {
-            return;
+    }
+
+    /** Whether an {@code if-match} precondition holds; it does when the header is absent. */
+    public static boolean satisfiesIfMatch(String ifMatchHeader, String currentEtag) {
+        if (ifMatchHeader == null || ifMatchHeader.isBlank() || "*".equals(ifMatchHeader.trim())) {
+            return true;
         }
         for (String candidate : ifMatchHeader.split(",")) {
             if (unquote(candidate).equals(currentEtag)) {
-                return;
+                return true;
             }
         }
-        throw OciException.noEtagMatch(
-                "The if-match etag does not match the current etag of the resource.");
+        return false;
     }
 
     /**
