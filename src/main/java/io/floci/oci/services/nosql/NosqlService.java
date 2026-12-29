@@ -3,6 +3,7 @@ package io.floci.oci.services.nosql;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
@@ -34,7 +35,13 @@ import io.floci.oci.services.nosql.model.StoredNosqlTable.Index;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.IndexKey;
 import io.floci.oci.services.nosql.query.NosqlQueryEvaluator;
 import io.floci.oci.services.nosql.query.NosqlQueryParser;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.DeleteStatement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Expr;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.InsertStatement;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.SetClause;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Statement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.UpdateStatement;
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
 import io.floci.oci.services.nosql.query.NosqlTimestamps;
 import io.floci.oci.services.nosql.query.NosqlTokenizer.Token;
@@ -66,11 +73,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
  * NoSQL Database Cloud Service, API {@code 20190828}: tables created from DDL, their indexes,
- * single-row puts, gets and deletes, and a SELECT subset over the rows. Every table mutation
+ * single-row puts, gets and deletes, and a subset of SQL over the rows: SELECT, INSERT, UPSERT,
+ * UPDATE and DELETE. Every table mutation
  * completes synchronously and records a SUCCEEDED work request whose resource is
  * {@code TABLE}/{@code CREATED|UPDATED|DELETED}/the table OCID, which is what Terraform waits on.
  * Index changes are table updates on the wire: the work request operation enum has no index
@@ -628,10 +637,8 @@ public class NosqlService implements CompartmentUsage, Resettable {
                             + " is GENERATED ALWAYS AS IDENTITY and cannot be given a value");
                 }
                 if (!present || (identity.isOnNull() && raw == null)) {
-                    long next = table.getIdentityNext();
-                    table.setIdentityNext(next + identity.getIncrement());
-                    raw = narrowIdentity(column, next);
-                    generated = String.valueOf(next);
+                    raw = nextIdentity(table, column);
+                    generated = String.valueOf(raw);
                     present = true;
                 }
             } else if (column.isAsUuid() && column.isUuidGenerated() && (!present || raw == null)) {
@@ -646,16 +653,26 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 }
                 raw = defaultValue(column);
             }
-            if (raw == null) {
-                if (!column.isNullable()) {
-                    throw OciException.invalidParameter("Column " + name + " may not be null");
-                }
-                row.put(name, null);
-            } else {
-                row.put(name, coerce(column, raw));
-            }
+            row.put(name, columnValue(column, raw));
         }
         return new BuiltRow(row, canonicalKey(table, row), generated);
+    }
+
+    private static Object nextIdentity(StoredNosqlTable table, Column column) {
+        long next = table.getIdentityNext();
+        table.setIdentityNext(next + table.getIdentity().getIncrement());
+        return narrowIdentity(column, next);
+    }
+
+    /** The value a row stores when a write gives {@code column} the value {@code raw}. */
+    private static Object columnValue(Column column, Object raw) {
+        if (raw == null) {
+            if (!column.isNullable()) {
+                throw OciException.invalidParameter("Column " + column.getName() + " may not be null");
+            }
+            return null;
+        }
+        return coerce(column, raw);
     }
 
     /**
@@ -677,24 +694,32 @@ public class NosqlService implements CompartmentUsage, Resettable {
                     returnRow && existing != null ? project(table, existing) : null, null);
         }
         long now = clock.millis();
-        Long expiresAt;
-        if (ttl != null) {
-            expiresAt = ttl.isZero() ? null : now + ttl.toMillis();
-        } else if (existing == null || useTableDefault) {
-            expiresAt = tableDefaultExpiry(table, now);
-        } else {
-            expiresAt = existing.getExpiresAt();
-        }
-        StoredNosqlRow stored = new StoredNosqlRow();
-        stored.setTableId(table.getId());
-        stored.setPrimaryKey(primaryKey);
-        stored.setValue(built.row());
-        stored.setVersion(nextVersion(table));
-        stored.setExpiresAt(expiresAt);
-        stored.setTimeModified(Instant.ofEpochMilli(now).toString());
+        StoredNosqlRow stored = storedRow(table, primaryKey, built.row(),
+                expiry(table, existing, ttl, useTableDefault, now), now);
         remember(undo, table.getId(), primaryKey);
         rows.put(rowKey(table.getId(), primaryKey), stored);
         return new PutOutcome(stored.getVersion(), null, null, built.generated());
+    }
+
+    /** When a row written at {@code now} expires; null when it never does. */
+    private static Long expiry(StoredNosqlTable table, StoredNosqlRow existing, Duration ttl,
+                               boolean useTableDefault, long now) {
+        if (ttl != null) {
+            return ttl.isZero() ? null : (Long) (now + ttl.toMillis());
+        }
+        return existing == null || useTableDefault ? tableDefaultExpiry(table, now) : existing.getExpiresAt();
+    }
+
+    private static StoredNosqlRow storedRow(StoredNosqlTable table, String primaryKey, Map<String, Object> value,
+                                            Long expiresAt, long now) {
+        StoredNosqlRow stored = new StoredNosqlRow();
+        stored.setTableId(table.getId());
+        stored.setPrimaryKey(primaryKey);
+        stored.setValue(value);
+        stored.setVersion(nextVersion(table));
+        stored.setExpiresAt(expiresAt);
+        stored.setTimeModified(Instant.ofEpochMilli(now).toString());
+        return stored;
     }
 
     private void remember(Map<String, StoredNosqlRow> undo, String tableId, String primaryKey) {
@@ -1051,26 +1076,179 @@ public class NosqlService implements CompartmentUsage, Resettable {
 
     // ── Query ──────────────────────────────────────────────────────────────────
 
-    public record QueryOutcome(List<Map<String, Object>> items, int rowsRead) {
+    /**
+     * The results of a statement, all of them. {@code pageable} is false for a statement that wrote:
+     * running it again for a next page would write again.
+     */
+    public record QueryOutcome(List<Map<String, Object>> items, int rowsRead, int rowsWritten, boolean pageable) {
     }
 
     public synchronized QueryOutcome query(String compartmentId, String statement, Boolean isPrepared,
                                            Map<String, Object> variables) {
+        return query(compartmentId, statement, isPrepared, variables, false);
+    }
+
+    /**
+     * Runs a SELECT, INSERT, UPSERT, UPDATE or DELETE. A statement that writes is evaluated in full
+     * before its first write and stored as one change, so a refused one leaves every row as it was.
+     *
+     * @param nextPage whether the caller asks for more results of a statement it has already run, which
+     *                 only a SELECT has
+     */
+    public synchronized QueryOutcome query(String compartmentId, String statement, Boolean isPrepared,
+                                           Map<String, Object> variables, boolean nextPage) {
         require(compartmentId, "compartmentId");
         require(statement, "statement");
         String text = Boolean.TRUE.equals(isPrepared) ? decodePrepared(statement) : statement;
-        SelectQuery query = parseSelect(text);
-        StoredNosqlTable table = liveTable(query.tableName(), compartmentId);
-        List<Map<String, Object>> values = liveRows(table);
-        // The evaluator asks for every value it reads, and the answer depends on the schema only.
-        Map<List<String>, OptionalInt> precisions = new HashMap<>();
+        Statement parsed = parseQuery(text);
+        StoredNosqlTable table = liveTable(parsed.tableName(), compartmentId);
         try {
-            List<Map<String, Object>> items = new NosqlQueryEvaluator(query, variables,
-                    table.getColumns().stream().map(Column::getName).toList(),
-                    path -> precisions.computeIfAbsent(path, p -> timestampPrecision(table, p))).execute(values);
-            return new QueryOutcome(items, values.size());
+            if (parsed instanceof SelectQuery select) {
+                List<Map<String, Object>> values = liveRows(table);
+                List<Map<String, Object>> items = new NosqlQueryEvaluator(select, variables, columnNames(table),
+                        timestampPrecisions(table)).execute(values);
+                return new QueryOutcome(items, values.size(), 0, true);
+            }
+            if (nextPage) {
+                throw new NosqlSyntaxException("A statement that writes rows returns all its results at once"
+                        + " and has no next page");
+            }
+            NosqlDml.check(table, parsed);
+            NosqlQueryEvaluator evaluator = NosqlQueryEvaluator.forWrite(NosqlDml.scope(parsed), variables,
+                    columnNames(table), timestampPrecisions(table));
+            NosqlDml.expressions(parsed).forEach(evaluator::requireBound);
+            NosqlQueryEvaluator returning = parsed.projection() == null ? null
+                    : NosqlQueryEvaluator.forWrite(parsed.projection(), variables, columnNames(table),
+                            timestampPrecisions(table));
+            return switch (parsed) {
+                case InsertStatement insert -> insert(table, insert, evaluator, returning);
+                case UpdateStatement update -> update(table, update, evaluator, returning);
+                case DeleteStatement ignored -> delete(table, evaluator, returning);
+                case SelectQuery select -> throw new IllegalStateException("Not a write: " + select);
+            };
         } catch (NosqlSyntaxException e) {
             throw OciException.invalidParameter(e.getMessage());
+        }
+    }
+
+    private static List<String> columnNames(StoredNosqlTable table) {
+        return table.getColumns().stream().map(Column::getName).toList();
+    }
+
+    /** The evaluator asks for every value it reads, and the answer depends on the schema only. */
+    private static Function<List<String>, OptionalInt> timestampPrecisions(StoredNosqlTable table) {
+        Map<List<String>, OptionalInt> precisions = new HashMap<>();
+        return path -> precisions.computeIfAbsent(path, p -> timestampPrecision(table, p));
+    }
+
+    private QueryOutcome insert(StoredNosqlTable table, InsertStatement insert, NosqlQueryEvaluator evaluator,
+                                NosqlQueryEvaluator returning) {
+        List<String> columns = NosqlDml.insertColumns(table, insert);
+        Map<String, Object> value = new LinkedHashMap<>();
+        for (int i = 0; i < columns.size(); i++) {
+            Expr expr = insert.values().get(i);
+            if (expr != null) {
+                Object given = evaluator.value(expr, Map.of());
+                value.put(columns.get(i), given == NosqlQueryEvaluator.MISSING ? null : given);
+            }
+        }
+        Duration ttl = insert.ttl() == null ? null : NosqlDml.timeToLive(evaluator, insert.ttl(), Map.of());
+        BuiltRow built = buildRow(table, value, false);
+        StoredNosqlRow existing = liveRow(table.getId(), built.primaryKey());
+        boolean written = existing == null || insert.upsert();
+        List<Map<String, Object>> items = returning == null
+                ? List.of(Map.of("NumRowsInserted", existing == null ? 1 : 0))
+                : returning.execute(List.of(written ? built.row() : project(table, existing)));
+        if (!written) {
+            return new QueryOutcome(items, 1, 0, false);
+        }
+        long now = clock.millis();
+        Long expiresAt = expiry(table, existing, ttl, insert.ttl() != null, now);
+        write(table, List.of(storedRow(table, built.primaryKey(), built.row(), expiresAt, now)));
+        return new QueryOutcome(items, 0, 1, false);
+    }
+
+    /** A row an UPDATE changes, before it is given its new version. */
+    private record UpdatedRow(String primaryKey, Map<String, Object> value, Long expiresAt) {
+    }
+
+    private QueryOutcome update(StoredNosqlTable table, UpdateStatement update, NosqlQueryEvaluator evaluator,
+                                NosqlQueryEvaluator returning) {
+        long now = clock.millis();
+        int matched = 0;
+        List<UpdatedRow> updated = new ArrayList<>();
+        List<Map<String, Object>> returned = new ArrayList<>();
+        for (LiveRow row : liveRowsOf(table)) {
+            if (!evaluator.matches(row.value())) {
+                continue;
+            }
+            matched++;
+            Map<String, Object> value = new LinkedHashMap<>(row.value());
+            boolean changed = false;
+            for (SetClause set : update.sets()) {
+                Object given = evaluator.value(set.value(), value);
+                changed |= given != NosqlQueryEvaluator.MISSING
+                        && setColumn(table, NosqlDml.columnPath(update.scope(), set.target()), given, value);
+            }
+            Long expiresAt = row.stored().getExpiresAt();
+            if (update.ttl() != null) {
+                Duration ttl = NosqlDml.timeToLive(evaluator, update.ttl(), value);
+                Long newExpiry = expiry(table, row.stored(), ttl, true, now);
+                changed |= ttl != null || newExpiry != null || expiresAt != null;
+                expiresAt = newExpiry;
+            }
+            if (changed) {
+                updated.add(new UpdatedRow(row.stored().getPrimaryKey(), value, expiresAt));
+            }
+            if (returning != null) {
+                returned.addAll(returning.execute(List.of(value)));
+            }
+        }
+        write(table, updated.stream()
+                .map(row -> storedRow(table, row.primaryKey(), row.value(), row.expiresAt(), now)).toList());
+        List<Map<String, Object>> items = returning == null
+                ? List.of(Map.of("NumRowsUpdated", updated.size())) : returned;
+        return new QueryOutcome(items, Math.max(1, matched), updated.size(), false);
+    }
+
+    /** Applies one SET clause to {@code row}; false when the row has nothing at the clause's path. */
+    private static boolean setColumn(StoredNosqlTable table, List<String> path, Object given,
+                                     Map<String, Object> row) {
+        Column column = table.column(path.getFirst());
+        Object raw = NosqlDml.replaceMember(column, path, row.get(column.getName()), given);
+        if (raw == NosqlQueryEvaluator.MISSING) {
+            return false;
+        }
+        StoredNosqlTable.Identity identity = table.getIdentity();
+        if (raw == null && identity != null && identity.isOnNull()
+                && identity.getColumnName().equalsIgnoreCase(column.getName())) {
+            raw = nextIdentity(table, column);
+        }
+        row.put(column.getName(), columnValue(column, raw));
+        return true;
+    }
+
+    private QueryOutcome delete(StoredNosqlTable table, NosqlQueryEvaluator evaluator,
+                                NosqlQueryEvaluator returning) {
+        List<LiveRow> scanned = liveRowsOf(table);
+        List<LiveRow> matched = scanned.stream().filter(row -> evaluator.matches(row.value())).toList();
+        List<Map<String, Object>> items = returning == null
+                ? List.of(Map.of("numRowsDeleted", (long) matched.size()))
+                : returning.execute(matched.stream().map(LiveRow::value).toList());
+        rows.apply(StorageBatch.deletes(matched.stream()
+                .map(row -> rowKey(table.getId(), row.stored().getPrimaryKey())).toList()));
+        return new QueryOutcome(items, scanned.size(), matched.size(), false);
+    }
+
+    /** Stores the rows as one change, after the version and identity counters they used. */
+    private void write(StoredNosqlTable table, List<StoredNosqlRow> written) {
+        Map<String, StoredNosqlRow> puts = new LinkedHashMap<>();
+        for (StoredNosqlRow row : written) {
+            puts.put(rowKey(table.getId(), row.getPrimaryKey()), row);
+        }
+        if (!puts.isEmpty()) {
+            tables.put(table.getId(), table);
+            rows.apply(StorageBatch.puts(puts));
         }
     }
 
@@ -1099,12 +1277,17 @@ public class NosqlService implements CompartmentUsage, Resettable {
                 : OptionalInt.empty();
     }
 
-    /** PrepareStatement: the prepared form is the statement text, base64-encoded. */
+    /** PrepareStatement: checks the statement without running it; the prepared form is its text, base64-encoded. */
     public String prepare(String compartmentId, String statement) {
         require(compartmentId, "compartmentId");
         require(statement, "statement");
-        SelectQuery query = parseSelect(statement);
-        liveTable(query.tableName(), compartmentId);
+        Statement parsed = parseQuery(statement);
+        StoredNosqlTable table = liveTable(parsed.tableName(), compartmentId);
+        try {
+            NosqlDml.check(table, parsed);
+        } catch (NosqlSyntaxException e) {
+            throw OciException.invalidParameter(e.getMessage());
+        }
         return Base64.getEncoder().encodeToString(statement.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1235,9 +1418,9 @@ public class NosqlService implements CompartmentUsage, Resettable {
         }
     }
 
-    private static SelectQuery parseSelect(String statement) {
+    private static Statement parseQuery(String statement) {
         try {
-            return NosqlQueryParser.parse(statement);
+            return NosqlQueryParser.parseStatement(statement);
         } catch (NosqlSyntaxException e) {
             throw OciException.invalidParameter("Invalid query statement: " + e.getMessage());
         }
@@ -1322,7 +1505,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         return value;
     }
 
-    private static ColumnType columnType(Column column) {
+    static ColumnType columnType(Column column) {
         try {
             return NosqlDdlParser.parseType(column.getType());
         } catch (NosqlSyntaxException e) {
@@ -1580,13 +1763,21 @@ public class NosqlService implements CompartmentUsage, Resettable {
         return row.get();
     }
 
+    /** A stored row and its value as the current schema sees it. */
+    private record LiveRow(StoredNosqlRow stored, Map<String, Object> value) {
+    }
+
     private List<Map<String, Object>> liveRows(StoredNosqlTable table) {
+        return liveRowsOf(table).stream().map(LiveRow::value).toList();
+    }
+
+    private List<LiveRow> liveRowsOf(StoredNosqlTable table) {
         String prefix = table.getId() + "|";
         long now = clock.millis();
         return rows.scan(k -> k.startsWith(prefix)).stream()
                 .filter(r -> !r.expiredAt(now))
-                .map(r -> project(table, r))
-                .sorted(primaryKeyOrder(table))
+                .map(r -> new LiveRow(r, project(table, r)))
+                .sorted(Comparator.comparing(LiveRow::value, primaryKeyOrder(table)))
                 .toList();
     }
 

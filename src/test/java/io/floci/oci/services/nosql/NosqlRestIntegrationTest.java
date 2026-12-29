@@ -3,6 +3,7 @@ package io.floci.oci.services.nosql;
 import io.floci.oci.testing.TestCompartments;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -332,5 +333,102 @@ class NosqlRestIntegrationTest {
         given().queryParam("compartmentId", compartment).queryParam("statement", "SELEC * FROM " + name)
             .when().get(API + "/query/summarize")
             .then().statusCode(200).body("syntaxError", notNullValue());
+    }
+
+    private ValidatableResponse query(String statement, Map<String, Object> variables, Map<String, Object> params) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("compartmentId", compartment);
+        body.put("statement", statement);
+        body.put("variables", variables);
+        return given().contentType("application/json").queryParams(params).body(body)
+            .when().post(API + "/query")
+            .then().header("opc-request-id", notNullValue());
+    }
+
+    private void answers(String statement, String body) {
+        String actual = query(statement, Map.of(), Map.of()).statusCode(200)
+                .header("opc-next-page", nullValue()).extract().asString();
+        assertThat(actual, equalTo(body));
+    }
+
+    private void refuses(String statement, String message) {
+        String actual = query(statement, Map.of(), Map.of()).statusCode(400).extract().asString();
+        assertThat(actual, equalTo("{\"code\":\"InvalidParameter\",\"message\":\"" + message + "\"}"));
+    }
+
+    @Test
+    void dmlStatementsAnswerWithTheirRowCounts() {
+        String name = "dml_" + System.nanoTime();
+        createTable(name, "CREATE TABLE " + name + " (id INTEGER, name STRING, age INTEGER, PRIMARY KEY (id))", null);
+
+        answers("INSERT INTO " + name + " VALUES (1, 'ana', 31)", "{\"items\":[{\"NumRowsInserted\":1}],"
+                + "\"usage\":{\"readUnitsConsumed\":0,\"writeUnitsConsumed\":1}}");
+        answers("INSERT INTO " + name + " VALUES (1, 'eve', 1)", "{\"items\":[{\"NumRowsInserted\":0}],"
+                + "\"usage\":{\"readUnitsConsumed\":1,\"writeUnitsConsumed\":0}}");
+        answers("UPSERT INTO " + name + " (id, name) VALUES (2, 'bo')", "{\"items\":[{\"NumRowsInserted\":1}],"
+                + "\"usage\":{\"readUnitsConsumed\":0,\"writeUnitsConsumed\":1}}");
+        answers("UPDATE " + name + " SET age = age + 1 WHERE id = 1", "{\"items\":[{\"NumRowsUpdated\":1}],"
+                + "\"usage\":{\"readUnitsConsumed\":1,\"writeUnitsConsumed\":1}}");
+        answers("UPDATE " + name + " SET age = 7 WHERE id = 2 RETURNING *",
+                "{\"items\":[{\"id\":2,\"name\":\"bo\",\"age\":7}],"
+                + "\"usage\":{\"readUnitsConsumed\":1,\"writeUnitsConsumed\":1}}");
+        answers("SELECT * FROM " + name, "{\"items\":[{\"id\":1,\"name\":\"ana\",\"age\":32},"
+                + "{\"id\":2,\"name\":\"bo\",\"age\":7}],"
+                + "\"usage\":{\"readUnitsConsumed\":2,\"writeUnitsConsumed\":0}}");
+        answers("DELETE FROM " + name + " WHERE age = 7", "{\"items\":[{\"numRowsDeleted\":1}],"
+                + "\"usage\":{\"readUnitsConsumed\":2,\"writeUnitsConsumed\":1}}");
+        answers("DELETE FROM " + name + " RETURNING name", "{\"items\":[{\"name\":\"ana\"}],"
+                + "\"usage\":{\"readUnitsConsumed\":1,\"writeUnitsConsumed\":1}}");
+    }
+
+    @Test
+    void refusedDmlChangesNothing() {
+        String name = "dmlno_" + System.nanoTime();
+        String table = createTable(name, "CREATE TABLE " + name + " (id INTEGER, name STRING, PRIMARY KEY (id))", null);
+        putRow(table, Map.of("id", 1, "name", "ana"));
+        String key = API + "/tables/" + table + "/rows?key=id:1";
+        String etag = given().when().get(key).then().statusCode(200).extract().header("etag");
+
+        refuses("INSERT INTO " + name + " (id, name) VALUES (2, 5)", "Column name is STRING and cannot hold 5");
+        refuses("UPDATE " + name + " SET id = 2 WHERE id = 1", "Cannot update a primary key column: id");
+        refuses("UPDATE " + name + " SET name = 'x' WHERE name = 'ana'",
+                "A complete shard key must be specified in the WHERE clause: id");
+        refuses("UPDATE " + name + " REMOVE name WHERE id = 1", "Invalid query statement: REMOVE clauses of UPDATE"
+                + " are not supported by floci-oci; use SET");
+        refuses("DELETE FROM " + name + " WHERE nick = 1",
+                "Table " + name + " does not have a column named nick");
+        query("DELETE FROM " + name, Map.of(), Map.of("limit", 0)).statusCode(400);
+        query("DELETE FROM " + name, Map.of(), Map.of("page", "MQ")).statusCode(400)
+                .body("code", equalTo("InvalidParameter"));
+
+        given().when().get(key).then().statusCode(200).header("etag", equalTo(etag));
+        answers("SELECT * FROM " + name, "{\"items\":[{\"id\":1,\"name\":\"ana\"}],"
+                + "\"usage\":{\"readUnitsConsumed\":1,\"writeUnitsConsumed\":0}}");
+    }
+
+    @Test
+    void dmlRunsOnceWhateverTheLimitAndOnlyWhenQueried() {
+        String name = "dmlpg_" + System.nanoTime();
+        createTable(name, "CREATE TABLE " + name + " (id INTEGER, name STRING, PRIMARY KEY (id))", null);
+        String prepared = given().queryParam("compartmentId", compartment)
+                .queryParam("statement", "DECLARE $id INTEGER; INSERT INTO " + name + " (id) VALUES ($id)")
+            .when().get(API + "/query/prepare")
+            .then().statusCode(200).extract().path("statement");
+        query("SELECT * FROM " + name, Map.of(), Map.of()).body("items", empty());
+        for (int id = 1; id <= 3; id++) {
+            given().contentType("application/json").body(Map.of("compartmentId", compartment, "statement", prepared,
+                    "isPrepared", true, "variables", Map.of("$id", id)))
+                .when().post(API + "/query")
+                .then().statusCode(200).body("items", equalTo(List.of(Map.of("NumRowsInserted", 1))));
+        }
+        given().queryParam("compartmentId", compartment).queryParam("statement", "DELETE FROM " + name)
+            .when().get(API + "/query/summarize")
+            .then().statusCode(200).body("operation", equalTo("DELETE")).body("tableName", equalTo(name));
+
+        query("DELETE FROM " + name + " WHERE id > $min RETURNING id", Map.of("$min", 0), Map.of("limit", 1))
+            .statusCode(200)
+            .header("opc-next-page", nullValue())
+            .body("items.id", equalTo(List.of(1, 2, 3)));
+        query("SELECT * FROM " + name, Map.of(), Map.of()).body("items", empty());
     }
 }

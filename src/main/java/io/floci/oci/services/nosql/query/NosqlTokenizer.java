@@ -29,7 +29,7 @@ public final class NosqlTokenizer {
     }
 
     private static final List<String> TWO_CHAR_SYMBOLS = List.of("<=", ">=", "!=", "<>");
-    private static final String ONE_CHAR_SYMBOLS = "(),.;*=<>+-/[]";
+    private static final String ONE_CHAR_SYMBOLS = "(),.;*=<>+-/[]{}:";
 
     private NosqlTokenizer() {
     }
@@ -80,8 +80,7 @@ public final class NosqlTokenizer {
                 while (i < n) {
                     char ch = statement.charAt(i);
                     if (ch == '\\' && i + 1 < n) {
-                        value.append(statement.charAt(i + 1));
-                        i += 2;
+                        i = scanEscape(statement, i + 1, value);
                     } else if (ch == c) {
                         if (i + 1 < n && statement.charAt(i + 1) == c) {
                             value.append(c);
@@ -112,6 +111,28 @@ public final class NosqlTokenizer {
         }
         tokens.add(new Token(Kind.EOF, "", n));
         return tokens;
+    }
+
+    /** Appends the character the escape at {@code i}, after its backslash, stands for; returns the index after it. */
+    private static int scanEscape(String s, int i, StringBuilder value) {
+        char escape = s.charAt(i);
+        if (escape == 'u') {
+            String hex = s.substring(i + 1, Math.min(i + 5, s.length()));
+            if (hex.length() < 4 || !hex.chars().allMatch(c -> Character.digit(c, 16) >= 0)) {
+                throw new NosqlSyntaxException("Expected four hex digits after '\\u' at position " + i);
+            }
+            value.append((char) Integer.parseInt(hex, 16));
+            return i + 5;
+        }
+        value.append(switch (escape) {
+            case 'b' -> '\b';
+            case 't' -> '\t';
+            case 'n' -> '\n';
+            case 'f' -> '\f';
+            case 'r' -> '\r';
+            default -> escape;
+        });
+        return i + 1;
     }
 
     private static int scanNumber(String s, int i) {

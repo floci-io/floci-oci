@@ -42,7 +42,8 @@ public final class OciPage {
         return new Page<>(items, next);
     }
 
-    static int normalizeLimit(Integer limit) {
+    /** The page size {@code limit} asks for; a limit below 1 is refused. */
+    public static int normalizeLimit(Integer limit) {
         if (limit == null) {
             return DEFAULT_LIMIT;
         }

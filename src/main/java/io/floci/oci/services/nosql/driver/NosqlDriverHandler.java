@@ -18,7 +18,11 @@ import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Index;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.IndexKey;
 import io.floci.oci.services.nosql.query.NosqlQueryParser;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.DeleteStatement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.InsertStatement;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Statement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.UpdateStatement;
 import io.floci.oci.services.nosql.query.NosqlSyntaxException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -647,13 +651,13 @@ public class NosqlDriverHandler {
 
     private Map<String, Object> prepare(Map<String, Object> payload, String compartmentId) {
         String statement = requireString(payload.get(DriverProtocol.STATEMENT), "statement");
-        String tableName = queryTable(statement);
+        Statement parsed = parseQuery(statement);
         call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
                 () -> service.prepare(compartmentId, statement));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put(DriverProtocol.ERROR_CODE, 0);
         result.put(DriverProtocol.CONSUMED, consumed(0, 0));
-        putPrepared(result, statement, tableName);
+        putPrepared(result, statement, parsed);
         return result;
     }
 
@@ -661,8 +665,7 @@ public class NosqlDriverHandler {
         boolean prepared = bool(payload.get(DriverProtocol.IS_PREPARED));
         String statement = prepared ? decodePrepared(payload.get(DriverProtocol.PREPARED_QUERY))
                 : requireString(payload.get(DriverProtocol.STATEMENT), "statement");
-        SelectQuery select = parseQuery(statement);
-        String tableName = select.tableName();
+        Statement parsed = parseQuery(statement);
         Map<String, Object> variables = new LinkedHashMap<>();
         if (payload.get(DriverProtocol.BIND_VARIABLES) instanceof List<?> bound) {
             for (Object item : bound) {
@@ -672,38 +675,46 @@ public class NosqlDriverHandler {
             }
         }
         NosqlService.QueryOutcome outcome = call(DriverProtocol.TABLE_NOT_FOUND, DriverProtocol.TABLE_EXISTS,
-                () -> service.query(compartmentId, statement, false, variables));
-        StoredNosqlTable table = requireTable(tableName, compartmentId);
+                () -> service.query(compartmentId, statement, false, variables,
+                        payload.get(DriverProtocol.CONTINUATION_KEY) != null));
+        StoredNosqlTable table = requireTable(parsed.tableName(), compartmentId);
         int offset = continuationOffset(payload.get(DriverProtocol.CONTINUATION_KEY));
-        int limit = Math.max(0, optionalInt(payload.get(DriverProtocol.NUMBER_LIMIT)));
+        int limit = outcome.pageable() ? Math.max(0, optionalInt(payload.get(DriverProtocol.NUMBER_LIMIT))) : 0;
         List<Map<String, Object>> items = outcome.items();
         int from = Math.min(offset, items.size());
         int to = limit == 0 ? items.size() : Math.min(items.size(), from + limit);
         List<Object> results = new ArrayList<>();
         for (Map<String, Object> item : items.subList(from, to)) {
-            results.add(DriverValues.toWire(table, select, item));
+            results.add(parsed.projection() == null ? item
+                    : DriverValues.toWire(table, parsed.projection(), item));
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put(DriverProtocol.ERROR_CODE, 0);
-        result.put(DriverProtocol.CONSUMED, consumed(from == 0 ? outcome.rowsRead() : 0, 0));
+        result.put(DriverProtocol.CONSUMED, consumed(from == 0 ? outcome.rowsRead() : 0,
+                outcome.rowsWritten()));
         result.put(DriverProtocol.QUERY_RESULTS, results);
         if (to < items.size()) {
             result.put(DriverProtocol.CONTINUATION_KEY, ByteBuffer.allocate(Integer.BYTES).putInt(to).array());
         }
         result.put(DriverProtocol.REACHED_LIMIT, false);
         if (!prepared) {
-            putPrepared(result, statement, tableName);
+            putPrepared(result, statement, parsed);
         }
         return result;
     }
 
-    private static void putPrepared(Map<String, Object> result, String statement, String tableName) {
+    private static void putPrepared(Map<String, Object> result, String statement, Statement parsed) {
         ByteArrayOutputStream prepared = new ByteArrayOutputStream();
         prepared.writeBytes(PREPARED_MAGIC);
         prepared.writeBytes(statement.getBytes(StandardCharsets.UTF_8));
         result.put(DriverProtocol.PREPARED_QUERY, prepared.toByteArray());
-        result.put(DriverProtocol.TABLE_NAME, tableName);
-        result.put(DriverProtocol.QUERY_OPERATION, DriverProtocol.QUERY_OPERATION_SELECT);
+        result.put(DriverProtocol.TABLE_NAME, parsed.tableName());
+        result.put(DriverProtocol.QUERY_OPERATION, switch (parsed) {
+            case SelectQuery ignored -> DriverProtocol.QUERY_OPERATION_SELECT;
+            case InsertStatement ignored -> DriverProtocol.QUERY_OPERATION_INSERT;
+            case UpdateStatement ignored -> DriverProtocol.QUERY_OPERATION_UPDATE;
+            case DeleteStatement ignored -> DriverProtocol.QUERY_OPERATION_DELETE;
+        });
     }
 
     private static String decodePrepared(Object value) {
@@ -725,13 +736,9 @@ public class NosqlDriverHandler {
         return Math.max(0, ByteBuffer.wrap(bytes).getInt());
     }
 
-    private static String queryTable(String statement) {
-        return parseQuery(statement).tableName();
-    }
-
-    private static SelectQuery parseQuery(String statement) {
+    private static Statement parseQuery(String statement) {
         try {
-            return NosqlQueryParser.parse(statement);
+            return NosqlQueryParser.parseStatement(statement);
         } catch (NosqlSyntaxException e) {
             throw new DriverException(DriverProtocol.ILLEGAL_ARGUMENT, "Invalid query statement: " + e.getMessage());
         }

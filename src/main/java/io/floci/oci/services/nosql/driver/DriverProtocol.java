@@ -122,6 +122,10 @@ final class DriverProtocol {
 
     /** {@code PreparedStatement.OPCODE_SELECT}: "5" == PrepareCallback.QueryOperation.SELECT. */
     static final int QUERY_OPERATION_SELECT = 5;
+    /** The other operations as nosql-go-sdk {@code nosqldb/request.go} numbers them. */
+    static final int QUERY_OPERATION_UPDATE = 6;
+    static final int QUERY_OPERATION_INSERT = 17;
+    static final int QUERY_OPERATION_DELETE = 18;
 
     // Error codes
     static final int TABLE_NOT_FOUND = 2;

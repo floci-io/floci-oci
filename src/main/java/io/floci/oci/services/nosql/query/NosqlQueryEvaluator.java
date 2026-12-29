@@ -3,6 +3,7 @@ package io.floci.oci.services.nosql.query;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Aggregate;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.And;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Arithmetic;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.ArrayConstructor;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Between;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Compare;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Exists;
@@ -10,6 +11,8 @@ import io.floci.oci.services.nosql.query.NosqlQueryParser.Expr;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.In;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.IsNull;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Literal;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.MapConstructor;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.MapEntry;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Negate;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Not;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Or;
@@ -57,6 +60,7 @@ public final class NosqlQueryEvaluator {
     private final Map<String, Object> variables;
     private final List<String> columns;
     private final Function<List<String>, OptionalInt> timestampPrecision;
+    private final boolean writes;
 
     /**
      * A stored TIMESTAMP while it is evaluated: compared by its instant at its column's precision, returned
@@ -80,7 +84,13 @@ public final class NosqlQueryEvaluator {
      */
     public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
                                Function<List<String>, OptionalInt> timestampPrecision) {
+        this(query, variables, columns, timestampPrecision, false);
+    }
+
+    private NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
+                                Function<List<String>, OptionalInt> timestampPrecision, boolean writes) {
         this.query = query;
+        this.writes = writes;
         this.timestampPrecision = timestampPrecision;
         this.variables = new LinkedHashMap<>();
         if (variables != null) {
@@ -94,10 +104,39 @@ public final class NosqlQueryEvaluator {
         this.columns = columns;
     }
 
+    /**
+     * An evaluator for a statement that writes rows. A SELECT reads arithmetic that cannot be done as
+     * null; stored, that null would destroy a value. So here an operand of a wrong type and a division
+     * by zero are errors, and arithmetic over a missing field is {@link #MISSING} itself.
+     */
+    public static NosqlQueryEvaluator forWrite(SelectQuery scope, Map<String, Object> variables,
+                                               List<String> columns,
+                                               Function<List<String>, OptionalInt> timestampPrecision) {
+        return new NosqlQueryEvaluator(scope, variables, columns, timestampPrecision, true);
+    }
+
+    /** Refuses a statement one of whose variables has no value, whether or not a row would need it. */
+    public void requireBound(Expr expr) {
+        if (expr instanceof Variable variable) {
+            eval(variable, Map.of());
+        }
+        NosqlQueryParser.operands(expr).forEach(this::requireBound);
+    }
+
+    /** Whether {@code row} satisfies the WHERE clause. */
+    public boolean matches(Map<String, Object> row) {
+        return query.where() == null || Boolean.TRUE.equals(truth(eval(query.where(), row)));
+    }
+
+    /** The value of {@code expr} over {@code row} as a row stores it, or {@link #MISSING}. */
+    public Object value(Expr expr, Map<String, Object> row) {
+        return stored(eval(expr, row));
+    }
+
     public List<Map<String, Object>> execute(List<Map<String, Object>> rows) {
         List<Map<String, Object>> matched = new ArrayList<>();
         for (Map<String, Object> row : rows) {
-            if (query.where() == null || Boolean.TRUE.equals(truth(eval(query.where(), row)))) {
+            if (matches(row)) {
                 matched.add(row);
             }
         }
@@ -304,11 +343,57 @@ public final class NosqlQueryEvaluator {
                     eval(arithmetic.right(), row));
             case Negate negate -> {
                 Object value = eval(negate.operand(), row);
+                if (writes && value == MISSING) {
+                    yield MISSING;
+                }
+                requireNumber(value);
                 yield value instanceof Number n ? numeric(decimal(n).negate(), isIntegral(n), isFloating(n)) : null;
             }
             case Aggregate aggregate -> throw new NosqlSyntaxException(
                     aggregate.function().toLowerCase(Locale.ROOT) + "() is only allowed in the SELECT list");
+            case MapConstructor constructor -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                for (MapEntry entry : constructor.entries()) {
+                    if (!(eval(entry.key(), row) instanceof String key)) {
+                        throw new NosqlSyntaxException("The field names of a JSON object must be strings");
+                    }
+                    Object value = value(entry.value(), row);
+                    if (!isEmpty(entry.value(), value)) {
+                        map.put(key, value);
+                    }
+                }
+                yield map;
+            }
+            case ArrayConstructor constructor -> {
+                List<Object> array = new ArrayList<>();
+                for (Expr item : constructor.items()) {
+                    Object value = value(item, row);
+                    if (!isEmpty(item, value)) {
+                        array.add(value);
+                    }
+                }
+                yield array;
+            }
         };
+    }
+
+    /**
+     * Whether a constructor leaves the value of {@code expr} out: one that is missing or SQL NULL, unlike
+     * a JSON null, which a literal, a variable or a field inside a column can be.
+     */
+    private boolean isEmpty(Expr expr, Object value) {
+        if (value != null) {
+            return value == MISSING;
+        }
+        boolean field = expr instanceof PathExpr path
+                && path.steps().size() > (matchesTable(path.steps().getFirst()) ? 2 : 1);
+        return !(field || expr instanceof Literal || expr instanceof Variable);
+    }
+
+    private void requireNumber(Object operand) {
+        if (writes && operand != null && !(operand instanceof Number)) {
+            throw new NosqlSyntaxException("Arithmetic needs numbers, not " + stored(operand));
+        }
     }
 
     private Object resolve(List<String> steps, Map<String, Object> row) {
@@ -404,7 +489,12 @@ public final class NosqlQueryEvaluator {
         };
     }
 
-    private static Object arithmetic(char op, Object left, Object right) {
+    private Object arithmetic(char op, Object left, Object right) {
+        if (writes && (left == MISSING || right == MISSING)) {
+            return MISSING;
+        }
+        requireNumber(left);
+        requireNumber(right);
         if (!(left instanceof Number l) || !(right instanceof Number r)) {
             return null;
         }
@@ -412,18 +502,23 @@ public final class NosqlQueryEvaluator {
         boolean floating = isFloating(l) || isFloating(r);
         BigDecimal a = decimal(l);
         BigDecimal b = decimal(r);
-        return switch (op) {
-            case '+' -> numeric(a.add(b), integral, floating);
-            case '-' -> numeric(a.subtract(b), integral, floating);
-            case '*' -> numeric(a.multiply(b), integral, floating);
-            case '/' -> {
-                if (b.signum() == 0) {
-                    yield null;
-                }
-                yield a.divide(b, MathContext.DECIMAL64).doubleValue();
+        if (op == '/' && b.signum() == 0) {
+            if (writes) {
+                throw new NosqlSyntaxException("Division by zero");
             }
-            default -> null;
-        };
+            return null;
+        }
+        try {
+            return switch (op) {
+                case '+' -> numeric(a.add(b), integral, floating);
+                case '-' -> numeric(a.subtract(b), integral, floating);
+                case '*' -> numeric(a.multiply(b), integral, floating);
+                case '/' -> a.divide(b, MathContext.DECIMAL64).doubleValue();
+                default -> null;
+            };
+        } catch (ArithmeticException e) {
+            throw new NosqlSyntaxException("The result of " + op + " is out of range");
+        }
     }
 
     private static boolean isIntegral(Number n) {

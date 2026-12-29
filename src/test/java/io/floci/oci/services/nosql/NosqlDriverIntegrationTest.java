@@ -590,4 +590,45 @@ class NosqlDriverIntegrationTest {
         assertThrows(TableNotFoundException.class, () -> handle.getTableUsage(new TableUsageRequest()
                 .setTableName("drv_usage_missing_" + System.nanoTime())));
     }
+
+    @Test
+    void dmlStatementsRunAndPrepare() {
+        NoSQLHandle handle = unsignedHandle();
+        String name = "drv_dml_" + System.nanoTime();
+        createTable(handle, "CREATE TABLE " + name + " (id INTEGER, name STRING, seen TIMESTAMP(3), big LONG,"
+                + " PRIMARY KEY (id))");
+
+        PreparedStatement insert = handle.prepare(new PrepareRequest().setStatement("DECLARE $id INTEGER;"
+                + " $seen TIMESTAMP(3); INSERT INTO " + name + " VALUES ($id, 'new', $seen, 5)"))
+                .getPreparedStatement();
+        assertTrue(insert.doesWrites());
+        assertTrue(handle.query(new QueryRequest().setStatement("SELECT * FROM " + name)).getResults().isEmpty());
+        for (int id = 1; id <= 3; id++) {
+            insert.setVariable("$id", new IntegerValue(id));
+            insert.setVariable("$seen", new TimestampValue("2026-01-02T03:04:05.678"));
+            QueryResult inserted = handle.query(new QueryRequest().setPreparedStatement(insert));
+            assertEquals(1, inserted.getResults().getFirst().getInt("NumRowsInserted"));
+            assertEquals(1, inserted.getWriteKB());
+        }
+
+        QueryResult updated = handle.query(new QueryRequest().setStatement("UPDATE " + name
+                + " SET name = 'changed' WHERE id = 2 RETURNING *"));
+        MapValue row = updated.getResults().getFirst();
+        assertEquals("changed", row.getString("name"));
+        assertEquals(FieldValue.Type.LONG, row.get("big").getType());
+        assertEquals(FieldValue.Type.TIMESTAMP, row.get("seen").getType());
+        assertEquals(1, handle.query(new QueryRequest().setStatement("UPDATE " + name + " SET big = 6 WHERE id = 1"))
+                .getResults().getFirst().getInt("NumRowsUpdated"));
+
+        assertThrows(IllegalArgumentException.class, () -> handle.query(new QueryRequest()
+                .setStatement("UPDATE " + name + " SET id = 9 WHERE id = 1")));
+
+        QueryRequest delete = new QueryRequest().setStatement("DELETE FROM " + name + " WHERE id < 3").setLimit(1);
+        QueryResult deleted = handle.query(delete);
+        assertEquals(FieldValue.Type.LONG, deleted.getResults().getFirst().get("numRowsDeleted").getType());
+        assertEquals(2, deleted.getResults().getFirst().getLong("numRowsDeleted"));
+        assertTrue(delete.isDone());
+        assertEquals(List.of(3), handle.query(new QueryRequest().setStatement("SELECT id FROM " + name))
+                .getResults().stream().map(r -> r.getInt("id")).toList());
+    }
 }
