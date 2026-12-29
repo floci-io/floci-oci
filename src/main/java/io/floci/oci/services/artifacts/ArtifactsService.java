@@ -11,6 +11,7 @@ import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.Regions;
@@ -25,6 +26,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -100,12 +102,15 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     private final ArtifactsRegistryManager registry;
     private final DockerHostResolver dockerHostResolver;
     private final ObjectStorageService objectStorage;
+    private final RegistryEvents events;
     private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public ArtifactsService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                             OciContext ociContext, ArtifactsRegistryManager registry,
-                            ObjectStorageService objectStorage, DockerHostResolver dockerHostResolver) {
+                            ObjectStorageService objectStorage, DockerHostResolver dockerHostResolver,
+                            Instance<OciEvents> events) {
+        this.events = new RegistryEvents(OciEvents.of(events));
         this.config = config;
         this.ociContext = ociContext;
         this.dockerHostResolver = dockerHostResolver;
@@ -121,13 +126,21 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     ArtifactsService(StorageBackend<String, StoredContainerRepository> repositories,
                      StorageBackend<String, Map<String, Object>> configurations, EmulatorConfig config,
                      ObjectStorageService objectStorage) {
-        this(repositories, configurations, config, objectStorage, null, null);
+        this(repositories, configurations, config, objectStorage, null, null, OciEvents.NONE);
     }
 
     ArtifactsService(StorageBackend<String, StoredContainerRepository> repositories,
                      StorageBackend<String, Map<String, Object>> configurations, EmulatorConfig config,
                      ObjectStorageService objectStorage, ArtifactsRegistryManager registry,
                      DockerHostResolver dockerHostResolver) {
+        this(repositories, configurations, config, objectStorage, registry, dockerHostResolver, OciEvents.NONE);
+    }
+
+    ArtifactsService(StorageBackend<String, StoredContainerRepository> repositories,
+                     StorageBackend<String, Map<String, Object>> configurations, EmulatorConfig config,
+                     ObjectStorageService objectStorage, ArtifactsRegistryManager registry,
+                     DockerHostResolver dockerHostResolver, OciEvents events) {
+        this.events = new RegistryEvents(events);
         this.dockerHostResolver = dockerHostResolver;
         this.repositories = repositories;
         this.configurations = configurations;
@@ -206,6 +219,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         r.setDefinedTags(definedTags);
         repositories.put(r.getId(), r);
         LOG.infov("createContainerRepository {0} ({1})", displayName, r.getId());
+        events.repository("createcontainerrepository", r);
         return r;
     }
 
@@ -267,6 +281,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         r.setEtag(Etags.newEtag());
         repositories.put(repositoryId, r);
+        events.repository("updatecontainerrepository", r);
         return r;
     }
 
@@ -278,6 +293,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             deleteImageManifests(r, image);
         }
         repositories.delete(repositoryId);
+        events.repository("deletecontainerrepository", r);
     }
 
     public synchronized StoredContainerRepository changeCompartment(String repositoryId, String compartmentId,
@@ -292,6 +308,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         r.setCompartmentId(compartmentId);
         r.setEtag(Etags.newEtag());
         repositories.put(repositoryId, r);
+        events.repository("changecontainerrepositorycompartment", r);
         return r;
     }
 
@@ -334,6 +351,23 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         r.setTimeLastPushed(Instant.now().toString());
         repositories.put(r.getId(), r);
+        if (digest != null) {
+            events.image("uploaddockerimage", r, imageName(r, reference, digest), imageId(r, digest), digest);
+        }
+    }
+
+    /** Called by the data plane after it served the manifest at {@code reference}, a tag or a digest. */
+    void recordManifestRead(StoredContainerRepository r, String digest, String reference) {
+        if (digest != null) {
+            events.image("readdockerrepositorymanifest", r, imageName(r, reference, digest), imageId(r, digest),
+                    digest);
+        }
+    }
+
+    /** {@code repo:tag}, or {@code repo:unknown@digest} as ContainerImage.displayName names an untagged image. */
+    private static String imageName(StoredContainerRepository r, String reference, String digest) {
+        return r.getDisplayName() + ":" + (reference != null && isTag(reference)
+                ? reference : lastKnownVersion(r, null, digest) + "@" + digest);
     }
 
     /**
@@ -469,7 +503,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
         }
         stored.put("namespace", namespace());
         configurations.put(CONFIGURATION_KEY, stored);
-        return configuration();
+        Map<String, Object> updated = configuration();
+        events.configurationUpdated(ociContext.tenancyId(), updated.get("isRepositoryCreatedOnFirstPush"));
+        return updated;
     }
 
     // ── Images, read from the registry ─────────────────────────────────────────
@@ -552,6 +588,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             r.setDeletedImages(deleted);
         });
         LOG.infov("deleteContainerImage {0} ({1}), versions {2} hidden", imageId, digest, versions);
+        events.image("deletecontainerimage", found.repository(), (String) wire.get("displayName"), imageId, digest);
     }
 
     /**
@@ -580,6 +617,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             r.setLastVersions(lastVersions);
         });
         LOG.infov("removeContainerVersion {0} from {1}", version, imageId);
+        events.image("removecontainerversion", updated, imageName(updated, version, digest), imageId, digest);
         List<String> remaining = new ArrayList<>(versionNames(found.image().wire()));
         remaining.remove(version);
         return withVersions(updated, found.image(), remaining);
@@ -644,7 +682,9 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
             r.setDeletedImages(deleted);
         });
         LOG.infov("restoreContainerImage {0} ({1})", imageId, digest);
-        return withVersions(updated, found.image(), List.copyOf(restoredVersions));
+        Map<String, Object> restored = withVersions(updated, found.image(), List.copyOf(restoredVersions));
+        events.image("restorecontainerimage", updated, (String) restored.get("displayName"), imageId, digest);
+        return restored;
     }
 
     /**

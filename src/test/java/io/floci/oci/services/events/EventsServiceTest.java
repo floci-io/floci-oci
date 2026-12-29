@@ -172,6 +172,17 @@ class EventsServiceTest {
     }
 
     @Test
+    void theFreeformTagsFieldIsSpelledAsInTheProducersExample() {
+        assertTrue(dataWithTags("ClustersAPI").containsKey("freeformTags"));
+        assertTrue(dataWithTags("ComputeApi").containsKey("freeFormTags"));
+    }
+
+    private Map<?, ?> dataWithTags(String source) {
+        return (Map<?, ?>) service.envelope(new OciEvents.Event("type", source, COMPARTMENT, "name", "id", null,
+                Map.of("env", "dev"), null, null)).get("data");
+    }
+
+    @Test
     void envelopeFollowsTheCloudEventsShape() {
         Map<String, Object> envelope = service.envelope(createObject("b"));
         assertEquals("0.1", envelope.get("cloudEventsVersion"));

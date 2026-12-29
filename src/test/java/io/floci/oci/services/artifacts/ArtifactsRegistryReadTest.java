@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
 import io.floci.oci.services.artifacts.model.StoredDeletedImage;
@@ -59,6 +60,7 @@ class ArtifactsRegistryReadTest {
     private volatile int putStatus = 201;
     private volatile boolean losePutReply;
 
+    private final List<OciEvents.Event> events = new ArrayList<>();
     private final FailingSaves repositories = new FailingSaves();
     private HttpServer server;
     private ArtifactsService service;
@@ -80,7 +82,8 @@ class ArtifactsRegistryReadTest {
         when(registry.isStarted()).thenReturn(true);
         when(registry.endpoint()).thenReturn("127.0.0.1:" + server.getAddress().getPort());
         when(registry.httpClient()).thenReturn(HttpClient.newHttpClient());
-        service = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage, registry, null);
+        service = new ArtifactsService(repositories, new InMemoryStorage<>(), config, objectStorage, registry, null,
+                events::add);
     }
 
     @AfterEach
@@ -177,6 +180,38 @@ class ArtifactsRegistryReadTest {
             tags.put(tag, digest);
         }
         service.recordPush(r.getId(), digest, tag == null ? digest : tag);
+    }
+
+    @Test
+    void repositoriesAndImagesEmitTheirEvents() {
+        service.updateConfiguration(Map.of("isRepositoryCreatedOnFirstPush", true));
+        StoredContainerRepository r = repository();
+        service.updateRepository(r.getId(), Map.of("isPublic", true), null);
+        push(r, "v1", "sha256:one", new Stored(IMAGE_MANIFEST, imageManifest(10)));
+        push(r, null, "sha256:two", new Stored(IMAGE_MANIFEST, imageManifest(20)));
+        service.recordManifestRead(service.getRepository(r.getId()), "sha256:one", "v1");
+        String image = (String) image(r, "sha256:one").get("id");
+        service.removeVersion(image, "v1", null);
+        service.deleteImage(image, null);
+        service.deleteImage(image, null);
+        service.restoreImage(image, "v2", null);
+        service.changeCompartment(r.getId(), "other", null);
+        service.deleteRepository(r.getId(), null);
+
+        assertEquals(List.of("updatecontainerconfiguration ", "createcontainerrepository app",
+                "updatecontainerrepository app", "uploaddockerimage app:v1",
+                "uploaddockerimage app:unknown@sha256:two", "readdockerrepositorymanifest app:v1",
+                "removecontainerversion app:v1", "deletecontainerimage app:v1@sha256:one",
+                "restorecontainerimage app:v2", "changecontainerrepositorycompartment app",
+                "deletecontainerrepository app"),
+                events.stream().map(event -> event.eventType().replace("com.oraclecloud.artifacts.", "") + " "
+                        + event.resourceName()).toList());
+        assertEquals(new OciEvents.Event("com.oraclecloud.artifacts.updatecontainerconfiguration", "OCIRegistry",
+                TENANCY, "", "", null, null, null, Map.of("isRepositoryCreatedOnFirstPush", "true")), events.get(0));
+        assertEquals(new OciEvents.Event("com.oraclecloud.artifacts.uploaddockerimage", "OCIRegistry", COMPARTMENT,
+                "app:v1", image, null, null, null, Map.of("path", "testns/app", "digest", "sha256:one")),
+                events.get(3));
+        assertEquals("other", events.get(9).compartmentId());
     }
 
     @Test

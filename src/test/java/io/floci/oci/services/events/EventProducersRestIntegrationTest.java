@@ -64,7 +64,7 @@ class EventProducersRestIntegrationTest {
 
     @Test
     void functions() {
-        String subnet = TestNetworks.create(TestCompartments.create("itproducersnet")).subnetId();
+        String subnet = network().subnetId();
         String application = post("/20181201/applications", Map.of("compartmentId", compartment, "displayName",
                 "itproducers", "subnetIds", List.of(subnet))).getString("id");
         given().when().delete("/20181201/applications/" + application).then().statusCode(204);
@@ -79,6 +79,39 @@ class EventProducersRestIntegrationTest {
         given().when().delete("/20181201/topics/" + topic).then().statusCode(anyOf(is(202), is(204)));
 
         assertDelivered("notification.createtopic", "notification.deletetopic");
+    }
+
+    @Test
+    void apiGateway() {
+        String gateway = post("/20190501/gateways", Map.of("compartmentId", compartment, "endpointType", "PUBLIC",
+                "subnetId", network().subnetId())).getString("id");
+        given().when().delete("/20190501/gateways/" + gateway).then().statusCode(202);
+
+        assertDelivered("apigateway.creategateway.begin", "apigateway.creategateway.end",
+                "apigateway.deletegateway.begin", "apigateway.deletegateway.end");
+    }
+
+    @Test
+    void kubernetesEngine() {
+        given().contentType("application/json").body(Map.of("compartmentId", compartment, "name", "itproducers",
+                        "vcnId", network().vcnId(), "kubernetesVersion", "v1.30.1"))
+                .when().post("/20180222/clusters").then().statusCode(202);
+
+        assertDelivered("clustersapi.createcluster.begin", "clustersapi.createcluster.end");
+    }
+
+    @Test
+    void containerRegistry() {
+        String repository = post("/20160918/container/repositories", Map.of("compartmentId", compartment,
+                "displayName", "itproducers" + System.nanoTime())).getString("id");
+        given().when().delete("/20160918/container/repositories/" + repository).then().statusCode(204);
+
+        assertDelivered("artifacts.createcontainerrepository", "artifacts.deletecontainerrepository");
+    }
+
+    /** In a compartment of its own, so its events do not reach the rule. */
+    private static TestNetworks.Network network() {
+        return TestNetworks.create(TestCompartments.create("itproducersnet"));
     }
 
     private static JsonPath post(String path, Map<String, Object> body) {

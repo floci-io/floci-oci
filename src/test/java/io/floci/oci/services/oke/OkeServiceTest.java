@@ -5,7 +5,9 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkClaims;
+import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -462,6 +464,8 @@ class OkeServiceTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..readinesstenancy";
 
+    private final List<String> events = new ArrayList<>();
+    private String partition = "request";
     private OkeClusterManager readinessManager;
     private WorkRequestService realWorkRequests;
     private MutableClock clock;
@@ -476,7 +480,43 @@ class OkeServiceTest {
         realWorkRequests = new WorkRequestService(new InMemoryStorage<>(), realConfig);
         clock = new MutableClock(Instant.parse("2026-10-01T12:00:00Z"));
         return new OkeService(clusters, nodePools, realConfig, null, realWorkRequests, readinessManager,
-                () -> TENANCY, clock, OciContext.fromConfig(realConfig));
+                () -> TENANCY, clock, OciContext.fromConfig(realConfig), NetworkReferences.NONE,
+                event -> events.add(event.eventType().replace("com.oraclecloud.clustersapi.", "") + " "
+                        + event.resourceName() + " in " + partition),
+                (tenancy, region, task) -> {
+                    partition = tenancy + "/" + region;
+                    task.run();
+                    partition = "request";
+                });
+    }
+
+    @Test
+    void aClusterIsCreatedOnceItsApiAnswersAndNotWhenItFails() {
+        OkeService service = realModeService();
+        String clusterId = service.createCluster(COMPARTMENT, "ready", VCN, null, null, null, null).cluster().getId();
+        assertEquals(List.of("createcluster.begin ready in request"), events);
+        when(readinessManager.probeReady(any())).thenReturn(Optional.of("Q0FEQVRB"));
+        service.pollReadiness();
+        assertEquals("createcluster.end ready in " + TENANCY + "/us-ashburn-1", events.getLast());
+
+        service.createCluster(COMPARTMENT, "crashed", VCN, null, null, null, null);
+        when(readinessManager.probeReady(any())).thenReturn(Optional.empty());
+        when(readinessManager.isClusterRunning(any())).thenReturn(false);
+        service.pollReadiness();
+        assertEquals("createcluster.begin crashed in request", events.getLast());
+
+        events.clear();
+        service.updateCluster(clusterId, "shop", null);
+        String poolId = service.createNodePool(COMPARTMENT, clusterId, "pool", null, null, 1, null, null)
+                .nodePool().getId();
+        service.updateNodePool(poolId, "workers", null, null);
+        service.deleteNodePool(poolId);
+        service.deleteCluster(clusterId);
+        assertEquals(List.of("updatecluster.begin shop in request", "updatecluster.end shop in request",
+                "createnodepool.begin pool in request", "createnodepool.end pool in request",
+                "updatenodepool.begin workers in request", "updatenodepool.end workers in request",
+                "deletenodepool.begin workers in request", "deletenodepool.end workers in request",
+                "deletecluster.begin shop in request", "deletecluster.end shop in request"), events);
     }
 
     @Test

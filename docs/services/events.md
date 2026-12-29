@@ -58,6 +58,10 @@ A rule receives events from its own compartment and every child compartment.
 | Identity credentials | `com.oraclecloud.identityControlPlane.UploadApiKey`, `DeleteApiKey`, and `Create`, `Update` and `Delete` of `AuthToken` and `CustomerSecretKey` | Always |
 | Functions | `com.oraclecloud.functions.createapplication`, `updateapplication`, `changeapplicationcompartment`, `deleteapplication`, `createfunction`, `updatefunction` and `deletefunction` | Always |
 | Notifications | `com.oraclecloud.notification.createtopic`, `updatetopic`, `movetopic`, `deletetopic`, `createsubscription`, `updatesubscription`, `movesubscription`, `resendsubscriptionconfirmation` and `deletesubscription` | Always |
+| API Gateway | `com.oraclecloud.apigateway.create<type>`, `update<type>`, `change<type>compartment` and `delete<type>` for `gateway` and `deployment`, each with `.begin` and `.end` | Always |
+| Kubernetes Engine | `com.oraclecloud.clustersapi.create<type>`, `update<type>` and `delete<type>` for `cluster` and `nodepool`, each with `.begin` and `.end` | Always |
+| Container repositories | `com.oraclecloud.artifacts.createcontainerrepository`, `updatecontainerrepository`, `changecontainerrepositorycompartment` and `deletecontainerrepository`, and `updatecontainerconfiguration` | Always |
+| Container images | `com.oraclecloud.artifacts.uploaddockerimage`, `readdockerrepositorymanifest`, `removecontainerversion`, `deletecontainerimage` and `restorecontainerimage` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -92,6 +96,11 @@ Oracle's table spells the identity types `identityControlPlane` and some of its 
 membership event names the group and a credential event the user, with the OCID or id of the
 membership or credential as `resourceId`. The `actor*` and host details in Oracle's examples come
 from an identity domain and are left out. Compartments have no events in Oracle's reference.
+
+A cluster's `createcluster.end` follows once its Kubernetes API answers. Every manifest a push uploads or
+a pull downloads has its own event, so a multi-platform image has one for the index and one for each
+platform, and a HEAD request has none (inferred). The types Oracle marks as legacy, such as
+`deletedockerrepository`, are not sent next to the ones that replaced them.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -148,6 +157,6 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage, Compute, Block Volume, Networking, Identity, Functions and Notifications emit
-events today. `getunsubscription`, for an opened unsubscribe link, is not emitted. Delivery has no
-retries and no dead-letter handling.
+Only Object Storage, Compute, Block Volume, Networking, Identity, Functions, Notifications, API
+Gateway, Kubernetes Engine and Container Registry emit events today. `getunsubscription`, for an
+opened unsubscribe link, is not emitted. Delivery has no retries and no dead-letter handling.

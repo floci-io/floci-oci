@@ -251,8 +251,12 @@ public class OcirRegistryResource {
                     return response;
                 });
             }
-            return forward(registry, method, target, headers, body, backendName, fullName,
+            Response response = forward(registry, method, target, headers, body, backendName, fullName,
                     "tags".equals(operation.kind()) ? service.hiddenTagNames(repo) : Set.of());
+            if ("GET".equals(method) && reference != null && response.getStatus() == 200) {
+                service.recordManifestRead(repo, response.getHeaderString("Docker-Content-Digest"), reference);
+            }
+            return response;
         } catch (StorageException e) {
             throw e;
         } catch (Exception e) {

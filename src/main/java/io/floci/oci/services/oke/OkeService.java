@@ -10,9 +10,11 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.RegistryMirrorLogin;
+import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
@@ -64,6 +66,11 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
     /** A stored cluster together with the tenancy whose partition it lives in. */
     private record OwnedCluster(String tenancyId, StoredOkeCluster cluster) {}
 
+    /** Runs the readiness poller's work in the partition of the cluster it is for. */
+    interface Partitions {
+        void runAs(String tenancyId, String region, Runnable task);
+    }
+
     private final StorageBackend<String, StoredOkeCluster> clusters;
     private final StorageBackend<String, StoredNodePool> nodePools;
     private final EmulatorConfig config;
@@ -76,12 +83,15 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
     private final Map<String, PendingCluster> pendingClusters = new ConcurrentHashMap<>();
     private final ScheduledExecutorService readinessPoller;
     private final NetworkReferences networkReferences;
+    private final OkeEvents events;
+    private final Partitions partitions;
 
     @Inject
     public OkeService(StorageFactory storageFactory, EmulatorConfig config,
                       ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                       OkeClusterManager clusterManager, OciContext ociContext,
-                      Instance<NetworkReferences> networkReferences) {
+                      Instance<NetworkReferences> networkReferences, Instance<OciEvents> events,
+                      RequestContextPropagation requestContexts) {
         this(
             storageFactory.create("oke", "oke-clusters.json",
                 new TypeReference<Map<String, StoredOkeCluster>>() {}),
@@ -94,7 +104,9 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
             ociContext::tenancyId,
             Clock.systemUTC(),
             ociContext,
-            NetworkReferences.of(networkReferences)
+            NetworkReferences.of(networkReferences),
+            OciEvents.of(events),
+            requestContexts::runAs
         );
     }
 
@@ -119,7 +131,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
                Clock clock,
                OciContext ociContext) {
         this(clusters, nodePools, config, serviceRegistry, workRequests, clusterManager, tenancyId, clock,
-                ociContext, NetworkReferences.NONE);
+                ociContext, NetworkReferences.NONE, OciEvents.NONE, (tenancy, region, task) -> task.run());
     }
 
     OkeService(StorageBackend<String, StoredOkeCluster> clusters,
@@ -131,7 +143,11 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
                Supplier<String> tenancyId,
                Clock clock,
                OciContext ociContext,
-               NetworkReferences networkReferences) {
+               NetworkReferences networkReferences,
+               OciEvents events,
+               Partitions partitions) {
+        this.events = new OkeEvents(events);
+        this.partitions = partitions;
         this.networkReferences = networkReferences;
         this.ociContext = ociContext;
         this.clusters = clusters;
@@ -328,6 +344,9 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
             return;
         }
         LOG.infov("OKE cluster {0} is {1}", cluster.getId(), lifecycleState);
+        if ("ACTIVE".equals(lifecycleState)) {
+            partitions.runAs(owner, cluster.getRegion(), () -> events.clusterCreated(cluster));
+        }
     }
 
     /**
@@ -496,9 +515,12 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
             cluster.setCreateWorkRequestId(workRequestId);
         }
         clusters.put(clusterId, cluster);
+        events.clusterCreating(cluster);
         if (creating) {
             // Only once stored: the poller drops a pending entry whose cluster it cannot find.
             pendingClusters.put(clusterId, new PendingCluster(cluster.getTenancyId(), clock.instant()));
+        } else {
+            events.clusterCreated(cluster);
         }
         return new CreateClusterResult(workRequestId, cluster);
     }
@@ -625,6 +647,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
         StoredWorkRequest.Resource res = WorkRequestService.resource(
             "cluster", "UPDATED", cluster.getId(), "/20180222/clusters/" + cluster.getId()
         );
+        events.cluster("updatecluster", cluster);
         return workRequests.succeeded("oke", "CLUSTER_UPDATE", cluster.getCompartmentId(), List.of(res));
     }
 
@@ -650,6 +673,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
         StoredWorkRequest.Resource res = WorkRequestService.resource(
             "cluster", "DELETED", clusterId, "/20180222/clusters/" + clusterId
         );
+        events.cluster("deletecluster", cluster);
         return workRequests.succeeded("oke", "CLUSTER_DELETE", cluster.getCompartmentId(), List.of(res));
     }
 
@@ -722,6 +746,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
         StoredWorkRequest.Resource res = WorkRequestService.resource(
             "nodepool", "CREATED", nodePoolId, "/20180222/nodePools/" + nodePoolId
         );
+        events.nodePool("createnodepool", pool);
         String workRequestId = workRequests.succeeded("oke", "NODEPOOL_CREATE", compartmentId, List.of(res));
         return new CreateNodePoolResult(workRequestId, pool);
     }
@@ -785,6 +810,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
         StoredWorkRequest.Resource res = WorkRequestService.resource(
             "nodepool", "UPDATED", nodePoolId, "/20180222/nodePools/" + nodePoolId
         );
+        events.nodePool("updatenodepool", pool);
         return workRequests.succeeded("oke", "NODEPOOL_UPDATE", pool.getCompartmentId(), List.of(res));
     }
 
@@ -796,6 +822,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
         StoredWorkRequest.Resource res = WorkRequestService.resource(
             "nodepool", "DELETED", nodePoolId, "/20180222/nodePools/" + nodePoolId
         );
+        events.nodePool("deletenodepool", pool);
         return workRequests.succeeded("oke", "NODEPOOL_DELETE", pool.getCompartmentId(), List.of(res));
     }
 
