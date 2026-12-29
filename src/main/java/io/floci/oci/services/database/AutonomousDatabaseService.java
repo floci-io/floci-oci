@@ -794,8 +794,8 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
             case STARTING, UNHEALTHY -> failWhenOverdue(waiting, database, timeout,
                     "was not healthy after " + timeout + " seconds (health: " + health.name().toLowerCase(Locale.ROOT)
                             + ")");
-            case SETTING_PASSWORD -> failWhenOverdue(waiting, database, timeout,
-                    "was healthy but had not set the ADMIN password after " + timeout + " seconds");
+            case AWAITING_PASSWORD -> failWhenOverdue(waiting, database, timeout,
+                    "was healthy but its ADMIN password was not confirmed as set after " + timeout + " seconds");
         }
     }
 
