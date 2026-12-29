@@ -46,6 +46,10 @@ A rule receives events from its own compartment and every child compartment.
 | Object Storage buckets | `com.oraclecloud.objectstorage.createbucket`, `updatebucket`, `deletebucket` | Always |
 | Object Storage objects | `com.oraclecloud.objectstorage.createobject`, `updateobject`, `deleteobject` | Only on buckets with `objectEventsEnabled: true` |
 | Compute instances | `com.oraclecloud.computeapi.launchinstance`, `instanceaction`, `changeinstancecompartment` and `terminateinstance`, each with `.begin` and `.end`, and `updateinstance` | Always |
+| Volume and VNIC attachments | `com.oraclecloud.computeapi.attachvolume`, `detachvolume`, `attachvnic` and `detachvnic`, each with `.begin` and `.end` | Always |
+| Compute images | `com.oraclecloud.computeapi.createimage` with `.begin` and `.end`, `updateimage`, `moveimage` and `deleteimage` | Always |
+| Block volumes | `com.oraclecloud.blockvolumes.createvolume`, `updatevolume` and `deletevolume`, each with `.begin` and `.end` | Always |
+| Boot volumes | `com.oraclecloud.blockvolumes.updatebootvolume` and `deletebootvolume`, each with `.begin` and `.end` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -60,8 +64,15 @@ limits, and one that Docker refuses has none unless the request changed somethin
 follows Oracle's instance examples: `source` is `ComputeApi`, `availabilityDomain` is the instance's, and
 `additionalDetails` holds `imageId`, `shape` and `type`, plus `instanceActionType` for an action.
 Oracle's example shows `start`; the other actions are lowercased the same way (inferred). On a move,
-`.begin` carries the old compartment and `.end` the new one (inferred). The attach and detach events
-of volumes, boot volumes and VNICs are not emitted.
+`.begin` carries the old compartment and `.end` the new one (inferred).
+
+An attachment's events name the instance as the resource, as in Oracle's VNIC example; a volume
+attachment has no `additionalDetails` and a VNIC attachment carries `subnetId`. Attaching a volume
+to a running instance creates its container again, and `.end` follows once that has worked. The boot
+volume, VNICs and attachments that a launch creates and a terminate removes have no events of their
+own (inferred).
+
+`moveimage` has no `resourceName` or `availabilityDomain`, as Oracle documents.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -118,5 +129,5 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage and Compute instances emit events today. Delivery has no retries and no
+Only Object Storage, Compute and Block Volume emit events today. Delivery has no retries and no
 dead-letter handling.

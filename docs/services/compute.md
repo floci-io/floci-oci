@@ -30,7 +30,7 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 [Networking](networking.md#vnics)), which is what the Terraform provider reads back for
 `private_ip`, `public_ip`, `hostname_label` and `create_vnic_details`.
 
-Launching, updating, moving, terminating and power actions emit events that
+Instances, their attachments, custom images and volumes emit events that
 [Events](events.md#events-emitted) rules match.
 
 ## Secondary VNICs
@@ -115,7 +115,8 @@ certificate names the new compartment.
 - **Instance principals.** See [Instance principals](#instance-principals) below.
 - **Power actions.** `STOP` and `SOFTSTOP` stop the container (`STOPPING`, then `STOPPED`),
   `START` starts it again and restarts `sshd` and the relay (`STARTING`, then `RUNNING`), and
-  `RESET` and `SOFTRESET` restart it. A container that is gone is created again on `START`. After
+  `RESET` and `SOFTRESET` restart it, or create it again when a volume attached or detached just before
+  is not mounted or removed yet. A container that is gone is created again on `START`. After
   `START` or a reset, user data runs again only in part: see [Later boots](#later-boots).
 - **Launch failures.** An image pull or a container start that fails terminates the instance
   (`TERMINATED`, with the work request `FAILED` and its error on `ListWorkRequestErrors`). OCI has

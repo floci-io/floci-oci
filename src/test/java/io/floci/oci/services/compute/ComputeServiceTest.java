@@ -1490,9 +1490,54 @@ class ComputeServiceTest {
         assertEquals(List.of("instanceaction.end softstop"), emitted());
     }
 
+    @Test
+    void aSecondaryVnicEmitsItsEventsOnTheInstance() {
+        String id = mock.launch(details()).instance().getId();
+        events.clear();
+
+        StoredVnicAttachment attachment = mock.attachVnic(Map.of("instanceId", id,
+                "createVnicDetails", Map.of("subnetId", SUBNET)));
+        mock.detachVnic(attachment.id(), null);
+        mock.detachVnic(attachment.id(), null);
+
+        assertEquals(List.of("attachvnic.begin", "attachvnic.end", "detachvnic.begin", "detachvnic.end"), emitted());
+        assertEquals(new OciEvents.Event("com.oraclecloud.computeapi.attachvnic.end", "ComputeApi", COMPARTMENT,
+                mock.get(id).getDisplayName(), id, AD, null, null, Map.of("subnetId", SUBNET)), events.get(1));
+    }
+
+    @Test
+    void aCustomImageEmitsItsEvents() {
+        String source = mock.launch(details()).instance().getId();
+        events.clear();
+
+        StoredImage image = mock.createImage(imageDetails(source)).image();
+        mock.updateImage(image.getId(), Map.of("displayName", "golden"), null);
+        mock.changeImageCompartment(image.getId(), "ocid1.compartment.oc1..other", null);
+        mock.deleteImage(image.getId(), null);
+        mock.deleteImage(image.getId(), null);
+
+        assertEquals(List.of("createimage.begin", "createimage.end", "updateimage", "moveimage", "deleteimage"),
+                emitted());
+        assertEquals(new OciEvents.Event("com.oraclecloud.computeapi.updateimage", "ComputeApi", COMPARTMENT,
+                "golden", image.getId(), null, null, null, null), events.get(2));
+        assertNull(events.get(3).resourceName());
+        assertEquals(OciEvents.NO_AVAILABILITY_DOMAIN, events.get(3).availabilityDomain());
+    }
+
+    @Test
+    void anImageDockerRefusesHasNoEndEvent() {
+        String source = real.launch(details()).instance().getId();
+        doThrow(new IllegalStateException("no space")).when(manager).commitImage(any(), any());
+        events.clear();
+
+        assertEquals("DELETED", real.createImage(imageDetails(source)).image().getLifecycleState());
+        assertEquals(List.of("createimage.begin"), emitted());
+    }
+
     private List<String> emitted() {
         return events.stream().map(event -> {
-            Object action = event.additionalDetails().get("instanceActionType");
+            Map<String, Object> details = event.additionalDetails();
+            Object action = details != null ? details.get("instanceActionType") : null;
             String type = event.eventType().replace("com.oraclecloud.computeapi.", "");
             return action != null ? type + " " + action : type;
         }).toList();

@@ -156,6 +156,22 @@ class EventsServiceTest {
     }
 
     @Test
+    void theEnvelopeLeavesOutWhatTheEventDoesNotCarry() {
+        Map<?, ?> data = (Map<?, ?>) service.envelope(new OciEvents.Event("com.oraclecloud.computeapi.attachvolume.end",
+                "ComputeApi", COMPARTMENT, "web", "instance", "ad-1", null, null, null)).get("data");
+
+        assertEquals("ad-1", data.get("availabilityDomain"));
+        assertFalse(data.containsKey("additionalDetails"));
+        assertFalse(data.containsKey("freeFormTags"));
+
+        Map<?, ?> moved = (Map<?, ?>) service.envelope(new OciEvents.Event("com.oraclecloud.computeapi.moveimage",
+                "ComputeApi", COMPARTMENT, null, "image", OciEvents.NO_AVAILABILITY_DOMAIN, null, null, null))
+                .get("data");
+        assertFalse(moved.containsKey("resourceName"));
+        assertFalse(moved.containsKey("availabilityDomain"));
+    }
+
+    @Test
     void envelopeFollowsTheCloudEventsShape() {
         Map<String, Object> envelope = service.envelope(createObject("b"));
         assertEquals("0.1", envelope.get("cloudEventsVersion"));

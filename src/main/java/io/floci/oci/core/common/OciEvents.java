@@ -15,6 +15,9 @@ public interface OciEvents {
     OciEvents NONE = event -> {
     };
 
+    /** The availability domain of an event whose payload has no {@code availabilityDomain} at all. */
+    String NO_AVAILABILITY_DOMAIN = "";
+
     void emit(Event event);
 
     /** The resolvable implementation, or {@link #NONE}. */
@@ -26,7 +29,8 @@ public interface OciEvents {
      * One state change, before it is wrapped in the CloudEvents envelope. {@code tags} carries
      * the resource's freeform and defined tags; Oracle's bucket example names the freeform field
      * {@code freeFormTags}, so the envelope builder decides the spelling. {@code availabilityDomain}
-     * is null for a resource of the whole region.
+     * is null for a resource of the whole region and {@link #NO_AVAILABILITY_DOMAIN} for an event without
+     * one; a null {@code resourceName} is left out too.
      */
     record Event(String eventType, String source, String compartmentId, String resourceName,
                  String resourceId, String availabilityDomain, Map<String, String> freeformTags,
