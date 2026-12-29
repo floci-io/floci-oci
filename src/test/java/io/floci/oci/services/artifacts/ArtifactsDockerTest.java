@@ -70,6 +70,13 @@ class ArtifactsDockerTest {
         return given().urlEncodingEnabled(false).header("Host", HOST).header("Authorization", "Bearer test");
     }
 
+    /** As the containerd of an OKE node pulls: at floci-oci's own address. */
+    private static RequestSpecification mirror() {
+        return given().urlEncodingEnabled(false).header("Host", "host.docker.internal:4599")
+                .header("Authorization", "Bearer test")
+                .queryParam("ns", HOST + ":4599").accept(MANIFEST_TYPE);
+    }
+
     private static String sha256(byte[] data) throws Exception {
         return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
     }
@@ -178,6 +185,11 @@ class ArtifactsDockerTest {
             .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
         registry().accept(MANIFEST_TYPE).when().get(manifestPath("v1"))
             .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
+
+        mirror().when().get(manifestPath("v2"))
+            .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
+        mirror().when().head(manifestPath("v1"))
+            .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
     }
 
     @Test
@@ -199,6 +211,8 @@ class ArtifactsDockerTest {
             .then().statusCode(200).body("items.id", contains(imageId));
         registry().accept(MANIFEST_TYPE).when().get(manifestPath(manifestDigest))
             .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
+        mirror().when().get(manifestPath(manifestDigest))
+            .then().statusCode(404).body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
         registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")
             .then().statusCode(200).body("tags", empty());
     }
@@ -218,6 +232,8 @@ class ArtifactsDockerTest {
             .then().statusCode(409).body("code", equalTo("IncorrectState"));
         for (String tag : new String[] {"v1", "v3"}) {
             registry().accept(MANIFEST_TYPE).when().get(manifestPath(tag))
+                .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
+            mirror().when().get(manifestPath(tag))
                 .then().statusCode(200).header("Docker-Content-Digest", equalTo(manifestDigest));
         }
         registry().when().get("/v2/" + namespace + "/" + REPOSITORY + "/tags/list")

@@ -58,9 +58,8 @@ stored in one shared `registry:2` sidecar container.
   actions, so an action never acts on a push that is still being recorded.
 - The hiding applies to workloads too. A container instance whose image is a removed tag or a
   deleted image fails (`FAILED`, with the reason in `lifecycleDetails`), and invoking such a
-  function answers `500` naming the image, as a failed pull would. OKE nodes are the exception:
-  their containerd pulls straight from the registry sidecar through a mirror, so a pod can still
-  pull a removed tag or a deleted image's digest.
+  function answers `500` naming the image, as a failed pull would. An OKE pod stays in
+  `ErrImagePull`, unless its node already holds the image and the pod's pull policy accepts that.
 - A `DELETED` image can be restored for 48 hours. After that it is permanently removed, as in
   OCI: GetContainerImage and RestoreContainerImage answer `404 NotAuthorizedOrNotFound` and
   `lifecycleState=DELETED` listings leave it out.

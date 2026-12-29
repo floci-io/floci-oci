@@ -48,6 +48,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * OCI Object Storage API. Unversioned paths: {@code /n/{namespace}/b/{bucket}/o/{object}}.
@@ -58,6 +60,7 @@ import java.util.Set;
 public class ObjectStorageController {
 
     private static final String VERSION_ID = "version-id";
+    private static final Pattern BYTE_RANGE = Pattern.compile("bytes=\\s*(\\d*)-(\\d*)\\s*");
 
     private static final DateTimeFormatter RFC_1123 =
             DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC).withLocale(Locale.US);
@@ -253,11 +256,12 @@ public class ObjectStorageController {
                                 @QueryParam("prefix") String prefix,
                                 @QueryParam("start") String start,
                                 @QueryParam("end") String end,
+                                @QueryParam("startAfter") String startAfter,
                                 @QueryParam("delimiter") String delimiter,
                                 @QueryParam("limit") Integer limit,
                                 @QueryParam("fields") String fields) {
         ObjectStorageService.ObjectListing listing =
-                service.listObjects(namespaceName, bucketName, prefix, start, end, delimiter, limit);
+                service.listObjects(namespaceName, bucketName, prefix, start, end, startAfter, delimiter, limit);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("objects", listing.objects().stream()
                 .map(o -> objectSummary(o, fields))
@@ -463,6 +467,28 @@ public class ObjectStorageController {
                 .stream().map(ObjectStorageController::multipartJson).toList();
         OciPage.Page<Map<String, Object>> result = OciPage.paginate(items, limit, page);
         Response.ResponseBuilder builder = Response.ok(result.items());
+        if (result.hasNextPage()) {
+            builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
+        }
+        return builder.build();
+    }
+
+    @GET
+    @Path("/n/{namespaceName}/b/{bucketName}/u/{objectName:.+}")
+    public Response listMultipartUploadParts(@PathParam("namespaceName") String namespaceName,
+                                             @PathParam("bucketName") String bucketName,
+                                             @PathParam("objectName") String objectName,
+                                             @QueryParam("uploadId") String uploadId,
+                                             @QueryParam("limit") Integer limit,
+                                             @QueryParam("page") String page) {
+        if (uploadId == null) {
+            throw OciException.missingParameter("uploadId is required");
+        }
+        OciPage.Page<Map.Entry<Integer, StoredMultipartUpload.Part>> result = OciPage.paginate(
+                service.listMultipartUploadParts(namespaceName, bucketName, objectName, uploadId), limit, page);
+        Response.ResponseBuilder builder = Response.ok(result.items().stream()
+                .map(part -> partSummary(part.getKey(), part.getValue()))
+                .toList());
         if (result.hasNextPage()) {
             builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
         }
@@ -705,26 +731,44 @@ public class ObjectStorageController {
         return builder.build();
     }
 
+    /**
+     * The first and last position of a single {@code a-b}, {@code a-} or {@code -n} range. A malformed range is
+     * {@code 400 InvalidParameter}; a well-formed one that holds no byte of the object is {@code 416}.
+     */
     private static int[] parseRange(String range, int size) {
-        String spec = range.substring("bytes=".length()).trim();
-        String[] parts = spec.split("-", 2);
+        Matcher spec = BYTE_RANGE.matcher(range);
+        if (!spec.matches() || (spec.group(1).isEmpty() && spec.group(2).isEmpty())) {
+            throw OciException.invalidParameter("Invalid Range: " + range);
+        }
+        long from;
+        long to;
         try {
-            if (parts[0].isEmpty()) {
-                // suffix range: last N bytes
-                int n = Integer.parseInt(parts[1]);
-                int from = Math.max(0, size - n);
-                return new int[]{from, size - 1};
+            if (spec.group(1).isEmpty()) {
+                from = Math.max(0, size - Long.parseLong(spec.group(2)));
+                to = size - 1;
+            } else {
+                from = Long.parseLong(spec.group(1));
+                to = spec.group(2).isEmpty() ? Long.MAX_VALUE : Long.parseLong(spec.group(2));
+                if (from > to) {
+                    throw OciException.invalidParameter("Invalid Range: " + range);
+                }
             }
-            int from = Integer.parseInt(parts[0]);
-            int to = parts.length > 1 && !parts[1].isEmpty()
-                    ? Math.min(Integer.parseInt(parts[1]), size - 1) : size - 1;
-            if (from > to || from >= size) {
-                throw OciException.invalidParameter("Invalid Range: " + range);
-            }
-            return new int[]{from, to};
         } catch (NumberFormatException e) {
             throw OciException.invalidParameter("Invalid Range: " + range);
         }
+        if (from >= size) {
+            throw OciException.invalidRange("The requested range is not satisfiable: " + range);
+        }
+        return new int[]{(int) from, (int) Math.min(to, size - 1)};
+    }
+
+    private static Map<String, Object> partSummary(int partNumber, StoredMultipartUpload.Part part) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("etag", part.getEtag());
+        summary.put("md5", ObjectStorageService.partMd5(part));
+        summary.put("size", part.getData().length);
+        summary.put("partNumber", partNumber);
+        return summary;
     }
 
     private static Map<String, Object> bucketSummary(StoredBucket b) {

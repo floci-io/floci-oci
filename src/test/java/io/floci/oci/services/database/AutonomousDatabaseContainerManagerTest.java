@@ -34,6 +34,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -348,11 +349,33 @@ class AutonomousDatabaseContainerManagerTest {
 
     @Test
     void healthFollowsTheImageHealthCheck() {
+        pluggedAnswers(0);
         assertEquals(AutonomousDatabaseContainerManager.Health.MISSING, manager.health(database("OLTP")));
         assertEquals(AutonomousDatabaseContainerManager.Health.EXITED, healthOf(false, null));
         assertEquals(AutonomousDatabaseContainerManager.Health.STARTING, healthOf(true, "starting"));
         assertEquals(AutonomousDatabaseContainerManager.Health.UNHEALTHY, healthOf(true, "unhealthy"));
         assertEquals(AutonomousDatabaseContainerManager.Health.HEALTHY, healthOf(true, "healthy"));
+    }
+
+    @Test
+    void aHealthyContainerIsStillStartingUntilTheAdminPasswordIsSet() {
+        pluggedAnswers(1);
+        assertEquals(AutonomousDatabaseContainerManager.Health.STARTING, healthOf(true, "healthy"));
+
+        pluggedAnswers(0);
+        assertEquals(AutonomousDatabaseContainerManager.Health.HEALTHY, healthOf(true, "healthy"));
+    }
+
+    @Test
+    void thePluggedMarkerIsNamedAfterTheDatabaseInUpperCase() {
+        List<String> command = AutonomousDatabaseContainerManager.pluggedCommand(database("OLTP"));
+
+        assertEquals(List.of("/u01/container_state", "ORDERS"), command.subList(command.size() - 2, command.size()));
+    }
+
+    private void pluggedAnswers(int exitCode) {
+        lenient().when(lifecycleManager.exec(eq(NAME), any(), any(), any()))
+                .thenReturn(new ContainerLifecycleManager.ExecResult(exitCode, "", ""));
     }
 
     private AutonomousDatabaseContainerManager.Health healthOf(boolean running, String status) {

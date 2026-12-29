@@ -106,6 +106,15 @@ public class OciException extends RuntimeException {
         return new OciException("ObjectNotFound", message, 404);
     }
 
+    /**
+     * A byte range that holds no byte of the object. Not in Oracle's global error catalog: Oracle's Python
+     * download manager expects the 416 (oci-python-sdk DownloadConfiguration.py), and the code is the one of
+     * the S3 Compatibility API, not confirmed for the native one.
+     */
+    public static OciException invalidRange(String message) {
+        return new OciException("InvalidRange", message, 416);
+    }
+
     public static OciException bucketAlreadyExists(String message) {
         return new OciException("BucketAlreadyExists", message, 409);
     }
@@ -125,6 +134,14 @@ public class OciException extends RuntimeException {
      */
     public static OciException lifecyclePolicyNotFound(String message) {
         return new OciException("LifecyclePolicyNotFound", message, 404);
+    }
+
+    /**
+     * An unknown multipart upload. Not in Oracle's global error catalog: the code is the one real OCI sent for
+     * ListMultipartUploadParts (oci-cli object_storage_multipart_test_resume_with_unknown_upload_id.yml).
+     */
+    public static OciException uploadNotFound(String message) {
+        return new OciException("UploadNotFound", message, 404);
     }
 
     /** A replication policy conflicts with another: the real code for a second policy on one source bucket. */

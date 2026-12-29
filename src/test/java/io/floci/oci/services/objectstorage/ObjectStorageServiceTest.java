@@ -1,5 +1,6 @@
 package io.floci.oci.services.objectstorage;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
@@ -315,6 +316,23 @@ class ObjectStorageServiceTest {
     }
 
     @Test
+    void listObjects_startAfter_excludesTheNameItself() {
+        bucket("after");
+        for (String name : List.of("a", "b", "b/1", "c", "d")) {
+            put("after", name, "x");
+        }
+
+        ObjectListing page = service.listObjects(NS, "after", null, null, null, "b", null, 2);
+        assertEquals(List.of("b/1", "c"), page.objects().stream().map(StoredOsObject::getName).toList());
+        assertEquals("d", page.nextStartWith());
+
+        ObjectListing bounded = service.listObjects(NS, "after", null, "a", "d", "b/1", null, null);
+        assertEquals(List.of("c"), bounded.objects().stream().map(StoredOsObject::getName).toList());
+
+        assertTrue(service.listObjects(NS, "after", null, null, null, "d", null, null).objects().isEmpty());
+    }
+
+    @Test
     void renameObjectMovesData() {
         bucket("mv");
         put("mv", "old", "content");
@@ -347,6 +365,27 @@ class ObjectStorageServiceTest {
                 List.of(Map.of("partNum", 2, "etag", etag2), Map.of("partNum", 1, "etag", etag1)));
         assertArrayEquals("hello world".getBytes(StandardCharsets.UTF_8), o.getData());
         assertTrue(service.listMultipartUploads(NS, "mp").isEmpty());
+    }
+
+    @Test
+    void uploadPart_keepsTheMd5ItAnswers() {
+        bucket("mp-part-md5");
+        StoredMultipartUpload u = service.createMultipartUpload(NS, "mp-part-md5", "x", null, null);
+        String md5 = service.uploadPart(NS, "mp-part-md5", "x", u.getUploadId(), 1, "hello".getBytes()).md5();
+
+        StoredMultipartUpload.Part part = service.getUpload("mp-part-md5", u.getUploadId(), "x").getParts().get(1);
+        assertEquals("XUFAKrxLKna5cZ2REBfFkg==", md5);
+        assertEquals(md5, part.getMd5());
+        part.setMd5("kept");
+        assertEquals("kept", ObjectStorageService.partMd5(part));
+    }
+
+    @Test
+    void partMd5_isComputedForAPartStoredWithoutOne() {
+        StoredMultipartUpload.Part part = CoreJackson.jsonMapper().readValue(
+                "{\"etag\":\"e\",\"data\":\"aGVsbG8=\"}", StoredMultipartUpload.Part.class);
+        assertNull(part.getMd5());
+        assertEquals("XUFAKrxLKna5cZ2REBfFkg==", ObjectStorageService.partMd5(part));
     }
 
     private StoredOsObject commitHelloMultipart(String bucket, String objectName) {

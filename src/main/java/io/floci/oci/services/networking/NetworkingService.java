@@ -64,6 +64,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
 
     static final String WR_SERVICE = "networking";
     static final String API_PREFIX = "/20160918";
+    private static final String NOT_FOUND = "Authorization failed or requested resource not found.";
 
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC);
@@ -122,7 +123,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         serviceRegistry.register(ServiceDescriptor.builder("networking")
                 .enabled(config.services().networking().enabled())
                 .storageKey("networking")
-                .resourceClasses(NetworkingController.class)
+                .resourceClasses(NetworkingController.class, DrgController.class)
                 .build());
     }
 
@@ -130,7 +131,10 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
 
     public synchronized StoredNetworkResource create(NetworkKind kind, Map<String, Object> body) {
         Map<String, Object> b = body == null ? Map.of() : body;
-        String compartmentId = requireString(b, "compartmentId");
+        String compartmentId = str(b, "compartmentId");
+        if (compartmentId == null) {
+            throw missingCompartment(kind);
+        }
         StoredNetworkResource r = newResource(kind, compartmentId, str(b, "displayName"));
         r.setFreeformTags(stringMap(b, "freeformTags"));
         r.setDefinedTags(definedTags(b));
@@ -138,6 +142,9 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             createVcn(r, b);
             VcnLifecycleListener.Vcn vcn = vcnOf(r);
             notifyVcnListeners(listener -> listener.vcnCreated(vcn), r.getId());
+        } else if (kind == NetworkKind.DRG) {
+            initDrg(r);
+            resources.put(r.getId(), r);
         } else {
             StoredNetworkResource vcn = requireVcnInBody(requireString(b, "vcnId"));
             r.setVcnId(vcn.getId());
@@ -210,7 +217,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
     public synchronized StoredNetworkResource update(NetworkKind kind, String id, Map<String, Object> body,
                                                      String ifMatch) {
         StoredNetworkResource r = editable(kind, id);
-        Etags.checkIfMatch(ifMatch, r.getEtag());
+        checkIfMatch(r, ifMatch);
         Map<String, Object> b = body == null ? Map.of() : body;
         String displayName = str(b, "displayName");
         if (displayName != null) {
@@ -227,6 +234,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             case VCN -> {
                 // UpdateVcnDetails carries only names and tags
             }
+            case DRG -> updateDrgRouteTables(r, b);
             case SUBNET -> updateSubnet(r, b);
             case INTERNET_GATEWAY -> {
                 if (b.get("isEnabled") instanceof Boolean enabled) {
@@ -252,6 +260,10 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             case ROUTE_TABLE -> {
                 if (b.get("routeRules") instanceof List<?> rules) {
                     a.put("routeRules", routeRules(rules, r.getVcnId()));
+                    if (children(r.getVcnId(), NetworkKind.DRG_ATTACHMENT).stream()
+                            .anyMatch(attachment -> id.equals(attachment.getAttributes().get("routeTableId")))) {
+                        requireDrgAttachmentRules(r);
+                    }
                 }
             }
             case SECURITY_LIST -> {
@@ -283,7 +295,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
 
     public synchronized void delete(NetworkKind kind, String id, String ifMatch) {
         StoredNetworkResource r = get(kind, id);
-        Etags.checkIfMatch(ifMatch, r.getEtag());
+        checkIfMatch(r, ifMatch);
         if (r.isVcnDefault()) {
             throw OciException.conflict("The default " + kind.ocidType() + " of a VCN cannot be deleted: " + id);
         }
@@ -302,6 +314,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
                 }
             }
             case INTERNET_GATEWAY, NAT_GATEWAY, SERVICE_GATEWAY -> requireNotRouteTarget(r);
+            case DRG -> requireDrgDetached(id);
             case SUBNET -> {
                 if (!vnicsOn(id).isEmpty()) {
                     throw OciException.conflict("Subnet " + id + " still has attached VNICs.");
@@ -346,15 +359,34 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
     }
 
+    /** OCI answers a DRG request with a stale {@code if-match} with 400, not 412 (observed). */
+    private static void checkIfMatch(StoredNetworkResource r, String ifMatch) {
+        if (r.getKind() != NetworkKind.DRG && r.getKind() != NetworkKind.DRG_ATTACHMENT) {
+            Etags.checkIfMatch(ifMatch, r.getEtag());
+        } else if (!Etags.satisfiesIfMatch(ifMatch, r.getEtag())) {
+            throw OciException.invalidParameter("Invalid ETag provided");
+        }
+    }
+
+    /** OCI answers a DRG request without a compartment with 404 (observed). */
+    static OciException missingCompartment(NetworkKind kind) {
+        return kind == NetworkKind.DRG
+                ? OciException.notAuthorizedOrNotFound(NOT_FOUND)
+                : OciException.missingParameter("compartmentId is required");
+    }
+
     public record CompartmentMove(StoredNetworkResource resource, String workRequestId) {
     }
 
     public synchronized CompartmentMove changeCompartment(NetworkKind kind, String id, String compartmentId,
                                                           String ifMatch) {
         StoredNetworkResource r = editable(kind, id);
-        Etags.checkIfMatch(ifMatch, r.getEtag());
+        checkIfMatch(r, ifMatch);
         if (compartmentId == null || compartmentId.isBlank()) {
-            throw OciException.missingParameter("compartmentId is required");
+            throw missingCompartment(kind);
+        }
+        if (kind == NetworkKind.DRG && compartmentId.equals(r.getCompartmentId())) {
+            throw OciException.incorrectState("Drg already belongs to the destination compartment");
         }
         r.setCompartmentId(compartmentId);
         r.setEtag(Etags.newEtag());
@@ -362,10 +394,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         if (kind == NetworkKind.SUBNET) {
             for (StoredNetworkResource held : secondaryIpsWhere(ip -> id.equals(ip.getAttributes().get("subnetId"))
                     && ip.getAttributes().get("vnicId") == null)) {
-                StoredNetworkResource moved = held.copy();
-                moved.setCompartmentId(compartmentId);
-                moved.setEtag(Etags.newEtag());
-                resources.put(moved.getId(), moved);
+                moveAlong(held, compartmentId);
+            }
+        } else if (kind == NetworkKind.VCN) {
+            for (StoredNetworkResource attachment : children(id, NetworkKind.DRG_ATTACHMENT)) {
+                moveAlong(attachment, compartmentId);
             }
         }
         String workRequestId = null;
@@ -376,6 +409,13 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
                             API_PREFIX + "/" + kind.collection() + "/" + id)));
         }
         return new CompartmentMove(r, workRequestId);
+    }
+
+    private void moveAlong(StoredNetworkResource held, String compartmentId) {
+        StoredNetworkResource moved = held.copy();
+        moved.setCompartmentId(compartmentId);
+        moved.setEtag(Etags.newEtag());
+        resources.put(moved.getId(), moved);
     }
 
     // ── Service gateways: attach and detach ────────────────────────────────────
@@ -599,6 +639,9 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         List<StoredNetworkResource> owned = resources.scan(k -> true).stream()
                 .filter(r -> vcn.getId().equals(r.getVcnId()))
                 .toList();
+        if (owned.stream().anyMatch(r -> r.getKind() == NetworkKind.DRG_ATTACHMENT)) {
+            throw OciException.incorrectState(vcn.getId() + " is associated with DRG Attachment that is in use");
+        }
         List<String> blocking = owned.stream()
                 .filter(r -> !r.isVcnDefault())
                 .map(r -> r.getKind().ocidType() + " " + r.getId())
@@ -806,6 +849,243 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
     }
 
+    // ── Dynamic routing gateways ───────────────────────────────────────────────
+    // "Observed" marks an answer recorded from real OCI.
+
+    /** Every route table of a DRG, still its own when no default points to it. Not part of the Drg model. */
+    static final String DRG_ROUTE_TABLE_IDS = "drgRouteTableIds";
+    private static final String VCN_TYPE = "VCN";
+    private static final Set<String> VCN_ROUTE_TYPES = Set.of("VCN_CIDRS", "SUBNET_CIDRS");
+    /** Attachments OCI makes itself with the network they belong to (Oracle's Managing DRGs documentation). */
+    private static final Set<String> AUTOMATIC_ATTACHMENT_TYPES =
+            Set.of("IPSEC_TUNNEL", "VIRTUAL_CIRCUIT", "REMOTE_PEERING_CONNECTION");
+    /** What a rule may target in a route table that a DRG attachment uses (observed). */
+    private static final List<String> DRG_ATTACHMENT_RULE_TARGETS =
+            List.of("localpeeringgateway", NetworkKind.SERVICE_GATEWAY.ocidType(), NetworkKind.PRIVATE_IP.ocidType());
+
+    /**
+     * A new DRG has two default route tables, one for VCN attachments and one for every other type, and
+     * one export route distribution (observed). Only their OCIDs are served.
+     */
+    private void initDrg(StoredNetworkResource drg) {
+        String vcnTable = drgChildId("drgroutetable");
+        String otherTable = drgChildId("drgroutetable");
+        Map<String, Object> tables = new LinkedHashMap<>();
+        tables.put("vcn", vcnTable);
+        tables.put("ipsecTunnel", otherTable);
+        tables.put("virtualCircuit", otherTable);
+        tables.put("remotePeeringConnection", otherTable);
+        drg.getAttributes().put("defaultDrgRouteTables", tables);
+        drg.getAttributes().put(DRG_ROUTE_TABLE_IDS, List.of(vcnTable, otherTable));
+        drg.getAttributes().put("defaultExportDrgRouteDistributionId", drgChildId("drgroutedistribution"));
+    }
+
+    private String drgChildId(String ocidType) {
+        return Ocids.generate(ocidType, ociContext.realm(), ociContext.regionCode());
+    }
+
+    private static void updateDrgRouteTables(StoredNetworkResource drg, Map<String, Object> b) {
+        if (!(b.get("defaultDrgRouteTables") instanceof Map<?, ?> requested)) {
+            return;
+        }
+        Map<String, Object> tables = new LinkedHashMap<>(defaultDrgRouteTables(drg));
+        for (String type : List.copyOf(tables.keySet())) {
+            if (requested.get(type) instanceof String tableId) {
+                requireDrgRouteTable(drg, tableId);
+                tables.put(type, tableId);
+            }
+        }
+        drg.getAttributes().put("defaultDrgRouteTables", tables);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> defaultDrgRouteTables(StoredNetworkResource drg) {
+        return (Map<String, Object>) drg.getAttributes().get("defaultDrgRouteTables");
+    }
+
+    /** The message is OCI's, its spelling included (observed for the table of another DRG). */
+    private static void requireDrgRouteTable(StoredNetworkResource drg, String tableId) {
+        if (!stringList(drg.getAttributes().get(DRG_ROUTE_TABLE_IDS)).contains(tableId)) {
+            throw OciException.invalidParameter("The requested DRG Route Table " + tableId
+                    + " is invalid: becauseit is scoped to a different DRG than the DRG Attachment.");
+        }
+    }
+
+    /**
+     * An attached DRG cannot be deleted. One that a route rule targets can, although the SDK documents
+     * otherwise (both observed).
+     */
+    private void requireDrgDetached(String drgId) {
+        if (resources.scan(k -> true).stream().anyMatch(r -> r.getKind() == NetworkKind.DRG_ATTACHMENT
+                && drgId.equals(r.getAttributes().get("drgId")))) {
+            throw OciException.incorrectState("Drg " + drgId
+                    + " is associated with one or more entities that are in use.");
+        }
+    }
+
+    /**
+     * CreateDrgAttachment. The VCN is named by {@code networkDetails} or by the deprecated {@code vcnId},
+     * never both, and has at most one attachment (observed). The attachment goes to the VCN's compartment.
+     */
+    public synchronized StoredNetworkResource createDrgAttachment(Map<String, Object> body) {
+        Map<String, Object> b = body == null ? Map.of() : body;
+        String drgId = str(b, "drgId");
+        if (drgId == null) {
+            throw OciException.invalidParameter("drgId must not be null");
+        }
+        String legacyVcnId = str(b, "vcnId");
+        boolean hasNetwork = b.get("networkDetails") != null;
+        if (hasNetwork && legacyVcnId != null) {
+            throw OciException.invalidParameter("It is an error to set both networkDetails and vcnId, one of either"
+                    + " parameter must be specified");
+        }
+        if (!hasNetwork && legacyVcnId == null) {
+            throw OciException.invalidParameter("The requested Either networkDetails or vcnId must be specified"
+                    + " 'null' is invalid for this request type.");
+        }
+        Map<String, Object> network = networkDetails(b, "Unable to process JSON input");
+        String vcnId = hasNetwork ? str(network, "id") : legacyVcnId;
+        if (vcnId == null) {
+            throw OciException.missingParameter("Missing Parameter");
+        }
+        StoredNetworkResource drg = inAttachRequest(NetworkKind.DRG, drgId);
+        StoredNetworkResource vcn = inAttachRequest(NetworkKind.VCN, vcnId);
+        if (!children(vcnId, NetworkKind.DRG_ATTACHMENT).isEmpty()) {
+            throw OciException.incorrectState("Network " + vcnId
+                    + " is associated with one or more entities that are in use");
+        }
+        StoredNetworkResource r = newResource(NetworkKind.DRG_ATTACHMENT, vcn.getCompartmentId(),
+                str(b, "displayName"));
+        r.setLifecycleState("ATTACHED");
+        r.setVcnId(vcnId);
+        r.setFreeformTags(stringMap(b, "freeformTags"));
+        r.setDefinedTags(definedTags(b));
+        Map<String, Object> a = r.getAttributes();
+        a.put("drgId", drgId);
+        a.put("drgRouteTableId", defaultDrgRouteTables(drg).get("vcn"));
+        a.put("vcnRouteType", "SUBNET_CIDRS");
+        applyAttachmentRouting(r, drg, b, network);
+        resources.put(r.getId(), r);
+        LOG.infov("attach drg {0} to vcn {1} ({2})", drgId, vcnId, r.getId());
+        return r;
+    }
+
+    /** An unknown DRG or VCN in the body is a 404 here, not the 400 of other references (observed). */
+    private StoredNetworkResource inAttachRequest(NetworkKind kind, String id) {
+        return resources.get(id)
+                .filter(r -> r.getKind() == kind)
+                .orElseThrow(() -> OciException.notAuthorizedOrNotFound(NOT_FOUND));
+    }
+
+    public synchronized StoredNetworkResource updateDrgAttachment(String id, Map<String, Object> body,
+                                                                  String ifMatch) {
+        StoredNetworkResource r = editable(NetworkKind.DRG_ATTACHMENT, id);
+        checkIfMatch(r, ifMatch);
+        Map<String, Object> b = body == null ? Map.of() : body;
+        StoredNetworkResource drg = get(NetworkKind.DRG, (String) r.getAttributes().get("drgId"));
+        applyAttachmentRouting(r, drg, b, networkDetails(b, "Unknown Attachment Type"));
+        String displayName = str(b, "displayName");
+        if (displayName != null) {
+            r.setDisplayName(displayName);
+        }
+        if (b.get("freeformTags") instanceof Map<?, ?>) {
+            r.setFreeformTags(stringMap(b, "freeformTags"));
+        }
+        if (b.get("definedTags") instanceof Map<?, ?>) {
+            r.setDefinedTags(definedTags(b));
+        }
+        r.setEtag(Etags.newEtag());
+        resources.put(id, r);
+        return r;
+    }
+
+    /** Route rules that target the DRG do not hold the attachment, and stay (observed). */
+    public synchronized void deleteDrgAttachment(String id, String ifMatch) {
+        StoredNetworkResource r = get(NetworkKind.DRG_ATTACHMENT, id);
+        checkIfMatch(r, ifMatch);
+        resources.delete(id);
+        LOG.infov("detach drg {0} from vcn {1}", r.getAttributes().get("drgId"), r.getVcnId());
+    }
+
+    private void applyAttachmentRouting(StoredNetworkResource r, StoredNetworkResource drg, Map<String, Object> b,
+                                        Map<String, Object> network) {
+        if (str(b, "drgNatPolicyId") != null || str(b, "exportDrgRouteDistributionId") != null
+                || Boolean.TRUE.equals(b.get("doesPreserveOriginalRoutesWithNat"))) {
+            throw OciException.notImplemented("DRG NAT policies and export route distributions on attachments are"
+                    + " not emulated by floci-oci");
+        }
+        Map<String, Object> a = r.getAttributes();
+        String vcnRouteType = str(network, "vcnRouteType");
+        if (vcnRouteType != null) {
+            if (!VCN_ROUTE_TYPES.contains(vcnRouteType)) {
+                throw OciException.invalidParameter("Invalid VcnRouteType: " + vcnRouteType);
+            }
+            a.put("vcnRouteType", vcnRouteType);
+        }
+        String drgRouteTableId = str(b, "drgRouteTableId");
+        if (drgRouteTableId != null) {
+            requireDrgRouteTable(drg, drgRouteTableId);
+            a.put("drgRouteTableId", drgRouteTableId);
+        }
+        String routeTableId = attachmentRouteTableId(b, network);
+        if (routeTableId != null) {
+            StoredNetworkResource table = resources.get(routeTableId)
+                    .filter(t -> t.getKind() == NetworkKind.ROUTE_TABLE && r.getVcnId().equals(t.getVcnId()))
+                    .orElseThrow(() -> OciException.invalidParameter("The Route Table with ID " + routeTableId
+                            + " is not contained within this VCN."));
+            requireDrgAttachmentRules(table);
+            a.put("routeTableId", routeTableId);
+        }
+    }
+
+    /**
+     * The table under its current or its deprecated name. Null is ignored and an empty string refused, so a
+     * table cannot be taken off an attachment, only replaced (observed).
+     */
+    private static String attachmentRouteTableId(Map<String, Object> b, Map<String, Object> network) {
+        if ("".equals(b.get("routeTableId")) || "".equals(network.get("routeTableId"))) {
+            throw OciException.invalidParameter("routeTableId size must be between 1 and 255");
+        }
+        String legacy = str(b, "routeTableId");
+        String current = str(network, "routeTableId");
+        if (legacy != null && current != null && !legacy.equals(current)) {
+            throw OciException.invalidParameter("routeTableId and networkDetails.routeTableId must not differ");
+        }
+        return current != null ? current : legacy;
+    }
+
+    private static void requireDrgAttachmentRules(StoredNetworkResource routeTable) {
+        for (Map<String, Object> rule : mapList(routeTable.getAttributes().get("routeRules"))) {
+            String target = str(rule, "networkEntityId");
+            if (DRG_ATTACHMENT_RULE_TARGETS.stream().noneMatch(type -> Ocids.isOfType(target, type))) {
+                throw OciException.invalidParameter("Rules in the route table must use a local peering gateway (LPG),"
+                        + " Service Gateway or private IP as a target. Or the route table can be empty (no rules).");
+            }
+        }
+    }
+
+    /** {@code networkDetails} of a VCN attachment, empty when absent; the other types are refused. */
+    private static Map<String, Object> networkDetails(Map<String, Object> b, String missingTypeMessage) {
+        if (b.get("networkDetails") == null) {
+            return Map.of();
+        }
+        Map<String, Object> network = asMap(b.get("networkDetails"), "networkDetails");
+        String type = str(network, "type");
+        if (type == null) {
+            throw OciException.invalidParameter(missingTypeMessage);
+        }
+        if (AUTOMATIC_ATTACHMENT_TYPES.contains(type)) {
+            throw OciException.invalidParameter(type + " attachments are created with their network, not directly");
+        }
+        if ("LOOPBACK".equals(type)) {
+            throw OciException.notImplemented("Loopback attachments are not emulated by floci-oci");
+        }
+        if (!VCN_TYPE.equals(type)) {
+            throw OciException.invalidParameter("Unable to process JSON input");
+        }
+        return network;
+    }
+
     // ── Route rules, security rules, DHCP options ──────────────────────────────
 
     private List<Map<String, Object>> routeRules(List<?> rules, String vcnId) {
@@ -844,8 +1124,16 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         return normalized;
     }
 
-    /** Gateways floci-oci serves must exist in the same VCN; other targets (DRGs, private IPs) are not checked. */
+    /**
+     * Gateways floci-oci serves must exist in the same VCN. A DRG must exist, but OCI does not require it to
+     * be attached to the VCN (observed). Other targets (private IPs, local peering gateways) are not checked.
+     */
     private void requireRouteTarget(String targetId, String vcnId) {
+        if (Ocids.isOfType(targetId, NetworkKind.DRG.ocidType())
+                && resources.get(targetId).filter(r -> r.getKind() == NetworkKind.DRG).isEmpty()) {
+            throw OciException.invalidParameter("Route Target Dynamic Routing Gateway(DRG) with ID " + targetId
+                    + " does not exist.");
+        }
         for (NetworkKind kind : List.of(NetworkKind.INTERNET_GATEWAY, NetworkKind.NAT_GATEWAY,
                 NetworkKind.SERVICE_GATEWAY)) {
             if (Ocids.isOfType(targetId, kind.ocidType())) {

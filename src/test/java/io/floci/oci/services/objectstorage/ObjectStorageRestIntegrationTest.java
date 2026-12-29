@@ -5,6 +5,8 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestRegions;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -225,6 +227,50 @@ class ObjectStorageRestIntegrationTest {
     }
 
     @Test
+    void getObject_range_isSatisfiedRefusedOrMalformed() {
+        String bucket = uniqueBucket("it-range");
+        createBucket(bucket);
+        String objects = "/n/" + NS + "/b/" + bucket + "/o/";
+        given().contentType("text/plain").body("ninebytes").when().put(objects + "nine").then().statusCode(200);
+        given().contentType("text/plain").body(new byte[0]).when().put(objects + "empty").then().statusCode(200);
+
+        Map<String, String> satisfied = Map.of(
+                "bytes=8-8", "bytes 8-8/9",
+                "bytes=4-", "bytes 4-8/9",
+                "bytes=-4", "bytes 5-8/9",
+                "bytes=-20", "bytes 0-8/9",
+                "bytes=0-5000000000", "bytes 0-8/9");
+        satisfied.forEach((range, contentRange) -> given().header("Range", range).when().get(objects + "nine")
+                .then().statusCode(206).header("content-range", equalTo(contentRange)));
+
+        for (String range : List.of("bytes=9-9", "bytes=9-", "bytes=5000000000-", "bytes=-0")) {
+            assertRangeRefused(objects + "nine", range, 416, "InvalidRange",
+                    "The requested range is not satisfiable: " + range);
+        }
+        for (String range : List.of("bytes=-1", "bytes=0-", "bytes=0-0")) {
+            assertRangeRefused(objects + "empty", range, 416, "InvalidRange",
+                    "The requested range is not satisfiable: " + range);
+        }
+        for (String range : List.of("bytes=5-2", "bytes=-", "bytes=a-b", "bytes=--5", "bytes=0-1,3-4")) {
+            assertRangeRefused(objects + "nine", range, 400, "InvalidParameter", "Invalid Range: " + range);
+        }
+
+        for (String name : List.of("nine", "empty")) {
+            given().when().delete(objects + name).then().statusCode(204);
+        }
+        given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
+    }
+
+    private static void assertRangeRefused(String path, String range, int status, String code, String message) {
+        given().header("Range", range).when().get(path)
+            .then().statusCode(status)
+                .header("opc-request-id", notNullValue())
+                .header("content-range", nullValue())
+                .body("code", equalTo(code))
+                .body("message", equalTo(message));
+    }
+
+    @Test
     void objectNamesWithSlashesAndListing() {
         String bucket = uniqueBucket("it-list");
         createBucket(bucket);
@@ -257,6 +303,13 @@ class ObjectStorageRestIntegrationTest {
             .then().statusCode(200)
                 .body("objects", hasSize(1))
                 .body("nextStartWith", equalTo("logs/2026/02.log"));
+
+        given()
+            .queryParam("startAfter", "logs/2026/01.log")
+            .when().get("/n/" + NS + "/b/" + bucket + "/o")
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("objects.name", equalTo(List.of("logs/2026/02.log", "readme.md")));
 
         for (String name : List.of("logs/2026/01.log", "logs/2026/02.log", "readme.md")) {
             given().when().delete("/n/" + NS + "/b/" + bucket + "/o/" + name).then().statusCode(204);
@@ -428,6 +481,56 @@ class ObjectStorageRestIntegrationTest {
                 .header("opc-multipart-md5", nullValue());
 
         given().when().delete("/n/" + NS + "/b/" + bucket + "/o/assembled.bin").then().statusCode(204);
+        given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
+    }
+
+    @Test
+    void listMultipartUploadParts_pagesByPartNumberAndRefusesAnUnknownUpload() {
+        String bucket = uniqueBucket("it-parts");
+        createBucket(bucket);
+        String path = "/n/" + NS + "/b/" + bucket + "/u/dir/big.bin";
+        String uploadId = given().contentType("application/json").body(Map.of("object", "dir/big.bin"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/u")
+            .then().statusCode(200).extract().path("uploadId");
+
+        given().queryParam("uploadId", uploadId).when().get(path)
+            .then().statusCode(200).header("opc-request-id", notNullValue()).body("$", hasSize(0));
+
+        for (int number : List.of(10, 2, 1)) {
+            given().contentType("application/octet-stream").body("part".getBytes())
+                .queryParam("uploadId", uploadId).queryParam("uploadPartNum", number)
+                .when().put(path).then().statusCode(200);
+        }
+        ExtractableResponse<Response> replaced = given()
+                .contentType("application/octet-stream").body("hello ".getBytes())
+                .queryParam("uploadId", uploadId).queryParam("uploadPartNum", 1)
+            .when().put(path).then().statusCode(200).extract();
+
+        String nextPage = given().queryParam("uploadId", uploadId).queryParam("limit", 2).when().get(path)
+            .then().statusCode(200)
+                .body("partNumber", equalTo(List.of(1, 2)))
+                .body("[0]", equalTo(Map.of("etag", replaced.header("etag"),
+                        "md5", replaced.header("opc-content-md5"), "size", 6, "partNumber", 1)))
+                .header("opc-next-page", notNullValue())
+                .extract().header("opc-next-page");
+        given().queryParam("uploadId", uploadId).queryParam("limit", 2).queryParam("page", nextPage)
+            .when().get(path)
+            .then().statusCode(200)
+                .body("partNumber", equalTo(List.of(10)))
+                .header("opc-next-page", nullValue());
+
+        given().when().get(path)
+            .then().statusCode(400).body("code", equalTo("MissingParameter"));
+        given().queryParam("uploadId", "UNKNOWN_UPLOAD_ID").when().get(path)
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("UploadNotFound")).body("message", equalTo("No such upload"));
+        given().queryParam("uploadId", uploadId).when().get("/n/" + NS + "/b/" + bucket + "/u/other.bin")
+            .then().statusCode(404).body("code", equalTo("UploadNotFound"));
+
+        given().queryParam("uploadId", uploadId).when().delete(path).then().statusCode(204);
+        given().queryParam("uploadId", uploadId).when().get(path)
+            .then().statusCode(404).body("code", equalTo("UploadNotFound"));
         given().when().delete("/n/" + NS + "/b/" + bucket).then().statusCode(204);
     }
 

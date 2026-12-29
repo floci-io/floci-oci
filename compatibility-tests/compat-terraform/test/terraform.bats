@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 70 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 73 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -90,6 +90,12 @@ setup() {
 
     run "$TF_BIN" output -raw api_subnet_domain_name
     [ "$output" = "api.tfcompat.oraclevcn.com" ]
+
+    run "$TF_BIN" output -raw drg_attachment_state
+    [ "$output" = "ATTACHED" ]
+
+    run "$TF_BIN" output -raw drg_attachments_listed
+    [ "$output" = "1" ]
 
     run "$TF_BIN" output -raw container_repository_namespace
     [ "$output" = "floci-local" ]
@@ -265,7 +271,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 70 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 73 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"

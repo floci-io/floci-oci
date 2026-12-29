@@ -714,6 +714,31 @@ class NosqlServiceTest {
     }
 
     @Test
+    void aTimestampReadsBackRoundedToItsPrecision() {
+        String table = service.createTable("events", COMPARTMENT, "CREATE TABLE events (id INTEGER,"
+                + " s TIMESTAMP(0), ms TIMESTAMP(3) DEFAULT '2026-01-01T00:00:00.0006', ns TIMESTAMP(9),"
+                + " r RECORD(at TIMESTAMP(3)), l ARRAY(TIMESTAMP(3)), m MAP(TIMESTAMP(3)), PRIMARY KEY (id))",
+                null, null, null, null).tableId();
+        String written = "2026-01-01T00:00:59.123556789Z";
+        String millis = "2026-01-01T00:00:59.124Z";
+        put(table, Map.of("id", 1, "s", written, "ms", written, "ns", written, "r", Map.of("at", written),
+                "l", List.of(written), "m", Map.of("k", written)), null, null);
+        put(table, Map.of("id", 2, "s", "9999-12-31T23:59:59.999999999"), null, null);
+
+        Map<String, Object> row = service.getRow(table, null, List.of("id:1")).orElseThrow().value();
+        assertEquals("2026-01-01T00:00:59Z", row.get("s"));
+        assertEquals(millis, row.get("ms"));
+        assertEquals(written, row.get("ns"));
+        assertEquals(Map.of("at", millis), row.get("r"));
+        assertEquals(List.of(millis), row.get("l"));
+        assertEquals(Map.of("k", millis), row.get("m"));
+
+        Map<String, Object> latest = service.getRow(table, null, List.of("id:2")).orElseThrow().value();
+        assertEquals("9999-12-31T23:59:59Z", latest.get("s"));
+        assertEquals("2026-01-01T00:00:00.001Z", latest.get("ms"), "a DEFAULT is rounded too");
+    }
+
+    @Test
     void valuesThatRoundToOneKeyAreEqualEverywhere() {
         String table = service.createTable("events", COMPARTMENT, "CREATE TABLE events (at TIMESTAMP(3), seq INTEGER,"
                 + " PRIMARY KEY (SHARD(at), seq))", null, null, null, null).tableId();
@@ -724,7 +749,7 @@ class NosqlServiceTest {
         assertTrue(service.getRow(table, null, List.of("at:" + rounded, "seq:1")).isPresent());
         for (String where : List.of("at = '" + rounded + "'", "at = '2026-01-01T00:00:00.1244Z'",
                 "at >= '" + rounded + "'", "at IN ('" + rounded + "')")) {
-            assertEquals(List.of(written), service.query(COMPARTMENT, "SELECT * FROM events WHERE " + where, false,
+            assertEquals(List.of(Map.of("at", rounded, "seq", 1)), service.query(COMPARTMENT, "SELECT * FROM events WHERE " + where, false,
                     null).items(), where);
         }
         assertEquals(List.of(), service.query(COMPARTMENT, "SELECT * FROM events WHERE at < '" + rounded + "'", false,

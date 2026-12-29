@@ -1,5 +1,6 @@
 package io.floci.oci.core.common.docker;
 
+import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
@@ -41,7 +42,7 @@ public class ContainerReachableEndpoint {
     public String baseUrl() {
         int flociPort = URI.create(config.baseUrl()).getPort();
         String flociHostname = embeddedDnsServer.getServerIp().isPresent()
-                ? config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX)
+                ? config.hostname().orElse(EmulatorNamesResolver.DEFAULT_SUFFIX)
                 : dockerHostResolver.resolve();
         return "http://" + flociHostname + ":" + flociPort;
     }

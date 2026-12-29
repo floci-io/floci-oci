@@ -4,8 +4,10 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.auth.AuthTokenResolver;
+import io.floci.oci.core.common.RegistryMirrorLogin;
 import io.floci.oci.services.objectstorage.ObjectStorageService;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.nio.charset.StandardCharsets;
@@ -27,7 +29,8 @@ import java.util.function.Function;
  * {@code <tenancy-namespace>/<username>}, or {@code <tenancy-namespace>/<domain-name>/<username>} for
  * a federated or identity-domain user, and an Identity auth token of that user as the password. The
  * registry then accepts only the Bearer tokens it issued, for the namespace's tenancy. floci-oci has no
- * identity domains, so the domain segment is accepted and not checked.
+ * identity domains, so the domain segment is accepted and not checked. An OKE node logs in with
+ * {@code <tenancy-ocid>/<cluster-ocid>} and its cluster's secret ({@link RegistryMirrorLogin}).
  *
  * <p>In every other mode the endpoint issues a token to anyone and the registry accepts any Bearer
  * token, since nothing else about the caller is checked either.
@@ -40,20 +43,26 @@ public class OcirLogin {
     private final boolean strict;
     private final AuthTokenResolver authTokens;
     private final Function<String, String> namespaceOf;
+    private final RegistryMirrorLogin mirrorLogin;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Issued> issued = new ConcurrentHashMap<>();
 
     @Inject
-    public OcirLogin(EmulatorConfig config, AuthTokenResolver authTokens, ObjectStorageService objectStorage) {
+    public OcirLogin(EmulatorConfig config, AuthTokenResolver authTokens, ObjectStorageService objectStorage,
+                     Instance<RegistryMirrorLogin> mirrorLogins) {
         this(config.auth().signatureVerification() == SignatureVerificationMode.STRICT, authTokens,
-                objectStorage::namespaceOf, Clock.systemUTC());
+                objectStorage::namespaceOf, (tenancyId, resourceId, secret) -> mirrorLogins.stream()
+                        .anyMatch(mirrorLogin -> mirrorLogin.accepts(tenancyId, resourceId, secret)),
+                Clock.systemUTC());
     }
 
-    OcirLogin(boolean strict, AuthTokenResolver authTokens, Function<String, String> namespaceOf, Clock clock) {
+    OcirLogin(boolean strict, AuthTokenResolver authTokens, Function<String, String> namespaceOf,
+              RegistryMirrorLogin mirrorLogin, Clock clock) {
         this.strict = strict;
         this.authTokens = authTokens;
         this.namespaceOf = namespaceOf;
+        this.mirrorLogin = mirrorLogin;
         this.clock = clock;
     }
 
@@ -85,6 +94,9 @@ public class OcirLogin {
         Credentials c = credentials.get();
         Optional<AuthContext> caller = authTokens.resolve(tenancy -> c.namespace().equals(namespaceOf.apply(tenancy)),
                 c.userName(), c.password());
+        if (caller.isEmpty() && mirrorLogin.accepts(c.namespace(), c.userName(), c.password())) {
+            return new Login(newToken(c.namespace()), null);
+        }
         if (caller.isEmpty()) {
             return new Login(null, "the username or auth token is not valid");
         }

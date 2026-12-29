@@ -21,14 +21,14 @@ public interface ContainerImageResolver {
     /**
      * How a container runtime that is not the Docker daemon (the containerd inside an OKE k3s
      * sidecar) reaches the local OCIR for one region: the registry hosts an image reference may
-     * name, the plain-HTTP endpoint those hosts mirror to, and the path prefix the registry stores
-     * that region's images under. Empty when there is no local registry to reach.
+     * name, and floci-oci's own port on the Docker host as the plain-HTTP endpoint they mirror to.
+     * Empty when there is no local registry to reach.
      */
     default Optional<RegistryMirror> registryMirror(String region) {
         return Optional.empty();
     }
 
-    record RegistryMirror(List<String> hosts, String endpoint, String pathPrefix) {
+    record RegistryMirror(List<String> hosts, String endpoint) {
     }
 
     /** An image reference its registry answers as unknown; the workload fails as on a failed pull. */

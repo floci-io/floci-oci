@@ -140,6 +140,29 @@ class TenancyAwareStorageBackendTest {
     }
 
     @Test
+    void aTenancyWithAColonIsApartFromTheOneItsNameStartsWith() {
+        TenancyAwareStorageBackend<String> regional = TenancyAwareStorageBackend.regional(new InMemoryStorage<>(),
+                () -> "team:us-ashburn-1", "team:us-ashburn-1");
+        TenancyAwareStorageBackend<String> global = TenancyAwareStorageBackend.global(new InMemoryStorage<>(),
+                () -> "team", "team");
+        regional.put("q", "team");
+        global.put("q", "team");
+        TenancyAwareStorageBackend.putIn(regional, "team:a:us-phoenix-1", "qa", "team:a");
+        TenancyAwareStorageBackend.putIn(global, "team:a", "qa", "team:a");
+
+        for (TenancyAwareStorageBackend<String> store : List.of(regional, global)) {
+            assertEquals(List.of("team"), TenancyAwareStorageBackend.scanTenancy(store, "team"));
+            assertEquals(List.of("team:a"), TenancyAwareStorageBackend.scanTenancy(store, "team:a"));
+            assertTrue(TenancyAwareStorageBackend.findInTenancy(store, "team", "qa").isEmpty());
+            assertEquals("team:a", TenancyAwareStorageBackend.findInTenancy(store, "team:a", "qa").orElseThrow());
+        }
+        assertEquals("team:a", TenancyAwareStorageBackend.findInRegion(regional, "us-phoenix-1", "qa", TENANCY)
+                .orElseThrow().tenancyId());
+        assertEquals("team:a", TenancyAwareStorageBackend.tenancyOf("team:a:us-phoenix-1"));
+        assertEquals(Optional.of("us-phoenix-1"), TenancyAwareStorageBackend.regionOf("team:a:us-phoenix-1"));
+    }
+
+    @Test
     void putAllInAndDeleteAllInChangeOnlyTheGivenPartition() {
         TenancyAwareStorageBackend<String> store = new TenancyAwareStorageBackend<>(
                 new InMemoryStorage<>(), () -> TENANCY + ":us-ashburn-1");

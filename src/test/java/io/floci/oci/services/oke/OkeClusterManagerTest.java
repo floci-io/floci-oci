@@ -740,7 +740,7 @@ class OkeClusterManagerTest {
 
     private static final RegistryMirror IAD_MIRROR = new RegistryMirror(
             List.of("iad.ocir.localhost.floci.io", "iad.ocir.localhost.floci.io:4599"),
-            "http://host.docker.internal:5200", "iad/");
+            "http://host.docker.internal:4599");
 
     private OkeClusterManager managerWithMirror(Function<String, Optional<RegistryMirror>> mirrors) {
         return new OkeClusterManager(containerBuilder, lifecycleManager, portAllocator,
@@ -758,30 +758,31 @@ class OkeClusterManagerTest {
     }
 
     @Test
-    void registriesYamlMirrorsEachOcirHostToTheRegistryWithTheRegionPrefix() {
-        String yaml = managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml("us-ashburn-1");
+    void registriesYamlMirrorsEachOcirHostAndLogsInWithTheClusterSecret() {
+        String yaml = managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001"));
 
         assertEquals("""
                 mirrors:
                   "iad.ocir.localhost.floci.io":
                     endpoint:
-                      - "http://host.docker.internal:5200"
-                    rewrite:
-                      "^(.*)$": "iad/$1"
+                      - "http://host.docker.internal:4599"
                   "iad.ocir.localhost.floci.io:4599":
                     endpoint:
-                      - "http://host.docker.internal:5200"
-                    rewrite:
-                      "^(.*)$": "iad/$1"
-                """, yaml);
+                      - "http://host.docker.internal:4599"
+                configs:
+                  "host.docker.internal:4599":
+                    auth:
+                      username: "ocid1.tenancy.oc1..adopt/ocid1.cluster.oc1.iad.yaml001"
+                      password: "%s"
+                """.formatted(OkeClusterManager.mirrorSecret(adoptableCluster("ocid1.cluster.oc1.iad.yaml001"))), yaml);
     }
 
     @Test
     void registriesYamlIsAbsentWithoutARegistryOrWhenItCannotStart() {
-        assertNull(manager.registriesYaml("us-ashburn-1"));
+        assertNull(manager.registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001")));
         assertNull(managerWithMirror(region -> {
             throw new IllegalStateException("registry down");
-        }).registriesYaml("us-ashburn-1"));
+        }).registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001")));
     }
 
     @Test
@@ -799,7 +800,7 @@ class OkeClusterManagerTest {
         mirrored.startCluster(cluster);
 
         assertEquals(List.of("us-ashburn-1"), regions);
-        verify(specBuilder).withEnv(OkeClusterManager.REGISTRIES_ENV, mirrored.registriesYaml("us-ashburn-1"));
+        verify(specBuilder).withEnv(OkeClusterManager.REGISTRIES_ENV, mirrored.registriesYaml(cluster));
     }
 
     @Test
@@ -841,7 +842,7 @@ class OkeClusterManagerTest {
         StoredOkeCluster cluster = adoptableCluster("ocid1.cluster.oc1.iad.mirror004");
         String tlsSan = containerName(cluster);
         String webhookKubeconfig = mirrored.webhookKubeconfig(cluster);
-        String registries = mirrored.registriesYaml("us-ashburn-1");
+        String registries = mirrored.registriesYaml(cluster);
         when(lifecycleManager.isContainerRunning(anyString())).thenReturn(true);
         when(lifecycleManager.containerEnv(anyString())).thenReturn(List.of(
                 OkeClusterManager.API_TOKEN_ENV + "=" + cluster.getApiToken(),
@@ -880,7 +881,7 @@ class OkeClusterManagerTest {
 
     private static final RegistryMirror MOVED_IAD_MIRROR = new RegistryMirror(
             List.of("iad.ocir.localhost.floci.io", "iad.ocir.localhost.floci.io:4599"),
-            "http://host.docker.internal:5201", "iad/");
+            "http://host.docker.internal:4600");
 
     private static final List<String> CAT_REGISTRIES = List.of("cat", OkeClusterManager.REGISTRIES_FILE);
 
@@ -909,7 +910,7 @@ class OkeClusterManagerTest {
 
     @Test
     void mirrorRefreshLeavesASidecarAloneWhoseFileAlreadyMirrorsToTheRegistry() {
-        String registries = managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml("us-ashburn-1");
+        String registries = managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001"));
         when(lifecycleManager.isContainerRunning(anyString())).thenReturn(true);
         liveRegistriesFile(registries + "\n");
 
@@ -918,9 +919,9 @@ class OkeClusterManagerTest {
 
     @Test
     void mirrorRefreshRestartsASidecarWhoseEntrypointKeepsTheRewrittenFile() {
-        String registries = managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml("us-ashburn-1");
+        String registries = managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001"));
         when(lifecycleManager.isContainerRunning(anyString())).thenReturn(true);
-        liveRegistriesFile(managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml("us-ashburn-1") + "\n");
+        liveRegistriesFile(managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.yaml001")) + "\n");
         sidecarEntrypoint(OkeClusterManager.K3S_ENTRYPOINT);
 
         assertEquals(OkeClusterManager.MirrorRefresh.RESTART,
@@ -959,9 +960,9 @@ class OkeClusterManagerTest {
         String sidecar = containerName(cluster);
 
         mirror.set(0, MOVED_IAD_MIRROR);
-        String moved = mirrored.registriesYaml("us-ashburn-1");
+        String moved = mirrored.registriesYaml(cluster);
         when(lifecycleManager.isContainerRunning(sidecar)).thenReturn(true);
-        liveRegistriesFile(managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml("us-ashburn-1") + "\n");
+        liveRegistriesFile(managerWithMirror(region -> Optional.of(IAD_MIRROR)).registriesYaml(cluster) + "\n");
         sidecarEntrypoint(OkeClusterManager.K3S_ENTRYPOINT);
         Thread caller = Thread.currentThread();
         List<Thread> restartedOn = new CopyOnWriteArrayList<>();
@@ -990,7 +991,7 @@ class OkeClusterManagerTest {
         cluster.setHostPort(0);
         mirrored.startCluster(cluster);
         String sidecar = containerName(cluster);
-        String original = mirrored.registriesYaml("us-ashburn-1");
+        String original = mirrored.registriesYaml(cluster);
 
         mirror.set(0, MOVED_IAD_MIRROR);
         when(lifecycleManager.isContainerRunning(sidecar)).thenReturn(true);
@@ -1036,10 +1037,10 @@ class OkeClusterManagerTest {
     @Test
     void startClusterRewritesAndRestartsAnAdoptedSidecarWhoseLiveFileARefreshMoved() {
         OkeClusterManager mirrored = managerWithMirror(region -> Optional.of(IAD_MIRROR));
-        String registries = mirrored.registriesYaml("us-ashburn-1");
+        String registries = mirrored.registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.adoptstale001"));
         StoredOkeCluster cluster = adoptableSidecarWithMirror(mirrored, "ocid1.cluster.oc1.iad.adoptstale001", registries);
         String sidecar = containerName(cluster);
-        liveRegistriesFile(managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml("us-ashburn-1") + "\n");
+        liveRegistriesFile(managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml(cluster) + "\n");
         sidecarEntrypoint(OkeClusterManager.K3S_ENTRYPOINT);
         when(lifecycleManager.exec(eq(sidecar), eq(List.of(OkeClusterManager.REGISTRIES_ENV + "=" + registries)),
                 eq(OkeClusterManager.WRITE_REGISTRIES), any()))
@@ -1059,9 +1060,9 @@ class OkeClusterManagerTest {
     @Test
     void startClusterRecreatesAnAdoptedSidecarWhoseLiveFileCannotBeRewritten() {
         OkeClusterManager mirrored = managerWithMirror(region -> Optional.of(IAD_MIRROR));
-        String registries = mirrored.registriesYaml("us-ashburn-1");
+        String registries = mirrored.registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.adoptstale002"));
         StoredOkeCluster cluster = adoptableSidecarWithMirror(mirrored, "ocid1.cluster.oc1.iad.adoptstale002", registries);
-        liveRegistriesFile(managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml("us-ashburn-1") + "\n");
+        liveRegistriesFile(managerWithMirror(region -> Optional.of(MOVED_IAD_MIRROR)).registriesYaml(cluster) + "\n");
         sidecarEntrypoint(OkeClusterManager.K3S_ENTRYPOINT);
         when(lifecycleManager.exec(anyString(), anyList(), eq(OkeClusterManager.WRITE_REGISTRIES), any()))
                 .thenReturn(new ContainerLifecycleManager.ExecResult(1, "", "read-only file system"));
@@ -1078,7 +1079,7 @@ class OkeClusterManagerTest {
     @Test
     void startClusterRecreatesAnAdoptedSidecarFromAnOlderFlociWhoseLiveFileIsStale() {
         OkeClusterManager mirrored = managerWithMirror(region -> Optional.of(IAD_MIRROR));
-        String registries = mirrored.registriesYaml("us-ashburn-1");
+        String registries = mirrored.registriesYaml(adoptableCluster("ocid1.cluster.oc1.iad.adoptstale003"));
         StoredOkeCluster cluster = adoptableSidecarWithMirror(mirrored, "ocid1.cluster.oc1.iad.adoptstale003", registries);
         liveRegistriesFile("mirrors: {}\n");
         sidecarEntrypoint(List.of("sh", "-c", "exec /bin/k3s \"$@\""));
@@ -1098,7 +1099,7 @@ class OkeClusterManagerTest {
         StoredOkeCluster cluster = adoptableCluster(id);
         cluster.setHostPort(0);
         mirrored.startCluster(cluster);
-        String original = mirrored.registriesYaml("us-ashburn-1");
+        String original = mirrored.registriesYaml(cluster);
         mirror.set(0, MOVED_IAD_MIRROR);
         String sidecar = containerName(cluster);
         when(lifecycleManager.isContainerRunning(sidecar)).thenReturn(true);
@@ -1259,5 +1260,17 @@ class OkeClusterManagerTest {
 
         assertFalse(manager.isActive(cluster.getId()));
         verify(portAllocator).release(6443);
+    }
+
+    @Test
+    void theMirrorSecretIsStableDiffersByClusterAndHidesTheApiToken() {
+        StoredOkeCluster cluster = adoptableCluster("ocid1.cluster.oc1.iad.secret001");
+        String secret = OkeClusterManager.mirrorSecret(cluster);
+
+        assertEquals(secret, OkeClusterManager.mirrorSecret(adoptableCluster("ocid1.cluster.oc1.iad.secret001")));
+        assertFalse(secret.contains(cluster.getApiToken()));
+        StoredOkeCluster other = adoptableCluster("ocid1.cluster.oc1.iad.secret002");
+        other.setApiToken(cluster.getApiToken());
+        assertFalse(secret.equals(OkeClusterManager.mirrorSecret(other)));
     }
 }

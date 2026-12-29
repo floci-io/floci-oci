@@ -6,6 +6,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.identity.model.StoredAuthToken;
 import io.floci.oci.services.identity.model.StoredUser;
@@ -59,6 +60,16 @@ class AuthTokenServiceTest {
         assertNotEquals(created.value(), token.getTokenSha256());
         assertEquals(List.of(token.getId()),
                 authTokens.list(user.getId()).stream().map(StoredAuthToken::getId).toList());
+    }
+
+    @Test
+    void resolveKeepsTheWholeNameOfATenancyWithAColon() {
+        authTokens = new AuthTokenService(new TenancyAwareStorageBackend<>(new InMemoryStorage<>(), () -> "team:a"),
+                identity, context);
+        AuthTokenService.CreatedToken created = authTokens.create(user.getId(), "docker");
+
+        AuthContext caller = authTokens.resolve("team:a"::equals, "alice", created.value()).orElseThrow();
+        assertEquals("team:a", caller.tenancyId());
     }
 
     @Test

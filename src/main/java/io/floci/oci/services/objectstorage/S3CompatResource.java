@@ -331,9 +331,9 @@ public class S3CompatResource {
             if (query.containsKey("uploadId") && query.containsKey("partNumber")) {
                 byte[] data = readBody(headers, uri, body);
                 StoredMultipartUpload upload = service.getUpload(bucket, query.getFirst("uploadId"), key);
-                service.uploadPart(namespace, bucket, key, upload.getUploadId(),
-                        parseInt(query.getFirst("partNumber"), 0), data);
-                return Response.ok().header("ETag", "\"" + md5Hex(data) + "\"").build();
+                ObjectStorageService.UploadedPart part = service.uploadPart(namespace, bucket, key,
+                        upload.getUploadId(), parseInt(query.getFirst("partNumber"), 0), data);
+                return Response.ok().header("ETag", "\"" + hex(part.md5()) + "\"").build();
             }
             String copySource = headers.getHeaderString("x-amz-copy-source");
             if (copySource != null) {
@@ -515,7 +515,7 @@ public class S3CompatResource {
                 }
                 previous = number;
                 StoredMultipartUpload.Part stored = upload.getParts().get(number);
-                if (stored == null || etag == null || !unquote(etag).equals(md5Hex(stored.getData()))) {
+                if (stored == null || etag == null || !unquote(etag).equals(hex(ObjectStorageService.partMd5(stored)))) {
                     return error(400, "InvalidPart", "Part " + number + " was not uploaded with that ETag", resource);
                 }
                 Map<String, Object> ref = new LinkedHashMap<>();
@@ -539,7 +539,7 @@ public class S3CompatResource {
         upload.getParts().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> xml.open("Part")
                 .element("PartNumber", e.getKey())
                 .element("LastModified", iso(upload.getTimeCreated()))
-                .element("ETag", "\"" + md5Hex(e.getValue().getData()) + "\"")
+                .element("ETag", "\"" + hex(ObjectStorageService.partMd5(e.getValue())) + "\"")
                 .element("Size", e.getValue().getData().length)
                 .close("Part"));
         return xmlResponse(200, xml.end("ListPartsResult"));
@@ -625,12 +625,13 @@ public class S3CompatResource {
             return error(403, "SignatureDoesNotMatch", e.getMessage(), resource);
         } catch (AwsChunkedInputStream.IncompleteBody e) {
             return error(400, "IncompleteBody", e.getMessage(), resource);
-        } catch (Exception e) {
+        } catch (SAXException e) {
             LOG.warnv("S3 compatibility request {0} failed: {1}", resource, e.getMessage());
-            boolean malformed = e instanceof SAXException;
-            return malformed
-                    ? error(400, "MalformedXML", "The XML you provided was not well-formed", resource)
-                    : error(500, "InternalError", e.getMessage(), resource);
+            return error(400, "MalformedXML", "The XML you provided was not well-formed", resource);
+        } catch (Exception e) {
+            // The message may name a storage path, so the client gets a fixed one, as from StorageExceptionMapper.
+            LOG.errorv(e, "S3 compatibility request {0} failed", resource);
+            return error(500, "InternalError", "Internal server error.", resource);
         }
     }
 
@@ -694,8 +695,9 @@ public class S3CompatResource {
         return "\"" + HexFormat.of().formatHex(Base64.getDecoder().decode(o.getMd5())) + "\"";
     }
 
-    private static String md5Hex(byte[] data) {
-        return HexFormat.of().formatHex(Base64.getDecoder().decode(ObjectStorageService.md5Base64(data)));
+    /** A base64 MD5 as the hex digest S3 ETags carry. */
+    private static String hex(String md5Base64) {
+        return HexFormat.of().formatHex(Base64.getDecoder().decode(md5Base64));
     }
 
     private static Map<String, String> userMetadata(HttpHeaders headers) {

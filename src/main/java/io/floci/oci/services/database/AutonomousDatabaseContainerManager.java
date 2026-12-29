@@ -32,6 +32,8 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -56,6 +58,13 @@ public class AutonomousDatabaseContainerManager {
     static final int MTLS_PORT = 1522;
     static final String WALLET_DIR = "/u01/app/oracle/wallets/tls_wallet";
     static final String WALLET_PASSWORD_ENV = "WALLET_PASSWORD";
+    /**
+     * The image writes {@code <DB NAME>.plugged} here once it has set the ADMIN password, and its own
+     * entrypoint waits for that file. It outlives a stop and start. An image without the directory is
+     * taken at its health check's word.
+     */
+    private static final String STATE_DIR = "/u01/container_state";
+    private static final Duration PLUGGED_TIMEOUT = Duration.ofSeconds(10);
     private static final int SHORT_ID_LENGTH = 16;
     private static final int STOP_TIMEOUT_SECONDS = 60;
     private static final int LOG_TAIL_BYTES = 64 * 1024;
@@ -64,9 +73,9 @@ public class AutonomousDatabaseContainerManager {
 
     /** What Docker reports about a database's container. */
     public enum Health {
-        /** The image's HEALTHCHECK passed: the instance runs and the listener serves every service. */
+        /** The image's HEALTHCHECK passed and the ADMIN password is set, so clients can log in. */
         HEALTHY,
-        /** Running, with the health check not passed yet. */
+        /** Running, with the health check not passed yet or the ADMIN password not set yet. */
         STARTING,
         /** Running, with the health check failing; it may still recover. */
         UNHEALTHY,
@@ -280,7 +289,11 @@ public class AutonomousDatabaseContainerManager {
         }
     }
 
-    /** The container's state and the result of the image's health check. */
+    /**
+     * The container's state and the result of the image's health check. That check passes as soon as
+     * the listener serves the database, which on a first start is before the ADMIN password is set:
+     * a login in between answers ORA-01017. So a healthy container must also be {@link #plugged}.
+     */
     public Health health(StoredAutonomousDatabase database) {
         Optional<InspectContainerResponse> inspect = lifecycleManager.inspect(database.getContainerName());
         if (inspect.isEmpty()) {
@@ -293,9 +306,19 @@ public class AutonomousDatabaseContainerManager {
         HealthState health = state.getHealth();
         String status = health != null ? health.getStatus() : null;
         if ("healthy".equals(status)) {
-            return Health.HEALTHY;
+            return plugged(database) ? Health.HEALTHY : Health.STARTING;
         }
         return "unhealthy".equals(status) ? Health.UNHEALTHY : Health.STARTING;
+    }
+
+    private boolean plugged(StoredAutonomousDatabase database) {
+        return lifecycleManager.exec(database.getContainerName(), List.of(), pluggedCommand(database), PLUGGED_TIMEOUT)
+                .succeeded();
+    }
+
+    static List<String> pluggedCommand(StoredAutonomousDatabase database) {
+        return List.of("sh", "-c", "[ ! -d \"$1\" ] || [ -f \"$1/$2.plugged\" ]", "sh", STATE_DIR,
+                database.getDbName().toUpperCase(Locale.ROOT));
     }
 
     /** The end of the container's log, which says why a first start failed. Empty when there is none. */

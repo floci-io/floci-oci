@@ -151,8 +151,7 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
                 : TenancyAwareStorageBackend.entriesByPartition(keys).entrySet()) {
             StoredCustomerSecretKey key = partition.getValue().get(accessKey);
             if (key != null && "ACTIVE".equals(key.getLifecycleState())) {
-                AuthContext caller = AuthContext.unknown(TenancyAwareStorageBackend.tenancyOf(partition.getKey()),
-                        key.getUserId());
+                AuthContext caller = AuthContext.unknown(partition.getKey(), key.getUserId());
                 return Optional.of(new ResolvedAccessKey(caller, key.getSecret()));
             }
         }

@@ -1,5 +1,7 @@
 package io.floci.oci.services.artifacts;
 
+import io.floci.core.dns.EmulatorNamesResolver;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -15,7 +17,6 @@ import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
-import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.artifacts.model.StoredContainerRepository;
 import io.floci.oci.services.artifacts.model.StoredDeletedImage;
@@ -89,7 +90,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     static final Duration RESTORE_WINDOW = Duration.ofHours(48);
     private static final String CONFIGURATION_KEY = "configuration";
     private static final long GIGABYTE = 1024L * 1024L * 1024L;
-    private static final String OCIR_DOMAIN = EmbeddedDnsServer.DEFAULT_SUFFIX;
+    private static final String OCIR_DOMAIN = EmulatorNamesResolver.DEFAULT_SUFFIX;
 
     private final StorageBackend<String, StoredContainerRepository> repositories;
     private final StorageBackend<String, Map<String, Object>> configurations;
@@ -97,15 +98,17 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     private final OciContext ociContext;
     private final ServiceRegistry serviceRegistry;
     private final ArtifactsRegistryManager registry;
+    private final DockerHostResolver dockerHostResolver;
     private final ObjectStorageService objectStorage;
     private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public ArtifactsService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                             OciContext ociContext, ArtifactsRegistryManager registry,
-                            ObjectStorageService objectStorage) {
+                            ObjectStorageService objectStorage, DockerHostResolver dockerHostResolver) {
         this.config = config;
         this.ociContext = ociContext;
+        this.dockerHostResolver = dockerHostResolver;
         this.serviceRegistry = serviceRegistry;
         this.registry = registry;
         this.objectStorage = objectStorage;
@@ -118,12 +121,14 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
     ArtifactsService(StorageBackend<String, StoredContainerRepository> repositories,
                      StorageBackend<String, Map<String, Object>> configurations, EmulatorConfig config,
                      ObjectStorageService objectStorage) {
-        this(repositories, configurations, config, objectStorage, null);
+        this(repositories, configurations, config, objectStorage, null, null);
     }
 
     ArtifactsService(StorageBackend<String, StoredContainerRepository> repositories,
                      StorageBackend<String, Map<String, Object>> configurations, EmulatorConfig config,
-                     ObjectStorageService objectStorage, ArtifactsRegistryManager registry) {
+                     ObjectStorageService objectStorage, ArtifactsRegistryManager registry,
+                     DockerHostResolver dockerHostResolver) {
+        this.dockerHostResolver = dockerHostResolver;
         this.repositories = repositories;
         this.configurations = configurations;
         this.config = config;
@@ -1160,10 +1165,10 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
      * may give this emulator's OCIR in that region ({@code iad.ocir.localhost.floci.io},
      * {@code us-ashburn-1.ocir.localhost.floci.io}, {@code ocir.us-ashburn-1.oci.localhost.floci.io}),
      * each with and without floci-oci's port, also under the configured hostname. They all mirror to
-     * the registry sidecar over plain HTTP, with the region code as the path prefix the data plane
-     * stores the region's images under. The registry is started, not waited for: the runtime retries
-     * a pull, and a cluster create should not wait on a registry nobody may use. Empty when Artifacts
-     * is disabled or in mock mode.
+     * floci-oci's own registry endpoint over plain HTTP, not to the registry sidecar, so a removed
+     * tag or a deleted image is refused there as for any other client. The registry is started, not
+     * waited for: the runtime retries a pull, and a cluster create should not wait on a registry
+     * nobody may use. Empty when Artifacts is disabled or in mock mode.
      */
     @Override
     public Optional<RegistryMirror> registryMirror(String region) {
@@ -1183,7 +1188,7 @@ public class ArtifactsService implements Resettable, CompartmentUsage, Container
                 hosts.add(host + ":" + config.port());
             }
         }
-        return Optional.of(new RegistryMirror(hosts, "http://" + registry.sidecarEndpoint(), code + "/"));
+        return Optional.of(new RegistryMirror(hosts, "http://" + dockerHostResolver.resolve() + ":" + config.port()));
     }
 
     ArtifactsRegistryManager registry() {

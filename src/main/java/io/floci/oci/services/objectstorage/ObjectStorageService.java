@@ -556,12 +556,17 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     }
 
     /**
-     * ListObjects: lexicographic order, {@code prefix}/{@code start}/{@code end} filters,
+     * ListObjects: lexicographic order, {@code prefix}/{@code start}/{@code end}/{@code startAfter} filters,
      * delimiter grouping, and {@code nextStartWith} truncation — its own contract, not
      * the opc-next-page header pagination.
      */
     public ObjectListing listObjects(String namespaceName, String bucketName, String prefix,
                                      String start, String end, String delimiter, Integer limit) {
+        return listObjects(namespaceName, bucketName, prefix, start, end, null, delimiter, limit);
+    }
+
+    public ObjectListing listObjects(String namespaceName, String bucketName, String prefix, String start,
+                                     String end, String startAfter, String delimiter, Integer limit) {
         getBucket(namespaceName, bucketName);
         int effectiveLimit = limit != null && limit > 0 ? Math.min(limit, 1000) : 1000;
 
@@ -569,6 +574,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
                 .filter(o -> prefix == null || o.getName().startsWith(prefix))
                 .filter(o -> start == null || o.getName().compareTo(start) >= 0)
                 .filter(o -> end == null || o.getName().compareTo(end) < 0)
+                .filter(o -> startAfter == null || o.getName().compareTo(startAfter) > 0)
                 .sorted(Comparator.comparing(StoredOsObject::getName))
                 .toList();
 
@@ -785,9 +791,10 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             // Changed on a copy: a save that fails keeps the stored upload without the part.
             StoredMultipartUpload u = new StoredMultipartUpload(getUpload(bucketName, uploadId, objectName));
             String etag = Etags.newEtag();
-            u.getParts().put(partNum, new StoredMultipartUpload.Part(etag, data));
+            String md5 = md5Base64(data);
+            u.getParts().put(partNum, new StoredMultipartUpload.Part(etag, md5, data));
             uploads.put(uploadKey(bucketName, uploadId), u);
-            return new UploadedPart(etag, md5Base64(data));
+            return new UploadedPart(etag, md5);
         });
     }
 
@@ -866,6 +873,16 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         return uploads.scan(k -> k.startsWith(bucketName + "/")).stream()
                 .sorted(Timestamps.byTime(StoredMultipartUpload::getTimeCreated))
                 .toList();
+    }
+
+    /** The parts uploaded so far, by part number. */
+    public List<Map.Entry<Integer, StoredMultipartUpload.Part>> listMultipartUploadParts(
+            String namespaceName, String bucketName, String objectName, String uploadId) {
+        getBucket(namespaceName, bucketName);
+        StoredMultipartUpload upload = uploads.get(uploadKey(bucketName, uploadId))
+                .filter(u -> u.getObject().equals(objectName))
+                .orElseThrow(() -> OciException.uploadNotFound("No such upload"));
+        return upload.getParts().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
     }
 
     StoredMultipartUpload getUpload(String bucketName, String uploadId, String objectName) {
@@ -1239,6 +1256,11 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("MD5 unavailable", e);
         }
+    }
+
+    /** The part's base64 MD5, computed from its data when it was stored without one. */
+    static String partMd5(StoredMultipartUpload.Part part) {
+        return part.getMd5() != null ? part.getMd5() : md5Base64(part.getData());
     }
 
     static String multipartMd5(List<byte[]> partsInOrder) {

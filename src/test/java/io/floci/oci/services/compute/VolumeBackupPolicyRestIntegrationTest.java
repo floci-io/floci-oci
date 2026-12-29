@@ -2,6 +2,7 @@ package io.floci.oci.services.compute;
 
 import io.floci.core.storage.StorageException;
 import io.floci.oci.testing.TestCompartments;
+import io.floci.oci.testing.TestRegions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
@@ -22,6 +23,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class VolumeBackupPolicyRestIntegrationTest {
 
+    private static final String TENANCY = "ocid1.tenancy.oc1..flocitesttenancy00000000000000000000000000000000000000000";
     private static final String AD = "Floc:US-ASHBURN-AD-1";
 
     private static String compartment;
@@ -115,6 +117,7 @@ class VolumeBackupPolicyRestIntegrationTest {
     /** The replica lives in another region than the request addresses, so undoing the create must reach it there. */
     @Test
     void aCreateWhosePolicyCannotBeAssignedKeepsNeitherVolumeNorReplica() {
+        TestRegions.subscribe(TENANCY, "PHX");
         String own = TestCompartments.create("itbackuppolicyundo");
         doThrow(new StorageException("Simulated failed save")).when(backupPolicies).assign(anyMap());
 

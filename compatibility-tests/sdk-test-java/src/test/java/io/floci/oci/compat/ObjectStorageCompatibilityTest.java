@@ -1,6 +1,7 @@
 package io.floci.oci.compat;
 
 import com.oracle.bmc.model.BmcException;
+import com.oracle.bmc.model.Range;
 import com.oracle.bmc.objectstorage.ObjectStorageClient;
 import com.oracle.bmc.objectstorage.model.BatchDeleteObjectIdentifier;
 import com.oracle.bmc.objectstorage.model.BatchDeleteObjectsDetails;
@@ -14,6 +15,7 @@ import com.oracle.bmc.objectstorage.model.CreatePreauthenticatedRequestDetails;
 import com.oracle.bmc.objectstorage.model.CreateReplicationPolicyDetails;
 import com.oracle.bmc.objectstorage.model.DeletedObjectResult;
 import com.oracle.bmc.objectstorage.model.FailedObjectResult;
+import com.oracle.bmc.objectstorage.model.MultipartUploadPartSummary;
 import com.oracle.bmc.objectstorage.model.PreauthenticatedRequest;
 import com.oracle.bmc.objectstorage.model.RenameObjectDetails;
 import com.oracle.bmc.objectstorage.model.ReplicationPolicy;
@@ -36,6 +38,7 @@ import com.oracle.bmc.objectstorage.requests.GetObjectRequest;
 import com.oracle.bmc.objectstorage.requests.GetReplicationPolicyRequest;
 import com.oracle.bmc.objectstorage.requests.GetWorkRequestRequest;
 import com.oracle.bmc.objectstorage.requests.HeadObjectRequest;
+import com.oracle.bmc.objectstorage.requests.ListMultipartUploadPartsRequest;
 import com.oracle.bmc.objectstorage.requests.ListObjectsRequest;
 import com.oracle.bmc.objectstorage.requests.ListReplicationPoliciesRequest;
 import com.oracle.bmc.objectstorage.requests.ListReplicationSourcesRequest;
@@ -44,6 +47,7 @@ import com.oracle.bmc.objectstorage.requests.PutObjectRequest;
 import com.oracle.bmc.objectstorage.requests.RenameObjectRequest;
 import com.oracle.bmc.objectstorage.requests.UploadPartRequest;
 import com.oracle.bmc.objectstorage.responses.GetObjectResponse;
+import com.oracle.bmc.objectstorage.responses.ListMultipartUploadPartsResponse;
 import com.oracle.bmc.objectstorage.responses.UploadPartResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -186,6 +190,31 @@ class ObjectStorageCompatibilityTest {
     }
 
     @Test
+    void listObjectsStartAfter() {
+        String bucket = createBucket("sdk-start-after");
+        byte[] data = "x".getBytes(StandardCharsets.UTF_8);
+        for (String name : List.of("a", "b", "c", "d")) {
+            client.putObject(PutObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name)
+                    .putObjectBody(new ByteArrayInputStream(data))
+                    .contentLength((long) data.length)
+                    .build());
+        }
+
+        assertThat(client.listObjects(ListObjectsRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).startAfter("b").limit(2).build())
+                .getListObjects().getObjects())
+                .extracting(summary -> summary.getName()).containsExactly("c", "d");
+
+        for (String name : List.of("a", "b", "c", "d")) {
+            client.deleteObject(DeleteObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name).build());
+        }
+        client.deleteBucket(DeleteBucketRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    @Test
     void listObjectsWithPrefixAndDelimiter() {
         String bucket = createBucket("sdk-list");
         for (String name : List.of("a/1.txt", "a/2.txt", "top.txt")) {
@@ -258,6 +287,42 @@ class ObjectStorageCompatibilityTest {
         }
         client.deleteBucket(DeleteBucketRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    @Test
+    void getObjectRanges() throws Exception {
+        String bucket = createBucket("sdk-range");
+        for (String name : List.of("nine", "empty")) {
+            byte[] data = name.equals("empty") ? new byte[0] : "ninebytes".getBytes(StandardCharsets.UTF_8);
+            client.putObject(PutObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name)
+                    .putObjectBody(new ByteArrayInputStream(data))
+                    .contentLength((long) data.length)
+                    .build());
+        }
+
+        GetObjectResponse tail = client.getObject(rangeOf(bucket, "nine", new Range(null, 5L)));
+        assertThat(tail.getInputStream().readAllBytes()).isEqualTo("bytes".getBytes(StandardCharsets.UTF_8));
+        assertThat(tail.getContentRange().getStartByte()).isEqualTo(4);
+
+        for (GetObjectRequest refused : List.of(rangeOf(bucket, "nine", new Range(9L, 9L)),
+                rangeOf(bucket, "empty", new Range(null, 1L)))) {
+            assertThatThrownBy(() -> client.getObject(refused))
+                    .isInstanceOfSatisfying(BmcException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(416));
+        }
+
+        for (String name : List.of("nine", "empty")) {
+            client.deleteObject(DeleteObjectRequest.builder()
+                    .namespaceName(namespace).bucketName(bucket).objectName(name).build());
+        }
+        client.deleteBucket(DeleteBucketRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).build());
+    }
+
+    private static GetObjectRequest rangeOf(String bucket, String object, Range range) {
+        return GetObjectRequest.builder()
+                .namespaceName(namespace).bucketName(bucket).objectName(object).range(range).build();
     }
 
     @Test
@@ -337,6 +402,21 @@ class ObjectStorageCompatibilityTest {
                 .uploadPartBody(new ByteArrayInputStream(part2))
                 .contentLength((long) part2.length)
                 .build());
+
+        ListMultipartUploadPartsResponse firstPage = client.listMultipartUploadParts(
+                ListMultipartUploadPartsRequest.builder()
+                        .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")
+                        .uploadId(upload.getUploadId()).limit(1).build());
+        assertThat(firstPage.getOpcNextPage()).isNotBlank();
+        assertThat(client.getPaginators().listMultipartUploadPartsRecordIterator(
+                ListMultipartUploadPartsRequest.builder()
+                        .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")
+                        .uploadId(upload.getUploadId()).limit(1).build()))
+                .extracting(MultipartUploadPartSummary::getPartNumber, MultipartUploadPartSummary::getEtag,
+                        MultipartUploadPartSummary::getMd5, MultipartUploadPartSummary::getSize)
+                .containsExactly(
+                        tuple(1, up1.getETag(), up1.getOpcContentMd5(), (long) part1.length),
+                        tuple(2, up2.getETag(), up2.getOpcContentMd5(), (long) part2.length));
 
         String committedMd5 = client.commitMultipartUpload(CommitMultipartUploadRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin")

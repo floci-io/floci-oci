@@ -37,13 +37,16 @@ public class StoredMultipartUpload {
     public static class Part {
 
         private String etag;
+        /** Base64 MD5 of {@link #data}; null on a part stored before it was kept. */
+        private String md5;
         private byte[] data;
 
         public Part() {
         }
 
-        public Part(String etag, byte[] data) {
+        public Part(String etag, String md5, byte[] data) {
             this.etag = etag;
+            this.md5 = md5;
             this.data = data;
         }
 
@@ -53,6 +56,14 @@ public class StoredMultipartUpload {
 
         public void setEtag(String etag) {
             this.etag = etag;
+        }
+
+        public String getMd5() {
+            return md5;
+        }
+
+        public void setMd5(String md5) {
+            this.md5 = md5;
         }
 
         public byte[] getData() {

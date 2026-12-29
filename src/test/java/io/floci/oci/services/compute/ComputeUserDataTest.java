@@ -346,6 +346,30 @@ class ComputeUserDataTest {
     }
 
     @Test
+    void writeFilesOfTheWrongShapeDoesNotStopTheShellPartBesideIt() {
+        String body = String.join("\n",
+                "Content-Type: multipart/mixed; boundary=XYZ",
+                "",
+                "--XYZ",
+                "Content-Type: text/cloud-config",
+                "",
+                "#cloud-config",
+                "write_files: {path: /etc/app.conf}",
+                "--XYZ",
+                "Content-Type: text/x-shellscript",
+                "",
+                "#!/bin/sh",
+                "echo part",
+                "--XYZ--");
+
+        ComputeUserData.Applied applied = ComputeUserData.apply(ComputeUserData.read(bytes(body)), "opc");
+
+        String script = applied.script().text();
+        assertEquals(List.of("write_files (#cloud-config write_files must be a list)"), applied.script().ignored());
+        assertTrue(script.contains(encoded("#!/bin/sh\necho part")), script);
+    }
+
+    @Test
     void mimeIsDetectedByCloudInitsOwnTest() {
         assertTrue(ComputeUserData.isMime(bytes("Content-Type: multipart/mixed; boundary=X\nmime-VERSION: 1.0\n")));
         assertTrue(ComputeUserData.isMime(bytes("#!/bin/sh\ncat <<EOF\nMIME-Version: 1.0\nEOF\n")),

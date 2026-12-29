@@ -2,6 +2,7 @@ package io.floci.oci.services.artifacts;
 
 import io.floci.oci.core.auth.AuthContext;
 import io.floci.oci.core.auth.AuthTokenResolver;
+import io.floci.oci.core.common.RegistryMirrorLogin;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -29,6 +30,9 @@ class OcirLoginTest {
                     ? Optional.of(AuthContext.unknown(TENANCY, "ocid1.user.oc1..alice"))
                     : Optional.empty();
 
+    private static final RegistryMirrorLogin MIRRORS = (tenancyId, resourceId, secret) ->
+            TENANCY.equals(tenancyId) && "ocid1.cluster.oc1.iad.a".equals(resourceId) && "node".equals(secret);
+
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-11-27T10:00:00Z"));
     private final Clock clock = new Clock() {
         @Override
@@ -48,7 +52,7 @@ class OcirLoginTest {
     };
 
     private OcirLogin strict() {
-        return new OcirLogin(true, TOKENS, NAMESPACES::get, clock);
+        return new OcirLogin(true, TOKENS, NAMESPACES::get, MIRRORS, clock);
     }
 
     private static String basic(String user, String password) {
@@ -57,7 +61,7 @@ class OcirLoginTest {
 
     @Test
     void outsideStrictModeAnyoneGetsATokenAndAnyBearerIsAccepted() {
-        OcirLogin open = new OcirLogin(false, TOKENS, NAMESPACES::get, clock);
+        OcirLogin open = new OcirLogin(false, TOKENS, NAMESPACES::get, MIRRORS, clock);
 
         OcirLogin.Login login = open.login(null);
         assertFalse(login.isRejected());
@@ -108,5 +112,16 @@ class OcirLoginTest {
         now.set(now.get().plus(OcirLogin.TOKEN_LIFETIME));
 
         assertFalse(login.accepts(token));
+    }
+
+    @Test
+    void aClusterSecretLogsInToItsOwnTenancyOnly() {
+        OcirLogin login = strict();
+        String token = login.login(basic(TENANCY + "/ocid1.cluster.oc1.iad.a", "node")).token();
+
+        assertTrue(login.allows(token, TENANCY));
+        assertFalse(login.allows(token, OTHER_TENANCY));
+        assertTrue(login.login(basic(TENANCY + "/ocid1.cluster.oc1.iad.a", "wrong")).isRejected());
+        assertTrue(login.login(basic(OTHER_TENANCY + "/ocid1.cluster.oc1.iad.a", "node")).isRejected());
     }
 }

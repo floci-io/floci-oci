@@ -71,6 +71,7 @@ final class ObjectStoragePermissions {
                     all("CommitMultipartUpload", BUCKET_READ, OBJECT_CREATE, OBJECT_READ, OBJECT_OVERWRITE)),
             Map.entry("abortMultipartUpload", all("AbortMultipartUpload", OBJECT_DELETE)),
             Map.entry("listMultipartUploads", all("ListMultipartUploads", BUCKET_READ)),
+            Map.entry("listMultipartUploadParts", all("ListMultipartUploadParts", OBJECT_INSPECT)),
             Map.entry("createPar", all("CreatePreauthenticatedRequest", PAR_MANAGE)),
             Map.entry("listPars", any("ListPreauthenticatedRequests", PAR_MANAGE, BUCKET_READ)),
             Map.entry("getPar", any("GetPreauthenticatedRequest", PAR_MANAGE, BUCKET_READ)),
