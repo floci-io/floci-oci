@@ -443,7 +443,7 @@ class NosqlServiceTest {
 
         assertThrows(OciException.class, () -> service.query(COMPARTMENT, "SELECT * FROM nope", false, null));
         assertEquals("InvalidParameter", assertThrows(OciException.class,
-                () -> service.query(COMPARTMENT, "DELETE FROM users WHERE id = 1", false, null)).getCode());
+                () -> service.query(COMPARTMENT, "SELECT id FROM users GROUP BY id", false, null)).getCode());
 
         assertEquals(Map.of("operation", "SELECT", "tableName", "users"),
                 service.summarize("SELECT * FROM users"));

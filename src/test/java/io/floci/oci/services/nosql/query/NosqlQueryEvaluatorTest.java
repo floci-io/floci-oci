@@ -1,5 +1,12 @@
 package io.floci.oci.services.nosql.query;
 
+import io.floci.oci.services.nosql.query.NosqlQueryParser.DeleteStatement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Expr;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.InsertStatement;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.Literal;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.PathExpr;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.SelectQuery;
+import io.floci.oci.services.nosql.query.NosqlQueryParser.UpdateStatement;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -7,6 +14,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -147,5 +155,115 @@ class NosqlQueryEvaluatorTest {
                 () -> NosqlQueryParser.parse("SELECT name, count(*) FROM users GROUP BY name"));
         assertThrows(NosqlSyntaxException.class, () -> NosqlQueryParser.parse("SELECT id, count(*) FROM users"));
         assertThrows(NosqlSyntaxException.class, () -> NosqlQueryParser.parse("SELECT FROM users"));
+    }
+
+    private static String refusal(String sql) {
+        return assertThrows(NosqlSyntaxException.class, () -> NosqlQueryParser.parseStatement(sql), sql).getMessage();
+    }
+
+    @Test
+    void insertStatementsParse() {
+        InsertStatement insert = assertInstanceOf(InsertStatement.class, NosqlQueryParser.parseStatement(
+                "DECLARE $n STRING; INSERT INTO users AS u (id, name, age) VALUES (1, $n, DEFAULT)"
+                        + " SET TTL 2 * 3 HOURS RETURNING u.id, name AS who"));
+        assertFalse(insert.upsert());
+        assertEquals("users", insert.tableName());
+        assertEquals("u", insert.scope().alias());
+        assertEquals(Map.of("$n", "STRING"), insert.scope().declared());
+        assertEquals(List.of("id", "name", "age"), insert.columns());
+        assertEquals(new Literal(1), insert.values().getFirst());
+        assertNull(insert.values().get(2));
+        assertTrue(insert.ttl().hours());
+        assertEquals("who", insert.projection().items().get(1).alias());
+
+        InsertStatement upsert = assertInstanceOf(InsertStatement.class, NosqlQueryParser.parseStatement(
+                "upsert into users values (1, 'a', 2, {\"a\" : [1, null]}) set ttl using table default"));
+        assertTrue(upsert.upsert());
+        assertNull(upsert.columns());
+        assertNull(upsert.ttl().amount());
+        assertNull(upsert.projection());
+    }
+
+    @Test
+    void updateStatementsParse() {
+        UpdateStatement update = assertInstanceOf(UpdateStatement.class, NosqlQueryParser.parseStatement(
+                "UPDATE users $u SET $u.age = age + 1, name = 'x', SET ttl = 3, SET TTL 1 DAYS, SET TTL 4 D"
+                        + " WHERE id = 1 RETURNING *"));
+        assertEquals("$u", update.scope().alias());
+        assertEquals(List.of(List.of("$u", "age"), List.of("name"), List.of("ttl")),
+                update.sets().stream().map(set -> set.target().steps()).toList());
+        assertEquals(new Literal(4), update.ttl().amount());
+        assertFalse(update.ttl().hours());
+        assertNotNull(update.scope().where());
+        assertNull(update.projection().items());
+    }
+
+    @Test
+    void deleteStatementsParse() {
+        DeleteStatement all = assertInstanceOf(DeleteStatement.class,
+                NosqlQueryParser.parseStatement("DELETE FROM users"));
+        assertNull(all.scope().where());
+        assertNull(all.projection());
+        DeleteStatement some = assertInstanceOf(DeleteStatement.class,
+                NosqlQueryParser.parseStatement("DELETE FROM users u WHERE u.id = 1 RETURNING id"));
+        assertNotNull(some.scope().where());
+        assertEquals(1, some.projection().items().size());
+        assertInstanceOf(SelectQuery.class, NosqlQueryParser.parseStatement("SELECT * FROM users"));
+    }
+
+    @Test
+    void unsupportedDmlSyntaxIsRejectedAndNamed() {
+        assertEquals("ADD clauses of UPDATE are not supported by floci-oci; use SET",
+                refusal("UPDATE users ADD info.tags 1 WHERE id = 1"));
+        assertEquals("PUT clauses of UPDATE are not supported by floci-oci; use SET",
+                refusal("UPDATE users SET age = 1, PUT info {\"a\" : 1} WHERE id = 1"));
+        assertEquals("REMOVE clauses of UPDATE are not supported by floci-oci; use SET",
+                refusal("UPDATE users u REMOVE u.info.a WHERE id = 1"));
+        assertEquals("JSON MERGE clauses of UPDATE are not supported by floci-oci; use SET",
+                refusal("UPDATE users JSON MERGE info WITH PATCH {} WHERE id = 1"));
+        assertEquals("Array steps in the target of SET are not supported by floci-oci",
+                refusal("UPDATE users SET info.tags[0] = 1 WHERE id = 1"));
+        assertTrue(refusal("UPDATE users SET age = 1").contains("WHERE"));
+        assertTrue(refusal("UPDATE users SET TTL 1 DAYS, age = 1 WHERE id = 1").contains("Expected SET"));
+        assertTrue(refusal("UPDATE users SET TTL 1 MINUTES WHERE id = 1").contains("Expected HOURS or DAYS"));
+        assertTrue(refusal("INSERT INTO users VALUES (id, 1)").contains("has no row to read id from"));
+        assertTrue(refusal("INSERT INTO users (id) VALUES (1) RETURNING count(*)").contains("Aggregates"));
+        assertTrue(refusal("SELECT {\"a\" : 1} FROM users").contains("JSON constructors"));
+        refusal("INSERT INTO users (id) VALUES (1), (2)");
+        refusal("INSERT INTO users (id) SELECT id FROM users");
+        refusal("INSERT INTO users (id) VALUES (1) WHERE id = 1");
+        refusal("DELETE FROM users WHERE id = 1 LIMIT 1");
+        refusal("DELETE FROM users WHERE id = 1 ORDER BY id");
+        refusal("UPDATE users SET age = 1 WHERE id = 1 LIMIT 1");
+        refusal("UPDATE users SET age = 1 WHERE id = 1; DELETE FROM users");
+    }
+
+    private static Object written(String value, Map<String, Object> row) {
+        UpdateStatement update = (UpdateStatement) NosqlQueryParser.parseStatement(
+                "UPDATE users SET info = " + value + " WHERE id = 1");
+        Expr expr = update.sets().getFirst().value();
+        return NosqlQueryEvaluator.forWrite(update.scope(), Map.of("$v", 7), COLUMNS, path -> OptionalInt.empty())
+                .value(expr, row);
+    }
+
+    @Test
+    void writtenValuesConstructJsonAndRefuseArithmeticThatWouldLoseThem() {
+        Map<String, Object> row = ROWS.getFirst();
+        Map<String, Object> expected = new LinkedHashMap<>();
+        expected.put("a", List.of(31, "Lima", 7));
+        expected.put("n", null);
+        assertEquals(expected, written("{\"a\" : [age, info.city, $v, info.none], \"n\" : null,"
+                + " \"gone\" : info.none}", row));
+        assertEquals(Map.of(), written("{\"age\" : age}", ROWS.get(2)));
+        assertEquals("tab\tquote\"\u00e9", written("\"tab\\tquote\\\"\\u00e9\"", row));
+        assertEquals(new BigDecimal("0.12345678901234567890"), written("0.12345678901234567890", row));
+        assertSame(NosqlQueryEvaluator.MISSING, written("info.none + 1", row));
+        assertSame(NosqlQueryEvaluator.MISSING, written("-info.none", row));
+        assertNull(written("age + 1", ROWS.get(2)));
+        assertThrows(NosqlSyntaxException.class, () -> written("name + 1", row));
+        assertThrows(NosqlSyntaxException.class, () -> written("-name", row));
+        assertThrows(NosqlSyntaxException.class, () -> written("age / 0", row));
+        assertEquals(new PathExpr(List.of("a", "b")), NosqlQueryParser.parse("SELECT a.b FROM t").items().getFirst()
+                .expr());
     }
 }

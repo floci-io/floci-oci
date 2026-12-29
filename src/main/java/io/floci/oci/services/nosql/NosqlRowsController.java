@@ -131,12 +131,15 @@ public class NosqlRowsController {
             throw OciException.missingParameter("compartmentId is required");
         }
         compartments.requireInBody(compartmentId);
+        OciPage.normalizeLimit(limit);
         NosqlService.QueryOutcome outcome = service.query(compartmentId, NosqlWire.str(body, "statement"),
-                NosqlWire.bool(body, "isPrepared"), NosqlWire.map(body, "variables"));
-        OciPage.Page<Map<String, Object>> result = OciPage.paginate(outcome.items(), limit, page);
+                NosqlWire.bool(body, "isPrepared"), NosqlWire.map(body, "variables"),
+                page != null && !page.isBlank());
+        OciPage.Page<Map<String, Object>> result = outcome.pageable()
+                ? OciPage.paginate(outcome.items(), limit, page) : new OciPage.Page<>(outcome.items(), null);
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("items", result.items());
-        json.put("usage", NosqlWire.usage(outcome.rowsRead(), 0));
+        json.put("usage", NosqlWire.usage(outcome.rowsRead(), outcome.rowsWritten()));
         Response.ResponseBuilder builder = Response.ok(json);
         if (result.hasNextPage()) {
             builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());

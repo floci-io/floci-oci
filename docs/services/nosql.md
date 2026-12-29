@@ -52,7 +52,8 @@ Not served: replicas (`/tables/{t}/replicas`) and `/configuration` with its KMS 
   primary key column: `?key=tenant:acme&key=id:1`.
 - `etag` on UpdateRow and GetRow is the row version.
 - Query takes `limit`/`page` and returns `{"items":[…], "usage":{…}}` with `opc-next-page`;
-  without `limit` a page holds 100 results.
+  without `limit` a page holds 100 results. A statement that writes rows returns all its results
+  in one response instead, see [Writing rows with SQL](#writing-rows-with-sql).
 
 ## DDL subset
 
@@ -113,9 +114,47 @@ SELECT * | expr [AS name], ... FROM table [[AS] alias]
   with no value is `400`.
 - `isPrepared: true` takes the `statement` PrepareStatement returned.
 - Without ORDER BY, rows come back in primary key order.
-- Not supported, `400 InvalidParameter`: UPDATE, INSERT, UPSERT and DELETE statements,
-  GROUP BY, functions other than the five aggregates, and mixing aggregates with plain
-  expressions.
+- Not supported, `400 InvalidParameter`: GROUP BY, functions other than the five aggregates, and
+  mixing aggregates with plain expressions.
+
+### Writing rows with SQL
+
+```sql
+[DECLARE $var TYPE; ...]
+INSERT | UPSERT INTO table [[AS] alias] [(column, ...)] VALUES (expr | DEFAULT, ...)
+  [SET TTL ttl] [RETURNING select_list]
+
+UPDATE table [[AS] alias] SET path = expr, ... [, SET TTL ttl]
+  WHERE condition [RETURNING select_list]
+
+DELETE FROM table [[AS] alias] [WHERE condition] [RETURNING select_list]
+
+ttl: expr HOURS | expr DAYS | USING TABLE DEFAULT
+```
+
+| Statement | Result without RETURNING |
+|---|---|
+| INSERT, UPSERT | `{"NumRowsInserted": 1}` for a new row, `0` when the key already had one |
+| UPDATE | `{"NumRowsUpdated": n}` |
+| DELETE | `{"numRowsDeleted": n}`, with a lower-case `n` |
+
+- Statements go through the checks of UpdateRow: types, NOT NULL, defaults, identity and UUID
+  columns, row versions and TTL. A value that UpdateRow refuses is refused here.
+- [INSERT](https://docs.oracle.com/en/database/other-databases/nosql-database/25.3/sqlreferencefornosql/insert-statement.html) leaves an existing row alone and RETURNING then reads that
+  row. [UPSERT](https://docs.oracle.com/en/database/other-databases/nosql-database/25.3/sqlreferencefornosql/upsert-statement.html) replaces the whole row: a column it does not list takes
+  its default.
+- [UPDATE](https://docs.oracle.com/en/database/other-databases/nosql-database/25.3/sqlreferencefornosql/update-statement.html) needs `=` conditions on the complete shard key, joined by
+  AND, and on the complete primary key to use RETURNING. It cannot change a primary key column or
+  a `GENERATED ALWAYS` identity. Its clauses run in order, each seeing the ones before it.
+- SET replaces what its path leads to, through RECORD, MAP and JSON fields. A row with nothing at
+  the path is left as it is and not counted.
+- The values that INSERT, UPSERT and SET write can also be JSON constructors: `{"a" : $x}`, `[1, 2]`.
+- Without SET TTL a new row takes the table default and an existing one keeps its expiry. A zero or
+  negative TTL means that the row never expires. The last SET TTL of an UPDATE wins.
+- A statement is stored as one change. When it is refused or cannot be stored, no row changes.
+- PrepareStatement checks a statement against the table without running it.
+- Not supported, `400 InvalidParameter`: the ADD, PUT, REMOVE and JSON MERGE clauses of UPDATE,
+  array steps in a SET path, the whole row (`$alias`) as a value, and aggregates in RETURNING.
 
 ## Native driver protocol
 
@@ -137,7 +176,7 @@ protocol is not served.
 | `get` | `GET` | |
 | `put` | `PUT`, `PUT_IF_ABSENT`, `PUT_IF_PRESENT`, `PUT_IF_VERSION` | TTL in days or hours, `setUseTableDefaultTTL`, `setExactMatch`, `setReturnRow` |
 | `delete` | `DELETE`, `DELETE_IF_VERSION` | |
-| `prepare`, `query`, `queryIterable` | `PREPARE`, `QUERY` | the SELECT subset below, with bound `$variables` and `setLimit` paging |
+| `prepare`, `query`, `queryIterable` | `PREPARE`, `QUERY` | the [SQL subset](#sql-subset) above, with bound `$variables`, and `setLimit` paging for SELECT |
 | `writeMultiple` | `WRITE_MULTIPLE` | puts and deletes on one shard key, atomic, see below |
 | `multiDelete` | `MULTI_DELETE` | partial primary key, optional `FieldRange`, `setMaxWriteKB` with a continuation key |
 | `getTableUsage` | `GET_TABLE_USAGE` | zero usage records, one per minute, see below |
@@ -251,6 +290,19 @@ and may differ from the real service:
   product or negation outside the LONG range widens to NUMBER instead of wrapping; SUM over
   integers does the same. A FLOAT or DOUBLE operand gives a DOUBLE, and a NUMBER operand
   with integer or NUMBER operands gives a NUMBER. Division always gives a DOUBLE.
+- INSERT, UPSERT, UPDATE and DELETE follow the Oracle NoSQL SQL reference and the open-source
+  [oracle/nosql](https://github.com/oracle/nosql) engine, which the OCI sources do not confirm for
+  the REST API. Beyond those:
+    - Values are checked as UpdateRow checks them, where the real engine casts some of them.
+    - Such a statement returns every result at once, ignores `limit` and never sends
+      `opc-next-page`. A `page` sent with it is `400`, because running it again would write again.
+    - DELETE is atomic. The real service may keep part of a large DELETE that fails.
+    - A SET path that reaches an array is `400`; the real engine updates inside the array.
+    - Arithmetic on something that is not a number, and division by zero, are `400` in a statement
+      that writes, where a SELECT gives null.
+    - An INSERT, UPSERT or DELETE usage counts the rows read and written; an UPDATE counts at least
+      one read. An INSERT that finds its key taken is one read and no write.
+    - Error messages are floci-oci's own.
 - DeleteWorkRequest on a finished work request is `409 Conflict`. Every emulated work request
   is finished, so a cancel always reports that.
 - A PrepareStatement result is the statement text, base64-encoded; `queryPlan` is not
