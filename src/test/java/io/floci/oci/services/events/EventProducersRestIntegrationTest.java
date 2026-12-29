@@ -46,6 +46,17 @@ class EventProducersRestIntegrationTest {
         assertDelivered("virtualnetwork.createvcn", "virtualnetwork.deletevcn");
     }
 
+    @Test
+    void identity() {
+        String policy = post("/20160918/policies", Map.of("compartmentId", compartment, "name",
+                "itproducers" + System.nanoTime(), "description", "events",
+                "statements", List.of("Allow group Administrators to manage all-resources in tenancy")))
+                .getString("id");
+        given().when().delete("/20160918/policies/" + policy).then().statusCode(204);
+
+        assertDelivered("identityControlPlane.CreatePolicy", "identityControlPlane.DeletePolicy");
+    }
+
     private static JsonPath post(String path, Map<String, Object> body) {
         return given().contentType("application/json").body(body).when().post(path)
                 .then().statusCode(200).extract().jsonPath();

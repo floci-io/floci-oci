@@ -92,6 +92,7 @@ public class AuthTokenService implements AuthTokenResolver {
         token.setTokenSha256(sha256(value));
         token.setEtag(Etags.newEtag());
         tokens.put(token.getId(), token);
+        identity.events().credential("CreateAuthToken", user, token.getId());
         return new CreatedToken(token, value);
     }
 
@@ -105,6 +106,7 @@ public class AuthTokenService implements AuthTokenResolver {
 
     /** UpdateAuthToken: {@code description} is optional, and an empty one is kept as given. */
     public synchronized StoredAuthToken update(String userId, String tokenId, String description, String ifMatch) {
+        StoredUser user = identity.getUser(userId);
         StoredAuthToken current = get(userId, tokenId);
         Etags.checkIfMatch(ifMatch, current.getEtag());
         // Changed on a copy: a save that fails keeps the stored token as it was.
@@ -114,13 +116,16 @@ public class AuthTokenService implements AuthTokenResolver {
         }
         token.setEtag(Etags.newEtag());
         tokens.put(tokenId, token);
+        identity.events().credential("UpdateAuthToken", user, tokenId);
         return token;
     }
 
     public synchronized void delete(String userId, String tokenId, String ifMatch) {
+        StoredUser user = identity.getUser(userId);
         StoredAuthToken token = get(userId, tokenId);
         Etags.checkIfMatch(ifMatch, token.getEtag());
         tokens.delete(tokenId);
+        identity.events().credential("DeleteAuthToken", user, tokenId);
     }
 
     /** Removes every token of a deleted user, so its password stops working. */

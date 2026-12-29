@@ -54,6 +54,8 @@ A rule receives events from its own compartment and every child compartment.
 | Networking moves | `com.oraclecloud.virtualnetwork.change<type>compartment` for `internetgateway`, `routetable`, `securitylist`, `networksecuritygroup` and `dhcpoptions` | Always |
 | NAT gateways | `com.oraclecloud.natgateway.createnatgateway`, `updatenatgateway`, `changenatgatewaycompartment` and `deletenatgateway` | Always |
 | Service gateways | `com.oraclecloud.servicegateway.createservicegateway`, `updateservicegateway`, `changeservicegatewaycompartment`, `attachserviceid`, `detachserviceid`, and `deleteservicegateway` with `.begin` and `.end` | Always |
+| Identity resources | `com.oraclecloud.identityControlPlane.CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `UpdateGroup`, `DeleteGroup`, `AddUserToGroup`, `RemoveUserFromGroup`, `CreatePolicy`, `UpdatePolicy` and `DeletePolicy` | Always |
+| Identity credentials | `com.oraclecloud.identityControlPlane.UploadApiKey`, `DeleteApiKey`, and `Create`, `Update` and `Delete` of `AuthToken` and `CustomerSecretKey` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -82,6 +84,12 @@ Oracle's reference lists no event for moving a VCN, a subnet or a DRG to another
 changing the rules of a network security group, so there is none. The defaults that CreateVcn makes and
 DeleteVcn removes have no events of their own (inferred). `availabilityDomain` is `all` for a resource of
 the whole region (inferred).
+
+Oracle's table spells the identity types `identityControlPlane` and some of its examples
+`identitycontrolplane`. floci-oci sends the table's spelling, and conditions are case-sensitive. A
+membership event names the group and a credential event the user, with the OCID or id of the
+membership or credential as `resourceId`. The `actor*` and host details in Oracle's examples come
+from an identity domain and are left out. Compartments have no events in Oracle's reference.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -138,5 +146,5 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage, Compute, Block Volume and Networking emit events today. Delivery has no
-retries and no dead-letter handling.
+Only Object Storage, Compute, Block Volume, Networking and Identity emit events today. Delivery
+has no retries and no dead-letter handling.
