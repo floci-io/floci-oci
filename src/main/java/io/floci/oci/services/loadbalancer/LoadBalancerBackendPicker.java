@@ -44,6 +44,15 @@ final class LoadBalancerBackendPicker {
         });
     }
 
+    /**
+     * Whether a backend still takes the requests of a session kept on it. A drained one does: "The
+     * Load Balancer service considers a server marked drain available for existing persisted
+     * sessions" (https://docs.oracle.com/en-us/iaas/Content/Balance/Reference/sessionpersistence.htm).
+     */
+    static boolean keepsSessions(StoredBackend backend, Predicate<StoredBackend> healthy) {
+        return !backend.isOffline() && healthy.test(backend);
+    }
+
     /** The backends that may take a new connection: the primaries, or the backups when no primary can. */
     static List<StoredBackend> candidates(Collection<StoredBackend> backends, Predicate<StoredBackend> healthy) {
         List<StoredBackend> primaries = new ArrayList<>();

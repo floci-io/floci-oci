@@ -24,19 +24,28 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
@@ -50,7 +59,8 @@ import static org.mockito.Mockito.doReturn;
 /**
  * The data plane with {@code mock=false}, against in-process backends: an HTTP listener forwards
  * by round robin, a TCP listener relays bytes, an offline backend is skipped and health turns OK
- * and then CRITICAL once a backend stops. Needs no Docker.
+ * and then CRITICAL once a backend stops. WebSockets are tunnelled until either side or the
+ * listener goes, and session cookies keep a client on its backend. Needs no Docker.
  */
 @QuarkusTest
 @TestProfile(LoadBalancerDataPlaneTest.LiveDataPlaneProfile.class)
@@ -555,6 +565,472 @@ class LoadBalancerDataPlaneTest {
                 mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
             } finally {
                 moveBackend.stop(0);
+            }
+        }
+    }
+
+    // ── WebSocket ──────────────────────────────────────────────────────────────
+
+    private static final String HANDSHAKE = "Connection: keep-alive, Upgrade, X-Client-Hop\r\nUpgrade: websocket\r\n"
+            + "X-Client-Hop: secret\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    private static final int BURST = 8 * 1024 * 1024;
+
+    /**
+     * A raw backend, one request per connection. {@code /chat} speaks WebSocket and answers one short
+     * text message with "echo:" and that message. {@code /ws} switches protocols, sends "hello" in the same
+     * write and echoes; {@code /burst} switches, sends {@link #BURST} bytes and closes; {@code /refuse}
+     * answers 403; {@code /silent} never answers; anything else is 200 with the backend's name.
+     */
+    private static final class RawBackend implements AutoCloseable {
+        private final ServerSocket server = new ServerSocket(0);
+        private final String name;
+        private final AtomicInteger open = new AtomicInteger();
+        private volatile String setCookies = "";
+        private volatile String lastHead = "";
+
+        private RawBackend(String name) throws IOException {
+            this.name = name;
+            Thread acceptor = new Thread(this::acceptLoop, "lb-test-raw");
+            acceptor.setDaemon(true);
+            acceptor.start();
+        }
+
+        private int port() {
+            return server.getLocalPort();
+        }
+
+        private void acceptLoop() {
+            while (!server.isClosed()) {
+                try {
+                    Socket socket = server.accept();
+                    Thread worker = new Thread(() -> serve(socket), "lb-test-raw-conn");
+                    worker.setDaemon(true);
+                    worker.start();
+                } catch (IOException ignored) {
+                    // The server socket was closed by the test: the loop ends.
+                }
+            }
+        }
+
+        private void serve(Socket socket) {
+            try (socket; InputStream in = socket.getInputStream(); OutputStream out = socket.getOutputStream()) {
+                String head = readHead(in);
+                if (head.isEmpty()) {
+                    return;
+                }
+                lastHead = head;
+                open.incrementAndGet();
+                try {
+                    answer(head.split(" ")[1], in, out);
+                } finally {
+                    open.decrementAndGet();
+                }
+            } catch (IOException ignored) {
+                // The load balancer closed the connection, which is what several tests wait for.
+            }
+        }
+
+        private void answer(String path, InputStream in, OutputStream out) throws IOException {
+            String switching = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                    + "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n" + setCookies + "\r\n";
+            switch (path) {
+                case "/ws" -> {
+                    out.write((switching + "hello").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    in.transferTo(out);
+                }
+                case "/chat" -> {
+                    String key = lastHead.lines().filter(line -> line.toLowerCase(Locale.ROOT)
+                            .startsWith("sec-websocket-key:")).findFirst().orElseThrow().split(":", 2)[1].trim();
+                    out.write(switching.replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", accept(key))
+                            .getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    int length = in.readNBytes(2)[1] & 0x7f;
+                    byte[] mask = in.readNBytes(4);
+                    byte[] text = in.readNBytes(length);
+                    for (int i = 0; i < length; i++) {
+                        text[i] ^= mask[i % 4];
+                    }
+                    byte[] reply = ("echo:" + new String(text, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+                    out.write(new byte[] {(byte) 0x81, (byte) reply.length});
+                    out.write(reply);
+                    out.flush();
+                    in.transferTo(OutputStream.nullOutputStream());
+                }
+                case "/burst" -> {
+                    out.write(switching.getBytes(StandardCharsets.UTF_8));
+                    out.write(new byte[BURST]);
+                    out.flush();
+                }
+                case "/silent" -> in.transferTo(OutputStream.nullOutputStream());
+                case "/refuse" -> out.write(("HTTP/1.1 403 Forbidden\r\nX-Why: origin\r\nContent-Length: 6\r\n\r\n"
+                        + "denied").getBytes(StandardCharsets.UTF_8));
+                default -> out.write(("HTTP/1.1 200 OK\r\nConnection: close\r\n" + setCookies + "Content-Length: "
+                        + name.length() + "\r\n\r\n" + name).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        private static String accept(String key) {
+            try {
+                return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
+                        .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.UTF_8)));
+            } catch (GeneralSecurityException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    private String createHttpLoadBalancer(String policy, Map<String, Object> persistence, Integer idleTimeout,
+                                          RawBackend... backends) {
+        Map<String, Object> listener = new HashMap<>(Map.of("defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP"));
+        if (idleTimeout != null) {
+            listener.put("connectionConfiguration", Map.of("idleTimeout", idleTimeout));
+        }
+        String lbId = createLoadBalancer("lb-raw", Map.of("web", backendSet(policy, persistence, backends)),
+                Map.of("http", listener));
+        int port = dataPlane.hostPort(lbId, "http").orElseThrow();
+        await().atMost(WAIT).until(() -> {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        });
+        return lbId;
+    }
+
+    private static Map<String, Object> backendSet(String policy, Map<String, Object> persistence,
+                                                  RawBackend... backends) {
+        Map<String, Object> set = new HashMap<>(persistence);
+        set.put("policy", policy);
+        set.put("healthChecker", checker("TCP", null, 1000));
+        set.put("backends", List.of(backends).stream().map(backend -> backendDetails(backend.port())).toList());
+        return set;
+    }
+
+    private static void updateBackend(String lbId, RawBackend backend, boolean drain, boolean offline) {
+        mutate("PUT", "/loadBalancers/" + lbId + "/backendSets/web/backends/127.0.0.1%3A" + backend.port(),
+                Map.of("weight", 1, "backup", false, "drain", drain, "offline", offline));
+    }
+
+    private Socket upgrade(String lbId, String path, String headers) throws IOException {
+        Socket socket = new Socket();
+        socket.connect(new InetSocketAddress("127.0.0.1", dataPlane.hostPort(lbId, "http").orElseThrow()), 2000);
+        socket.setSoTimeout(10_000);
+        socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + HANDSHAKE + headers
+                + "\r\n").getBytes(StandardCharsets.UTF_8));
+        socket.getOutputStream().flush();
+        return socket;
+    }
+
+    /** A WebSocket through the listener that has already read the backend's "hello". */
+    private Socket openWebSocket(String lbId) throws IOException {
+        Socket socket = upgrade(lbId, "/ws", "");
+        assertTrue(readHead(socket.getInputStream()).startsWith("HTTP/1.1 101 "));
+        assertEquals("hello", read(socket, 5));
+        return socket;
+    }
+
+    private static String read(Socket socket, int length) throws IOException {
+        return new String(socket.getInputStream().readNBytes(length), StandardCharsets.UTF_8);
+    }
+
+    private static void assertClosed(Socket socket, RawBackend backend) throws IOException {
+        try {
+            assertEquals(-1, socket.getInputStream().read(), "the client's connection is closed");
+        } catch (SocketTimeoutException e) {
+            fail("the client's connection is still open");
+        } catch (SocketException ignored) {
+            // A reset closes the connection as well.
+        }
+        await().atMost(WAIT).until(() -> backend.open.get() == 0);
+    }
+
+    @Test
+    @Order(11)
+    void aWebSocketClientTalksToItsBackendThroughAnHttpListener() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, backend);
+            CompletableFuture<String> reply = new CompletableFuture<>();
+            WebSocket socket = client.newWebSocketBuilder().buildAsync(
+                    URI.create("ws://127.0.0.1:" + dataPlane.hostPort(lbId, "http").orElseThrow() + "/chat"),
+                    new WebSocket.Listener() {
+                        @Override
+                        public CompletionStage<?> onText(WebSocket from, CharSequence data, boolean last) {
+                            reply.complete(data.toString());
+                            return null;
+                        }
+                    }).get(10, TimeUnit.SECONDS);
+            socket.sendText("ping", true).get(5, TimeUnit.SECONDS);
+            assertEquals("echo:ping", reply.get(10, TimeUnit.SECONDS));
+            socket.abort();
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(12)
+    void aTunnelKeepsTheBytesOfTheHandshakeAndClosesWithEitherSide() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, backend);
+            try (Socket socket = openWebSocket(lbId)) {
+                String head = backend.lastHead.toLowerCase(Locale.ROOT);
+                assertTrue(head.contains("\r\nconnection: upgrade\r\n"), head);
+                assertTrue(head.contains("\r\nupgrade: websocket\r\n"), head);
+                assertTrue(head.contains("\r\nsec-websocket-key: "), head);
+                assertTrue(head.contains("\r\nx-forwarded-for: 127.0.0.1\r\n"), head);
+                assertFalse(head.contains("x-client-hop"), head);
+
+                socket.getOutputStream().write("ping".getBytes(StandardCharsets.UTF_8));
+                assertEquals("ping", read(socket, 4));
+                assertEquals(1, backend.open.get());
+            }
+            await().atMost(WAIT).until(() -> backend.open.get() == 0);
+
+            for (int i = 0; i < 20; i++) {
+                try (Socket socket = upgrade(lbId, "/burst", "")) {
+                    assertTrue(readHead(socket.getInputStream()).startsWith("HTTP/1.1 101 "));
+                    Thread.sleep(20);
+                    assertEquals(BURST, socket.getInputStream().readNBytes(BURST).length,
+                            "a slow client still gets all the backend sent before it closed");
+                    assertClosed(socket, backend);
+                }
+            }
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(13)
+    void aRefusedUpgradeIsRelayedAndLeavesTheConnectionUsable() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, backend);
+            try (Socket socket = upgrade(lbId, "/refuse", "")) {
+                String head = readHead(socket.getInputStream());
+                assertTrue(head.startsWith("HTTP/1.1 403 "), head);
+                assertTrue(head.toLowerCase(Locale.ROOT).contains("x-why: origin"), head);
+                assertEquals("denied", read(socket, 6));
+                socket.getOutputStream().write("GET / HTTP/1.1\r\nHost: a\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                assertTrue(readHead(socket.getInputStream()).startsWith("HTTP/1.1 200 "));
+            }
+            await().atMost(WAIT).until(() -> backend.open.get() == 0);
+
+            String plain = rawGetHead(dataPlane.hostPort(lbId, "http").orElseThrow(),
+                    "Connection: Upgrade\r\nUpgrade: h2c-something\r\n");
+            assertTrue(plain.startsWith("HTTP/1.1 200 "), plain);
+            assertFalse(backend.lastHead.toLowerCase(Locale.ROOT).contains("upgrade"), backend.lastHead);
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(14)
+    void aTunnelClosesWhenWhatItRunsThroughIsChangedOrDeleted() throws Exception {
+        try (RawBackend a = new RawBackend("a"); RawBackend b = new RawBackend("b")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, a);
+            try (Socket socket = openWebSocket(lbId)) {
+                mutate("POST", "/loadBalancers/" + lbId + "/backendSets/web/backends", backendDetails(b.port()));
+                updateBackend(lbId, a, true, false);
+                socket.getOutputStream().write("kept".getBytes(StandardCharsets.UTF_8));
+                assertEquals("kept", read(socket, 4), "another backend and a drain leave the tunnel alone");
+                updateBackend(lbId, a, false, true);
+                assertClosed(socket, a);
+            }
+            mutate("PUT", "/loadBalancers/" + lbId + "/backendSets/web", backendSet("ROUND_ROBIN", Map.of(), a));
+            await().atMost(WAIT).until(() -> "OK".equals(backendHealth(lbId, "web", a.port(), "status")));
+            try (Socket socket = openWebSocket(lbId)) {
+                mutate("PUT", "/loadBalancers/" + lbId + "/backendSets/web", backendSet("IP_HASH", Map.of(), a));
+                assertClosed(socket, a);
+            }
+            try (Socket socket = openWebSocket(lbId); Socket pending = upgrade(lbId, "/silent", "")) {
+                await().atMost(WAIT).until(() -> a.open.get() == 2);
+                mutate("DELETE", "/loadBalancers/" + lbId + "/listeners/http", Map.of());
+                assertClosed(socket, a);
+                assertClosed(pending, a);
+            }
+            mutate("POST", "/loadBalancers/" + lbId + "/listeners", Map.of("name", "http",
+                    "defaultBackendSetName", "web", "port", 80, "protocol", "HTTP"));
+            await().atMost(WAIT).ignoreExceptions().until(() -> "a".equals(send(lbId, "").body()));
+            try (Socket socket = openWebSocket(lbId)) {
+                mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+                assertClosed(socket, a);
+            }
+        }
+    }
+
+    @Test
+    @Order(15)
+    void aTunnelClosesWhenOneDirectionIsIdleForTheListenersTimeout() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), 2, backend);
+            try (Socket socket = openWebSocket(lbId)) {
+                for (int i = 0; i < 6; i++) {
+                    Thread.sleep(500);
+                    socket.getOutputStream().write("beat".getBytes(StandardCharsets.UTF_8));
+                    assertEquals("beat", read(socket, 4), "traffic both ways keeps it open past the timeout");
+                }
+                long quiet = System.nanoTime();
+                assertClosed(socket, backend);
+                assertTrue(System.nanoTime() - quiet >= Duration.ofMillis(1500).toNanos());
+            }
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(16)
+    void anOpenTunnelCountsAsAConnectionOfItsBackend() throws Exception {
+        try (RawBackend a = new RawBackend("a"); RawBackend b = new RawBackend("b")) {
+            String lbId = createHttpLoadBalancer("LEAST_CONNECTIONS", Map.of(), null, a, b);
+            Socket socket = openWebSocket(lbId);
+            RawBackend busy = a.open.get() == 1 ? a : b;
+            RawBackend idle = busy == a ? b : a;
+            for (int i = 0; i < 6; i++) {
+                assertEquals(idle.name, send(lbId, "").body());
+            }
+            socket.close();
+            await().atMost(WAIT).until(() -> busy.name.equals(send(lbId, "").body()));
+            for (int i = 0; i < 4; i++) {
+                try (Socket refused = upgrade(lbId, "/refuse", "")) {
+                    assertTrue(readHead(refused.getInputStream()).startsWith("HTTP/1.1 403 "));
+                }
+            }
+            await().atMost(WAIT).until(() -> {
+                Set<String> seen = new HashSet<>();
+                for (int i = 0; i < 4; i++) {
+                    seen.add(send(lbId, "").body());
+                }
+                return seen.size() == 2;
+            });
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    // ── Session persistence ────────────────────────────────────────────────────
+
+    private HttpResponse<String> send(String lbId, String cookie) throws IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                + dataPlane.hostPort(lbId, "http").orElseThrow() + "/")).timeout(Duration.ofSeconds(5));
+        if (!cookie.isEmpty()) {
+            request.header("Cookie", cookie);
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String routeCookie(HttpResponse<String> response, String name) {
+        return response.headers().allValues("Set-Cookie").stream().filter(cookie -> cookie.startsWith(name + "="))
+                .map(cookie -> cookie.split(";")[0]).findFirst().orElse(null);
+    }
+
+    private Set<String> bodies(String lbId, String cookie) throws IOException, InterruptedException {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 6; i++) {
+            HttpResponse<String> response = send(lbId, cookie);
+            seen.add(response.statusCode() + ":" + response.body());
+        }
+        return seen;
+    }
+
+    @Test
+    @Order(17)
+    void aLoadBalancerCookieKeepsTheClientOnItsBackend() throws Exception {
+        try (RawBackend a = new RawBackend("a"); RawBackend b = new RawBackend("b")) {
+            a.setCookies = "Set-Cookie: one=1\r\nSet-Cookie: two=2\r\n";
+            b.setCookies = a.setCookies;
+            Map<String, Object> own = Map.of("lbCookieSessionPersistenceConfiguration",
+                    Map.of("cookieName", "X-Oracle-OCI-lb", "maxAgeInSeconds", 60));
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", own, null, a, b);
+
+            HttpResponse<String> first = send(lbId, "");
+            assertEquals(3, first.headers().allValues("Set-Cookie").size(), "the backend's cookies are kept");
+            String cookie = routeCookie(first, "X-Oracle-OCI-lb");
+            RawBackend mine = first.body().equals("a") ? a : b;
+            RawBackend other = mine == a ? b : a;
+            assertEquals(Set.of("200:" + mine.name), bodies(lbId, "x=y; " + cookie));
+            assertEquals(Set.of("200:a", "200:b"), bodies(lbId, ""), "clients without it follow the policy");
+            assertEquals(Set.of("200:a", "200:b"), bodies(lbId, "X-Oracle-OCI-lb=127.0.0.1:" + mine.port()));
+
+            for (int i = 0; i < 3; i++) {
+                try (Socket socket = upgrade(lbId, "/ws", "Cookie: " + cookie + "\r\n")) {
+                    assertTrue(readHead(socket.getInputStream()).contains("X-Oracle-OCI-lb="));
+                    assertEquals(1, mine.open.get(), "a WebSocket goes to the session's backend");
+                }
+                await().atMost(WAIT).until(() -> mine.open.get() == 0);
+            }
+
+            updateBackend(lbId, mine, true, false);
+            assertEquals(Set.of("200:" + mine.name), bodies(lbId, cookie), "a drained backend keeps its sessions");
+            assertEquals(Set.of("200:" + other.name), bodies(lbId, ""));
+            updateBackend(lbId, mine, false, true);
+            assertEquals(Set.of("200:" + other.name), bodies(lbId, cookie), "falls back to the policy");
+
+            mutate("PUT", "/loadBalancers/" + lbId + "/backendSets/web", backendSet("ROUND_ROBIN", Map.of(), a, b));
+            assertEquals(Set.of("200:a", "200:b"), bodies(lbId, cookie), "clearing the configuration ends stickiness");
+            assertNull(routeCookie(send(lbId, ""), "X-Oracle-OCI-lb"));
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(18)
+    void anApplicationCookieKeepsTheClientOnItsBackendAndDisableFallbackFails() throws Exception {
+        try (RawBackend a = new RawBackend("a"); RawBackend b = new RawBackend("b")) {
+            Map<String, Object> application = Map.of("sessionPersistenceConfiguration",
+                    Map.of("cookieName", "JSESSIONID", "disableFallback", true));
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", application, null, a, b);
+            String route = LoadBalancerSessionCookies.DEFAULT_COOKIE_NAME;
+            assertNull(routeCookie(send(lbId, ""), route), "no backend cookie, no session");
+
+            a.setCookies = "Set-Cookie: JSESSIONID=1; Path=/\r\n";
+            b.setCookies = a.setCookies;
+            HttpResponse<String> first = send(lbId, "");
+            RawBackend mine = first.body().equals("a") ? a : b;
+            RawBackend other = mine == a ? b : a;
+            String cookie = "JSESSIONID=1; " + routeCookie(first, route);
+            assertEquals(Set.of("200:" + mine.name), bodies(lbId, cookie));
+            assertEquals(Set.of("200:a", "200:b"), bodies(lbId, "JSESSIONID=1; " + route + "=tampered"));
+
+            updateBackend(lbId, mine, false, true);
+            assertEquals(Set.of("502:"), bodies(lbId, cookie), "offline and no fallback");
+            assertEquals(Set.of("200:" + other.name), bodies(lbId, ""), "without the cookie the policy decides");
+            mutate("DELETE", "/loadBalancers/" + lbId + "/backendSets/web/backends/127.0.0.1%3A" + mine.port(),
+                    Map.of());
+            assertEquals(Set.of("502:"), bodies(lbId, cookie), "removed and no fallback");
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(19)
+    void aFailedHealthCheckEndsTheSessionsOfABackend() throws Exception {
+        try (RawBackend a = new RawBackend("a"); RawBackend b = new RawBackend("b")) {
+            Map<String, Object> own = Map.of("lbCookieSessionPersistenceConfiguration", Map.of());
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", own, null, a, b);
+            HttpResponse<String> first = send(lbId, "");
+            String cookie = routeCookie(first, LoadBalancerSessionCookies.DEFAULT_COOKIE_NAME);
+            RawBackend mine = first.body().equals("a") ? a : b;
+            mine.close();
+            await().atMost(WAIT).until(() -> "CRITICAL".equals(backendHealth(lbId, "web", mine.port(), "status")));
+            assertEquals(Set.of("200:" + (mine == a ? "b" : "a")), bodies(lbId, cookie));
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(20)
+    void aStateResetClosesTunnels() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, backend);
+            try (Socket socket = openWebSocket(lbId)) {
+                service.clear();
+                assertClosed(socket, backend);
             }
         }
     }

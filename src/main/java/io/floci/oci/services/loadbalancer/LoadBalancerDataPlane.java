@@ -14,6 +14,8 @@ import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
@@ -31,11 +33,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -44,15 +48,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The Load Balancer data plane: every listener binds a host port of its own from
  * {@code floci-oci.services.loadbalancer.listener-base-port}..{@code listener-max-port}, since the
  * wire {@code ipAddresses} carries no port and many load balancers may each listen on 80. An
  * HTTP or HTTP2 listener proxies each request, a TCP listener relays each connection, to a
- * backend of its default backend set picked by {@link LoadBalancerBackendPicker}. A GRPC listener
- * binds nothing. The bound port is logged; a listener keeps it across updates and, with persistent
+ * backend of its default backend set picked by {@link LoadBalancerBackendPicker}, or the one the
+ * client's session is kept on ({@link LoadBalancerSessionCookies}). An HTTP or HTTP2 listener also
+ * passes WebSocket handshakes on and tunnels the connection ({@link LoadBalancerTunnel}). A GRPC
+ * listener binds nothing. The bound port is logged; a listener keeps it across updates and, with persistent
  * storage, across restarts when it is still free.
  *
  * <p>Driver only: the service decides whether the data plane runs at all.
@@ -70,6 +78,8 @@ public class LoadBalancerDataPlane {
     static final int DEFAULT_TCP_IDLE_TIMEOUT_SECONDS = 300;
     private static final int MAX_BIND_ATTEMPTS = 5;
     private static final int BACKEND_CONNECT_TIMEOUT_MILLIS = 10_000;
+    /** WebSockets open to one backend at a time. They hold their connection, so requests have a pool apart. */
+    private static final int MAX_TUNNELS_PER_BACKEND = 10_000;
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -80,8 +90,10 @@ public class LoadBalancerDataPlane {
     private final Map<String, AtomicLong> sequences = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> connections = new ConcurrentHashMap<>();
     private final Set<String> unservedWarned = ConcurrentHashMap.newKeySet();
+    private final LoadBalancerSessionCookies sessionCookies = new LoadBalancerSessionCookies();
     private final Object clientLock = new Object();
     private HttpClient proxyClient;
+    private HttpClient tunnelClient;
     private NetClient tcpClient;
     private volatile Consumer<MovedHostPort> hostPortMoved = ignored -> { };
 
@@ -110,8 +122,30 @@ public class LoadBalancerDataPlane {
     }
 
     /** What a listener forwards to, swapped whole on every change of its load balancer. */
-    record Route(String loadBalancerId, String listenerName, int listenerPort, StoredBackendSet backendSet,
-                 boolean requestIdEnabled, String requestIdHeader) {
+    record Route(String loadBalancerId, String listenerName, int listenerPort, int idleTimeoutSeconds,
+                 StoredBackendSet backendSet, boolean requestIdEnabled, String requestIdHeader) {
+
+        /**
+         * Whether a connection opened to {@code backendName} under this route may stay open under
+         * {@code current}: the listener and its backend set are configured as they were, and the
+         * backend is still there and not offline. Other backends may come and go, and a drained
+         * one only stops taking new connections.
+         */
+        boolean keepsConnectionTo(Route current, String backendName) {
+            StoredBackend backend = current.backendSet.getBackends().get(backendName);
+            return backend != null && !backend.isOffline()
+                    && listenerPort == current.listenerPort
+                    && idleTimeoutSeconds == current.idleTimeoutSeconds
+                    && requestIdEnabled == current.requestIdEnabled
+                    && Objects.equals(requestIdHeader, current.requestIdHeader)
+                    && settings(backendSet).equals(settings(current.backendSet));
+        }
+
+        private static Map<String, Object> settings(StoredBackendSet set) {
+            Map<String, Object> settings = set.toWire();
+            settings.remove("backends");
+            return settings;
+        }
     }
 
     private static final class ListenerRuntime {
@@ -129,7 +163,9 @@ public class LoadBalancerDataPlane {
         private NetServer netServer;
         private long generation;
         private int attempts;
-        private boolean closed;
+        private volatile boolean closed;
+        /** The WebSockets through this listener, those still in their handshake included. */
+        private final Set<LoadBalancerTunnel> tunnels = ConcurrentHashMap.newKeySet();
 
         private ListenerRuntime(String key, StoredLoadBalancer lb, String name) {
             this.key = key;
@@ -163,7 +199,7 @@ public class LoadBalancerDataPlane {
                 keep.add(key);
                 boolean tcp = "TCP".equals(listener.getProtocol());
                 int idleTimeout = idleTimeoutSeconds(listener, tcp);
-                Route route = route(lb, listener);
+                Route route = route(lb, listener, idleTimeout);
                 ListenerRuntime runtime = listeners.get(key);
                 if (runtime == null) {
                     runtime = new ListenerRuntime(key, lb, listener.getName());
@@ -176,6 +212,7 @@ public class LoadBalancerDataPlane {
                     start(runtime);
                 } else {
                     runtime.route = route;
+                    closeTunnels(runtime, tunnel -> !tunnel.servedBy(route));
                     if (runtime.tcp != tcp || runtime.idleTimeoutSeconds != idleTimeout) {
                         runtime.tcp = tcp;
                         runtime.idleTimeoutSeconds = idleTimeout;
@@ -222,6 +259,10 @@ public class LoadBalancerDataPlane {
             if (proxyClient != null) {
                 proxyClient.close();
                 proxyClient = null;
+            }
+            if (tunnelClient != null) {
+                tunnelClient.close();
+                tunnelClient = null;
             }
             if (tcpClient != null) {
                 tcpClient.close();
@@ -379,7 +420,16 @@ public class LoadBalancerDataPlane {
                 String.valueOf(port));
     }
 
+    private static void closeTunnels(ListenerRuntime runtime, Predicate<LoadBalancerTunnel> which) {
+        for (LoadBalancerTunnel tunnel : runtime.tunnels) {
+            if (which.test(tunnel)) {
+                tunnel.close();
+            }
+        }
+    }
+
     private static Future<Void> closeServers(ListenerRuntime runtime) {
+        closeTunnels(runtime, tunnel -> true);
         List<Future<Void>> closing = new ArrayList<>();
         if (runtime.httpServer != null) {
             closing.add(runtime.httpServer.close());
@@ -394,9 +444,9 @@ public class LoadBalancerDataPlane {
 
     // ── Routing ────────────────────────────────────────────────────────────────
 
-    private static Route route(StoredLoadBalancer lb, StoredListener listener) {
+    private static Route route(StoredLoadBalancer lb, StoredListener listener, int idleTimeoutSeconds) {
         StoredBackendSet set = lb.getBackendSets().get(listener.getDefaultBackendSetName());
-        return new Route(lb.getId(), listener.getName(), listener.getPort(),
+        return new Route(lb.getId(), listener.getName(), listener.getPort(), idleTimeoutSeconds,
                 set == null ? new StoredBackendSet() : new StoredBackendSet(set),
                 lb.isRequestIdEnabled(), lb.getRequestIdHeader());
     }
@@ -410,15 +460,29 @@ public class LoadBalancerDataPlane {
         return tcp ? DEFAULT_TCP_IDLE_TIMEOUT_SECONDS : DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS;
     }
 
-    /** The backend for a new connection, with its connection counted until {@code release} runs. */
-    private Optional<Pick> pick(Route route, String clientIp) {
+    /**
+     * The backend for a new connection, with its connection counted until {@code release} runs: the
+     * one the client's session is kept on while it is available, otherwise one by the policy, or
+     * none when the backend set disables that fallback.
+     */
+    private Optional<Pick> pick(Route route, String clientIp, List<String> cookieHeaders) {
         StoredBackendSet set = route.backendSet();
         String setKey = route.loadBalancerId() + "/" + set.getName();
+        Predicate<StoredBackend> healthy =
+                backend -> healthChecker.healthy(route.loadBalancerId(), set.getName(), backend.name());
+        Optional<LoadBalancerSessionCookies.Session> session =
+                sessionCookies.session(route.loadBalancerId(), set, cookieHeaders);
+        if (session.isPresent()) {
+            Optional<StoredBackend> kept = session.get().backend()
+                    .filter(backend -> LoadBalancerBackendPicker.keepsSessions(backend, healthy));
+            if (kept.isPresent() || session.get().disableFallback()) {
+                return kept.map(backend -> new Pick(backend, counter(setKey, backend)));
+            }
+        }
         long sequence = sequences.computeIfAbsent(setKey, ignored -> new AtomicLong()).getAndIncrement();
         String policy = set.getPolicy() == null ? "ROUND_ROBIN" : set.getPolicy();
-        return LoadBalancerBackendPicker.pick(policy, set.getBackends().values(),
-                        backend -> healthChecker.healthy(route.loadBalancerId(), set.getName(), backend.name()),
-                        clientIp, sequence, backend -> counter(setKey, backend).get())
+        return LoadBalancerBackendPicker.pick(policy, set.getBackends().values(), healthy, clientIp, sequence,
+                        backend -> counter(setKey, backend).get())
                 .map(backend -> new Pick(backend, counter(setKey, backend)));
     }
 
@@ -449,17 +513,21 @@ public class LoadBalancerDataPlane {
     private void handleHttp(ListenerRuntime runtime, HttpServerRequest request) {
         Route route = runtime.route;
         String clientIp = hostAddress(request.remoteAddress());
-        Optional<Pick> picked = pick(route, clientIp);
+        Optional<Pick> picked = pick(route, clientIp, request.headers().getAll("Cookie"));
         if (picked.isEmpty()) {
             request.response().setStatusCode(502).end();
             return;
         }
         Pick pick = picked.get();
+        if (LoadBalancerTunnel.isHandshake(request)) {
+            handleUpgrade(runtime, route, request, pick, clientIp);
+            return;
+        }
         request.response().endHandler(ignored -> pick.release());
         request.response().closeHandler(ignored -> pick.release());
         request.pause();
         LoadBalancerBackendAddress.resolve(vertx, pick.backend.getIpAddress())
-                .onSuccess(address -> proxy(request, route, address, pick.backend.getPort(), clientIp))
+                .onSuccess(address -> proxy(request, route, address, pick.backend, clientIp))
                 .onFailure(error -> {
                     LOG.debugv("Load balancer {0} cannot reach backend {1}: {2}", route.loadBalancerId(),
                             pick.backend.name(), error.getMessage());
@@ -468,48 +536,18 @@ public class LoadBalancerDataPlane {
                 });
     }
 
-    private void proxy(HttpServerRequest request, Route route, String address, int port, String clientIp) {
-        String requestId = null;
-        if (route.requestIdEnabled()) {
-            requestId = request.getHeader(route.requestIdHeader());
-            if (requestId == null) {
-                requestId = UUID.randomUUID().toString().replace("-", "");
-            }
-        }
-        String finalRequestId = requestId;
-        RequestOptions options = new RequestOptions()
-                .setHost(address)
-                .setPort(port)
-                .setURI(request.uri())
-                .setMethod(request.method());
-        proxyClient().request(options)
+    private void proxy(HttpServerRequest request, Route route, String address, StoredBackend backend,
+                       String clientIp) {
+        String requestId = requestId(request, route);
+        proxyClient().request(backendRequestOptions(request, address, backend.getPort()))
                 .onSuccess(backendRequest -> {
-                    Set<String> requestHopByHop = hopByHop(request.headers());
-                    request.headers().forEach(entry -> {
-                        if (!requestHopByHop.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
-                            backendRequest.headers().add(entry.getKey(), entry.getValue());
-                        }
-                    });
-                    forwardedHeaders(request, backendRequest.headers(), route, clientIp);
-                    if (finalRequestId != null) {
-                        backendRequest.putHeader(route.requestIdHeader(), finalRequestId);
-                    }
+                    copyRequestHeaders(request, backendRequest.headers(), route, clientIp, requestId);
                     if (!config.services().loadbalancer().backendKeepAlive()) {
                         backendRequest.putHeader("Connection", "close");
                     }
                     backendRequest.response()
-                            .onSuccess(backendResponse -> {
-                                HttpServerResponse response = request.response();
-                                response.setStatusCode(backendResponse.statusCode());
-                                copyResponseHeaders(backendResponse.headers(), response);
-                                if (finalRequestId != null) {
-                                    response.putHeader(route.requestIdHeader(), finalRequestId);
-                                }
-                                if (backendResponse.getHeader("Content-Length") == null) {
-                                    response.setChunked(true);
-                                }
-                                backendResponse.pipeTo(response);
-                            })
+                            .onSuccess(backendResponse -> relayResponse(backendResponse, request.response(), route,
+                                    backend, requestId))
                             .onFailure(error -> {
                                 if (request.response().headWritten()) {
                                     request.connection().close();
@@ -524,6 +562,152 @@ public class LoadBalancerDataPlane {
                     request.resume();
                     request.response().setStatusCode(isTimeout(error) ? 504 : 502).end();
                 });
+    }
+
+    private static RequestOptions backendRequestOptions(HttpServerRequest request, String address, int port) {
+        return new RequestOptions()
+                .setHost(address)
+                .setPort(port)
+                .setURI(request.uri())
+                .setMethod(request.method());
+    }
+
+    private static String requestId(HttpServerRequest request, Route route) {
+        if (!route.requestIdEnabled()) {
+            return null;
+        }
+        String sent = request.getHeader(route.requestIdHeader());
+        return sent != null ? sent : UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static void copyRequestHeaders(HttpServerRequest request, MultiMap headers, Route route, String clientIp,
+                                           String requestId) {
+        Set<String> dropped = hopByHop(request.headers());
+        request.headers().forEach(entry -> {
+            if (!dropped.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+                headers.add(entry.getKey(), entry.getValue());
+            }
+        });
+        forwardedHeaders(request, headers, route, clientIp);
+        if (requestId != null) {
+            headers.set(route.requestIdHeader(), requestId);
+        }
+    }
+
+    private Future<Void> relayResponse(HttpClientResponse backendResponse, HttpServerResponse response, Route route,
+                                       StoredBackend backend, String requestId) {
+        relayHead(backendResponse, response, route, backend, requestId);
+        if (backendResponse.getHeader("Content-Length") == null) {
+            response.setChunked(true);
+        }
+        return backendResponse.pipeTo(response);
+    }
+
+    /** The backend's status and headers, with the load balancer's session cookie next to its cookies. */
+    private void relayHead(HttpClientResponse backendResponse, HttpServerResponse response, Route route,
+                           StoredBackend backend, String requestId) {
+        response.setStatusCode(backendResponse.statusCode());
+        copyResponseHeaders(backendResponse.headers(), response);
+        if (requestId != null) {
+            response.putHeader(route.requestIdHeader(), requestId);
+        }
+        sessionCookies.setCookie(route.loadBalancerId(), route.backendSet(), backend,
+                        backendResponse.headers().getAll("Set-Cookie"), Instant.now())
+                .ifPresent(cookie -> response.headers().add("Set-Cookie", cookie));
+    }
+
+    // ── WebSocket ──────────────────────────────────────────────────────────────
+
+    /** The connection counts against its backend until the WebSocket closes, not only for the handshake. */
+    private void handleUpgrade(ListenerRuntime runtime, Route route, HttpServerRequest request, Pick pick,
+                               String clientIp) {
+        AtomicReference<LoadBalancerTunnel> self = new AtomicReference<>();
+        LoadBalancerTunnel tunnel = new LoadBalancerTunnel(vertx, route, pick.backend.name(), request.connection(),
+                () -> {
+                    pick.release();
+                    runtime.tunnels.remove(self.get());
+                });
+        self.set(tunnel);
+        runtime.tunnels.add(tunnel);
+        request.response().closeHandler(ignored -> tunnel.close());
+        request.pause();
+        if (runtime.closed || !tunnel.servedBy(runtime.route)) {
+            tunnel.close();
+            return;
+        }
+        LoadBalancerBackendAddress.resolve(vertx, pick.backend.getIpAddress())
+                .compose(address -> tunnelClient().request(
+                        backendRequestOptions(request, address, pick.backend.getPort())))
+                .onSuccess(backendRequest -> sendHandshake(tunnel, route, request, backendRequest, pick.backend,
+                        clientIp))
+                .onFailure(error -> refuseUpgrade(tunnel, route, request, pick.backend, error));
+    }
+
+    private void sendHandshake(LoadBalancerTunnel tunnel, Route route, HttpServerRequest request,
+                               HttpClientRequest backendRequest, StoredBackend backend, String clientIp) {
+        tunnel.backend(backendRequest.connection());
+        if (tunnel.isOver()) {
+            return;
+        }
+        String requestId = requestId(request, route);
+        copyRequestHeaders(request, backendRequest.headers(), route, clientIp, requestId);
+        backendRequest.putHeader("Connection", "Upgrade");
+        backendRequest.putHeader("Upgrade", "websocket");
+        backendRequest.exceptionHandler(error -> LOG.debugv(
+                "WebSocket connection of load balancer {0} to backend {1} ended: {2}", route.loadBalancerId(),
+                backend.name(), error.getMessage()));
+        backendRequest.connect()
+                .onSuccess(backendResponse -> {
+                    if (tunnel.isOver()) {
+                        return;
+                    }
+                    if (backendResponse.statusCode() == 101) {
+                        switchProtocols(tunnel, route, request, backendResponse, backend, requestId);
+                        return;
+                    }
+                    request.resume();
+                    relayResponse(backendResponse, request.response(), route, backend, requestId)
+                            .onComplete(outcome -> {
+                                if (outcome.failed()) {
+                                    tunnel.close();
+                                } else {
+                                    tunnel.refused();
+                                }
+                            });
+                })
+                .onFailure(error -> refuseUpgrade(tunnel, route, request, backend, error));
+    }
+
+    private void switchProtocols(LoadBalancerTunnel tunnel, Route route, HttpServerRequest request,
+                                 HttpClientResponse backendResponse, StoredBackend backend, String requestId) {
+        NetSocket backendSocket = backendResponse.netSocket();
+        backendSocket.pause();
+        relayHead(backendResponse, request.response(), route, backend, requestId);
+        request.response().putHeader("Connection", "Upgrade");
+        request.response().putHeader("Upgrade", "websocket");
+        request.toNetSocket()
+                .onSuccess(clientSocket -> {
+                    clientSocket.pause();
+                    tunnel.join(clientSocket, backendSocket);
+                })
+                .onFailure(error -> {
+                    LOG.debugv("Load balancer {0} lost the client of a WebSocket to {1}: {2}",
+                            route.loadBalancerId(), backend.name(), error.getMessage());
+                    tunnel.close();
+                });
+    }
+
+    /** The backend could not be reached, or closed the connection without an answer. */
+    private static void refuseUpgrade(LoadBalancerTunnel tunnel, Route route, HttpServerRequest request,
+                                      StoredBackend backend, Throwable error) {
+        LOG.debugv("Load balancer {0} cannot open a WebSocket to backend {1}: {2}", route.loadBalancerId(),
+                backend.name(), error.getMessage());
+        if (tunnel.isOver()) {
+            return;
+        }
+        tunnel.refused();
+        request.resume();
+        request.response().setStatusCode(isTimeout(error) ? 504 : 502).end();
     }
 
     /**
@@ -587,7 +771,7 @@ public class LoadBalancerDataPlane {
     private void handleTcp(ListenerRuntime runtime, NetSocket socket) {
         socket.pause();
         Route route = runtime.route;
-        Optional<Pick> picked = pick(route, hostAddress(socket.remoteAddress()));
+        Optional<Pick> picked = pick(route, hostAddress(socket.remoteAddress()), List.of());
         if (picked.isEmpty()) {
             socket.close();
             return;
@@ -644,6 +828,18 @@ public class LoadBalancerDataPlane {
                     new PoolOptions().setHttp1MaxSize(100));
         }
         return proxyClient;
+    }
+
+    private HttpClient tunnelClient() {
+        synchronized (clientLock) {
+            if (tunnelClient == null) {
+                tunnelClient = vertx.createHttpClient(new HttpClientOptions()
+                                .setConnectTimeout(BACKEND_CONNECT_TIMEOUT_MILLIS)
+                                .setTcpKeepAlive(true),
+                        new PoolOptions().setHttp1MaxSize(MAX_TUNNELS_PER_BACKEND));
+            }
+            return tunnelClient;
+        }
     }
 
     private NetClient tcpClient() {

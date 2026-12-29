@@ -67,6 +67,17 @@ class LoadBalancerBackendPickerTest {
     }
 
     @Test
+    void aDrainedBackendKeepsItsSessionsAnOfflineOrUnhealthyOneDoesNot() {
+        StoredBackend drained = backend("10.0.0.1", 1);
+        drained.setDrain(true);
+        assertTrue(LoadBalancerBackendPicker.keepsSessions(drained, candidate -> true));
+        assertFalse(LoadBalancerBackendPicker.keepsSessions(drained, candidate -> false));
+        StoredBackend offline = backend("10.0.0.2", 1);
+        offline.setOffline(true);
+        assertFalse(LoadBalancerBackendPicker.keepsSessions(offline, candidate -> true));
+    }
+
+    @Test
     void noHealthyBackendPicksNothing() {
         assertTrue(LoadBalancerBackendPicker.pick("ROUND_ROBIN", List.of(backend("10.0.0.1", 1)),
                 candidate -> false, null, 0, candidate -> 0).isEmpty());
