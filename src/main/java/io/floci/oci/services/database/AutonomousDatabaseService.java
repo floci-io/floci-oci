@@ -751,7 +751,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
 
     /**
      * One pass over the databases whose container is coming up: AVAILABLE once Docker reports it
-     * healthy, UNAVAILABLE when it has exited or the ready timeout has passed.
+     * healthy and its ADMIN password is set, UNAVAILABLE when it has exited or the ready timeout has passed.
      */
     void pollReadiness() {
         for (Map.Entry<String, Pending> entry : pending.entrySet()) {
@@ -791,14 +791,18 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
                 settle(database, () -> fail(database, "The Autonomous Database Free container exited before it"
                         + " was healthy" + (logs.isEmpty() ? "" : ": " + logs), waiting.firstBoot()));
             }
-            case STARTING, UNHEALTHY -> {
-                if (clock.instant().isAfter(waiting.since().plusSeconds(timeout))) {
-                    settle(database, () -> fail(database, "The Autonomous Database Free container was not healthy"
-                            + " after " + timeout + " seconds (health: " + health.name().toLowerCase(Locale.ROOT)
-                            + "); raise floci-oci.services.database.ready-timeout-seconds on a slow host",
-                            waiting.firstBoot()));
-                }
-            }
+            case STARTING, UNHEALTHY -> failWhenOverdue(waiting, database, timeout,
+                    "was not healthy after " + timeout + " seconds (health: " + health.name().toLowerCase(Locale.ROOT)
+                            + ")");
+            case SETTING_PASSWORD -> failWhenOverdue(waiting, database, timeout,
+                    "was healthy but had not set the ADMIN password after " + timeout + " seconds");
+        }
+    }
+
+    private void failWhenOverdue(Pending waiting, StoredAutonomousDatabase database, int timeout, String problem) {
+        if (clock.instant().isAfter(waiting.since().plusSeconds(timeout))) {
+            settle(database, () -> fail(database, "The Autonomous Database Free container " + problem
+                    + "; raise floci-oci.services.database.ready-timeout-seconds on a slow host", waiting.firstBoot()));
         }
     }
 

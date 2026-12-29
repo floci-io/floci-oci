@@ -90,7 +90,7 @@ floci-oci publishes only the container's mTLS listener (container port 1522) on 
     does not allow it, `409 Conflict`.
 - **Failures in real mode (inferred).** The Autonomous Database API has no `FAILED` state, so a
   failed operation leaves the database `UNAVAILABLE` with the reason in `lifecycleDetails`, and
-  fails its work request. That covers a container that exits, one that is not healthy within
+  fails its work request. That covers a container that exits, one that is not ready within
   `FLOCI_OCI_SERVICES_DATABASE_READY_TIMEOUT_SECONDS` (600), and a failed image pull. A first
   start that fails removes its container, since it holds no data; `lifecycleDetails` then carries
   the end of the container's log. `StartAutonomousDatabase` also accepts an `UNAVAILABLE`

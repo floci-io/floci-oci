@@ -358,9 +358,9 @@ class AutonomousDatabaseContainerManagerTest {
     }
 
     @Test
-    void aHealthyContainerIsStillStartingUntilTheAdminPasswordIsSet() {
+    void aHealthyContainerIsNotReadyUntilTheAdminPasswordIsSet() {
         pluggedAnswers(1);
-        assertEquals(AutonomousDatabaseContainerManager.Health.STARTING, healthOf(true, "healthy"));
+        assertEquals(AutonomousDatabaseContainerManager.Health.SETTING_PASSWORD, healthOf(true, "healthy"));
 
         pluggedAnswers(0);
         assertEquals(AutonomousDatabaseContainerManager.Health.HEALTHY, healthOf(true, "healthy"));

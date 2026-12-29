@@ -75,8 +75,10 @@ public class AutonomousDatabaseContainerManager {
     public enum Health {
         /** The image's HEALTHCHECK passed and the ADMIN password is set, so clients can log in. */
         HEALTHY,
-        /** Running, with the health check not passed yet or the ADMIN password not set yet. */
+        /** Running, with the health check not passed yet. */
         STARTING,
+        /** The health check passed, but the image has not set the ADMIN password yet. */
+        SETTING_PASSWORD,
         /** Running, with the health check failing; it may still recover. */
         UNHEALTHY,
         /** The container exists but is not running. */
@@ -306,7 +308,7 @@ public class AutonomousDatabaseContainerManager {
         HealthState health = state.getHealth();
         String status = health != null ? health.getStatus() : null;
         if ("healthy".equals(status)) {
-            return plugged(database) ? Health.HEALTHY : Health.STARTING;
+            return plugged(database) ? Health.HEALTHY : Health.SETTING_PASSWORD;
         }
         return "unhealthy".equals(status) ? Health.UNHEALTHY : Health.STARTING;
     }
