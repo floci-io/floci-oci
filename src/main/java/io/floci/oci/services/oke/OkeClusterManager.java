@@ -7,7 +7,6 @@ import io.floci.core.lifecycle.Resettable;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ContainerImageResolver;
 import io.floci.oci.core.common.ContainerImageResolver.RegistryMirror;
-import io.floci.oci.core.common.RegistryMirrorListener;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerSpec;
@@ -52,8 +51,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
@@ -61,7 +58,7 @@ import java.util.function.Function;
  * Driver for real-mode rancher/k3s Docker sidecar containers managing local Kubernetes clusters.
  */
 @ApplicationScoped
-public class OkeClusterManager implements Resettable, RegistryMirrorListener {
+public class OkeClusterManager implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(OkeClusterManager.class);
     private static final int K3S_CONTAINER_PORT = 6443;
@@ -84,22 +81,6 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      */
     static final String LEGACY_WEBHOOK_PATH_PREFIX = "/_floci-oci/oke/token-webhook/";
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration EXEC_TIMEOUT = Duration.ofSeconds(15);
-    private static final int RESTART_TIMEOUT_SECONDS = 10;
-
-    /** Rewrites {@link #REGISTRIES_FILE} from {@link #REGISTRIES_ENV} in a running sidecar. */
-    static final List<String> WRITE_REGISTRIES = List.of("sh", "-c",
-            "mkdir -p /etc/rancher/k3s && printf '%s\\n' \"$" + REGISTRIES_ENV + "\" > " + REGISTRIES_FILE);
-
-    /** What a running sidecar needs so its {@code registries.yaml} mirrors to the registry's current address. */
-    enum MirrorRefresh {
-        /** Nothing: it already mirrors there, is not running, or there is no registry to mirror to. */
-        NONE,
-        /** Rewrite the file and restart the container, which keeps its ID, hostname and so its node. */
-        RESTART,
-        /** Recreate it on the same volume: its entrypoint, from an older floci-oci, rewrites the file from the env. */
-        RECREATE
-    }
 
     /**
      * Writes the k3s static token file from {@link #API_TOKEN_ENV} and the token-webhook
@@ -112,9 +93,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
      * and exits at once, so {@link #buildCmd} always supplies {@code server}. Values travel as env
      * vars so nothing from the cluster record is ever interpolated into the script. When
      * {@link #REGISTRIES_ENV} is set, its value becomes k3s's {@code registries.yaml}, which k3s
-     * reads at startup and which routes the local OCIR hosts to floci-oci's registry endpoint. Only the
-     * container's first start writes it: {@link #registryMirrorMoved()} rewrites the file in place
-     * and restarts the container, and the env, fixed at create, must not undo that.
+     * reads at startup and which routes the local OCIR hosts to floci-oci's registry endpoint.
      */
     static final List<String> K3S_ENTRYPOINT = List.of("sh", "-c",
             "umask 077 && mkdir -p " + TOKEN_DIR
@@ -122,7 +101,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
                     + " > " + TOKEN_FILE
                     + " && printf '%s\\n' \"$" + WEBHOOK_KUBECONFIG_ENV + "\""
                     + " > " + WEBHOOK_FILE
-                    + " && if [ -n \"$" + REGISTRIES_ENV + "\" ] && [ ! -f " + REGISTRIES_FILE + " ]; then"
+                    + " && if [ -n \"$" + REGISTRIES_ENV + "\" ]; then"
                     + " mkdir -p /etc/rancher/k3s"
                     + " && printf '%s\\n' \"$" + REGISTRIES_ENV + "\" > " + REGISTRIES_FILE + "; fi"
                     + " && exec /bin/k3s \"$@\" --tls-san=\"$" + TLS_SAN_ENV + "\"");
@@ -140,20 +119,11 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
 
     private final Map<String, ActiveClusterRef> activeClusters = new ConcurrentHashMap<>();
     /**
-     * One lock per cluster, held while its sidecar is started, stopped, reset or refreshed, so a
-     * refresh can never recreate or restart a sidecar that a delete or reset is removing. It is the
-     * only lock here, and no thread holds two at once (refresh, clear and shutdown take them one
-     * cluster at a time), so there is no ordering to get wrong; a RECREATE re-enters it through
-     * {@link #startCluster}. A refresh makes its decision outside it, so a request thread waits only
-     * while that same cluster's sidecar is being rewritten and restarted or recreated.
+     * One lock per cluster, held while its sidecar is started, stopped or reset, so a start never
+     * leaves behind a sidecar that a delete or reset is removing. It is the only lock here, and no
+     * thread holds two at once, so there is no ordering to get wrong.
      */
     private final Map<String, ReentrantLock> clusterLocks = new ConcurrentHashMap<>();
-    // No thread starts until the registry moves while a real-mode cluster runs.
-    private final ExecutorService mirrorRefresher = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "oke-registry-mirror");
-        thread.setDaemon(true);
-        return thread;
-    });
 
     @Inject
     public OkeClusterManager(ContainerBuilder containerBuilder,
@@ -242,8 +212,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
         try {
             String registries = registriesYaml(cluster);
             boolean adopted = lifecycleManager.isContainerRunning(containerName)
-                    && createdForThisCluster(containerName, cluster, registries)
-                    && mirrorsToCurrentRegistry(containerName, registries);
+                    && createdForThisCluster(containerName, cluster, registries);
             if (!adopted) {
                 createdVolume = lifecycleManager.volumeConfirmedAbsent(volumeName);
                 lifecycleManager.removeIfExists(containerName);
@@ -371,28 +340,6 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
                 && env.contains(TLS_SAN_ENV + "=" + containerName)
                 && clusterRegion(cluster).equals(
                         lifecycleManager.containerLabels(containerName).get(ContainerStorageHelper.REGION_LABEL));
-    }
-
-    /**
-     * A sidecar about to be adopted was created with the current mirror in its env, but a refresh
-     * before floci-oci last stopped may have rewritten its file to another address, and the
-     * registry's first start in this process announces no move. So the live file is checked as a
-     * refresh checks it: rewritten and restarted in place when it differs, or {@code false}, to
-     * recreate the sidecar on its volume, when that is not possible.
-     */
-    private boolean mirrorsToCurrentRegistry(String containerName, String registries) {
-        try {
-            MirrorRefresh refresh = mirrorRefresh(containerName, registries);
-            if (refresh == MirrorRefresh.RESTART) {
-                rewriteRegistriesAndRestart(containerName, registries);
-                LOG.infov("Restarted adopted k3s sidecar {0} with the current OCIR mirror", containerName);
-            }
-            return refresh != MirrorRefresh.RECREATE;
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not bring the OCIR mirror of k3s sidecar {0} up to date; recreating it on its volume",
-                    containerName);
-            return false;
-        }
     }
 
     /**
@@ -684,9 +631,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
     }
 
     /**
-     * Retires the cluster before waiting for its lock, so a refresh that decided to restart or
-     * recreate the sidecar sees it gone and leaves it alone. A refresh already acting holds the
-     * lock: this waits for it, then removes what it left, including an entry a RECREATE put back.
+     * Retires the cluster, waits for a start that holds its lock, then removes what that left.
      * A failed removal restores the entry, so a reset or shutdown still cleans it up.
      */
     public void stopCluster(StoredOkeCluster cluster) {
@@ -728,76 +673,7 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
     /** Stops every sidecar; volumes follow the delete policy, so persistent clusters come back. */
     @PreDestroy
     void shutdown() {
-        mirrorRefresher.shutdownNow();
         removeAll(false);
-    }
-
-    /**
-     * The OCIR registry moved, so the {@code registries.yaml} of every running sidecar may point at
-     * an address nothing serves any more. The refresh runs on a thread of its own: it inspects,
-     * execs into and restarts containers, and the caller may be serving a push. Mock mode starts
-     * no sidecar, so it has no active cluster to refresh.
-     */
-    @Override
-    public void registryMirrorMoved() {
-        if (activeClusters.isEmpty()) {
-            return;
-        }
-        mirrorRefresher.execute(this::refreshRegistryMirrors);
-    }
-
-    /** Brings each active cluster's sidecar to the registry's current address; one failure does not stop the rest. */
-    void refreshRegistryMirrors() {
-        for (ActiveClusterRef ref : activeClusters.values()) {
-            try {
-                refreshRegistryMirror(ref);
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "Could not refresh the OCIR mirror of k3s sidecar {0}; it keeps the old one until"
-                        + " it is next recreated", ref.containerName());
-            }
-        }
-    }
-
-    /**
-     * Decides outside the cluster's lock, then acts under it only while {@code ref} is still the
-     * cluster's current entry: a delete or reset retires it first, and a start replaces it with a
-     * sidecar that already carries the current mirror.
-     */
-    private void refreshRegistryMirror(ActiveClusterRef ref) {
-        String clusterId = ref.cluster().getId();
-        String registries = registriesYaml(ref.cluster());
-        MirrorRefresh refresh = mirrorRefresh(ref.containerName(), registries);
-        if (refresh == MirrorRefresh.NONE) {
-            LOG.debugv("k3s sidecar {0} needs no OCIR mirror refresh", ref.containerName());
-            return;
-        }
-        ReentrantLock lock = lockCluster(clusterId);
-        try {
-            if (activeClusters.get(clusterId) != ref) {
-                LOG.debugv("k3s sidecar {0} was deleted or started again during the OCIR mirror refresh;"
-                        + " leaving it alone", ref.containerName());
-                return;
-            }
-            if (refresh == MirrorRefresh.RESTART) {
-                rewriteRegistriesAndRestart(ref.containerName(), registries);
-                LOG.infov("Restarted k3s sidecar {0} with the moved OCIR mirror", ref.containerName());
-            } else {
-                startCluster(ref.cluster());
-                LOG.infov("Recreated k3s sidecar {0} with the moved OCIR mirror", ref.containerName());
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void rewriteRegistriesAndRestart(String containerName, String registries) {
-        ContainerLifecycleManager.ExecResult write = lifecycleManager.exec(containerName,
-                List.of(REGISTRIES_ENV + "=" + registries), WRITE_REGISTRIES, EXEC_TIMEOUT);
-        if (!write.succeeded()) {
-            throw new IllegalStateException("writing " + REGISTRIES_FILE + " failed with exit code "
-                    + write.exitCode() + ": " + write.stderr());
-        }
-        lifecycleManager.restart(containerName, RESTART_TIMEOUT_SECONDS);
     }
 
     private ReentrantLock lockCluster(String clusterId) {
@@ -812,29 +688,6 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
     }
 
     /**
-     * Decides how a sidecar picks up {@code registries}, the file its cluster should have now. The
-     * file in the container, not the env, is what k3s read: an earlier refresh may have rewritten it.
-     * No registry ({@code null}) leaves the sidecar alone, as a failed start leaves a new cluster
-     * without a mirror; a stopped one is recreated with the current file when floci-oci next starts it.
-     */
-    MirrorRefresh mirrorRefresh(String containerName, String registries) {
-        if (registries == null || !lifecycleManager.isContainerRunning(containerName)) {
-            return MirrorRefresh.NONE;
-        }
-        ContainerLifecycleManager.ExecResult current = lifecycleManager.exec(containerName, List.of(),
-                List.of("cat", REGISTRIES_FILE), EXEC_TIMEOUT);
-        if (current.succeeded() && current.stdout().equals(registries + "\n")) {
-            return MirrorRefresh.NONE;
-        }
-        boolean keepsRewrittenFile = lifecycleManager.inspect(containerName)
-                .map(inspect -> inspect.getConfig())
-                .map(containerConfig -> containerConfig.getEntrypoint())
-                .map(entrypoint -> List.of(entrypoint).equals(K3S_ENTRYPOINT))
-                .orElse(false);
-        return keepsRewrittenFile ? MirrorRefresh.RESTART : MirrorRefresh.RECREATE;
-    }
-
-    /**
      * A state reset forgets every cluster, so every volume goes too, whatever
      * {@code prune-volumes-on-delete} says: nothing could reach them afterwards.
      */
@@ -843,12 +696,9 @@ public class OkeClusterManager implements Resettable, RegistryMirrorListener {
         removeAll(true);
     }
 
-    /** Retires and removes each cluster under its own lock, as {@link #stopCluster} does. */
     /**
-     * Removes every sidecar, each under its cluster's lock, reading the cluster's entry only once
-     * the lock is held: a refresh that recreated the sidecar meanwhile has replaced the entry, with
-     * its own container and possibly another port, and that is the sidecar to remove. A refresh
-     * still waiting for the lock then finds the entry gone and does nothing.
+     * Removes every sidecar, each under its cluster's lock, reading the cluster's entry only once the
+     * lock is held: a start that finished meanwhile may have registered another port.
      */
     private void removeAll(boolean dropVolumes) {
         for (String clusterId : List.copyOf(activeClusters.keySet())) {
