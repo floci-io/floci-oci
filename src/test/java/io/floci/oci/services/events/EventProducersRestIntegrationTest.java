@@ -1,5 +1,7 @@
 package io.floci.oci.services.events;
 
+import io.floci.oci.testing.TestCompartments;
+import io.floci.oci.testing.TestNetworks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,12 +16,16 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
 
 /** One rule on everything in a compartment, so each service that produces events is seen to reach a stream. */
 @QuarkusTest
 class EventProducersRestIntegrationTest {
+
+    private static final String TENANCY = "ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000";
 
     private String compartment;
     private String streamId;
@@ -28,8 +34,7 @@ class EventProducersRestIntegrationTest {
     void setUp() {
         String name = "itproducers" + System.nanoTime();
         compartment = post("/20160918/compartments", Map.of("name", name, "description", "events",
-                "compartmentId", "ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000"))
-                .getString("id");
+                "compartmentId", TENANCY)).getString("id");
         streamId = post("/20180418/streams", Map.of("name", name, "partitions", 1, "compartmentId", compartment))
                 .getString("id");
         post("/20181201/rules", Map.of("compartmentId", compartment, "displayName", name, "isEnabled", true,
@@ -55,6 +60,25 @@ class EventProducersRestIntegrationTest {
         given().when().delete("/20160918/policies/" + policy).then().statusCode(204);
 
         assertDelivered("identityControlPlane.CreatePolicy", "identityControlPlane.DeletePolicy");
+    }
+
+    @Test
+    void functions() {
+        String subnet = TestNetworks.create(TestCompartments.create("itproducersnet")).subnetId();
+        String application = post("/20181201/applications", Map.of("compartmentId", compartment, "displayName",
+                "itproducers", "subnetIds", List.of(subnet))).getString("id");
+        given().when().delete("/20181201/applications/" + application).then().statusCode(204);
+
+        assertDelivered("functions.createapplication", "functions.deleteapplication");
+    }
+
+    @Test
+    void notifications() {
+        String topic = post("/20181201/topics", Map.of("compartmentId", compartment, "name",
+                "itproducers" + System.nanoTime())).getString("topicId");
+        given().when().delete("/20181201/topics/" + topic).then().statusCode(anyOf(is(202), is(204)));
+
+        assertDelivered("notification.createtopic", "notification.deletetopic");
     }
 
     private static JsonPath post(String path, Map<String, Object> body) {

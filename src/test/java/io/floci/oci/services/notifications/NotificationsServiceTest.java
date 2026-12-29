@@ -3,6 +3,7 @@ package io.floci.oci.services.notifications;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.services.functions.FunctionsService;
 import io.floci.oci.services.notifications.model.StoredSubscription;
@@ -15,6 +16,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -34,13 +36,14 @@ class NotificationsServiceTest {
 
     private static final String COMPARTMENT = "ocid1.compartment.oc1..onstest";
 
+    private EmulatorConfig config;
     private NotificationsService service;
     private NotificationDispatcher dispatcher;
     private FunctionsService functions;
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.effectiveBaseUrl()).thenReturn("http://localhost:4599");
@@ -49,6 +52,33 @@ class NotificationsServiceTest {
         functions = mock(FunctionsService.class);
         service = new NotificationsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, functions,
                 dispatcher, CoreJackson.jsonMapper());
+    }
+
+    @Test
+    void topicsAndSubscriptionsEmitTheirEvents() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        NotificationsService emitting = new NotificationsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                config, functions, dispatcher, CoreJackson.jsonMapper(), events::add);
+
+        String topic = emitting.createTopic(Map.of("name", "alerts", "compartmentId", "compartment")).getTopicId();
+        emitting.updateTopic(topic, Map.of("description", "all"), null);
+        String subscription = emitting.createSubscription(Map.of("topicId", topic, "compartmentId", "compartment",
+                "protocol", "HTTPS", "endpoint", "https://example.com/hook")).getId();
+        emitting.updateSubscription(subscription, Map.of("freeformTags", Map.of("a", "b")), null);
+        emitting.resendConfirmation(subscription);
+        emitting.changeSubscriptionCompartment(subscription, "other", null);
+        emitting.deleteSubscription(subscription, null);
+        emitting.changeTopicCompartment(topic, "other", null);
+        emitting.deleteTopic(topic, null);
+
+        assertEquals(List.of("createtopic", "updatetopic", "createsubscription", "updatesubscription",
+                "resendsubscriptionconfirmation", "movesubscription", "deletesubscription", "movetopic",
+                "deletetopic"),
+                events.stream().map(event -> event.eventType().replace("com.oraclecloud.notification.", "")).toList());
+        assertEquals(new OciEvents.Event("com.oraclecloud.notification.createtopic", "notification", "compartment",
+                "alerts", topic, null, null, null, null), events.getFirst());
+        assertEquals("ons-subscription", events.get(2).resourceName());
+        assertEquals(subscription, events.get(2).resourceId());
     }
 
     @Test

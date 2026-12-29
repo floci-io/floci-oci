@@ -6,6 +6,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -19,6 +20,7 @@ import io.floci.oci.services.notifications.model.StoredTopic;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -77,6 +79,7 @@ public class NotificationsService implements CompartmentUsage {
 
     private final StorageBackend<String, StoredTopic> topics;
     private final StorageBackend<String, StoredSubscription> subscriptions;
+    private final NotificationEvents events;
     private final EmulatorConfig config;
     private final OciContext ociContext;
     private final ServiceRegistry serviceRegistry;
@@ -90,7 +93,8 @@ public class NotificationsService implements CompartmentUsage {
     public NotificationsService(StorageFactory storageFactory, EmulatorConfig config, OciContext ociContext,
                                 ServiceRegistry serviceRegistry, FunctionsService functions,
                                 NotificationDispatcher dispatcher, ObjectMapper mapper,
-                                RetryTokenStore retryTokens) {
+                                RetryTokenStore retryTokens, Instance<OciEvents> events) {
+        this.events = new NotificationEvents(OciEvents.of(events));
         this.topics = storageFactory.create("notifications", "notifications-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subscriptions = storageFactory.create("notifications", "notifications-subscriptions.json",
@@ -108,6 +112,14 @@ public class NotificationsService implements CompartmentUsage {
     NotificationsService(StorageBackend<String, StoredTopic> topics,
                          StorageBackend<String, StoredSubscription> subscriptions, EmulatorConfig config,
                          FunctionsService functions, NotificationDispatcher dispatcher, ObjectMapper mapper) {
+        this(topics, subscriptions, config, functions, dispatcher, mapper, OciEvents.NONE);
+    }
+
+    NotificationsService(StorageBackend<String, StoredTopic> topics,
+                         StorageBackend<String, StoredSubscription> subscriptions, EmulatorConfig config,
+                         FunctionsService functions, NotificationDispatcher dispatcher, ObjectMapper mapper,
+                         OciEvents events) {
+        this.events = new NotificationEvents(events);
         this.topics = topics;
         this.subscriptions = subscriptions;
         this.config = config;
@@ -151,6 +163,7 @@ public class NotificationsService implements CompartmentUsage {
         topic.setEtag(Etags.newEtag());
         topics.put(topic.getTopicId(), topic);
         LOG.infov("createTopic {0} ({1})", name, topic.getTopicId());
+        events.topic("createtopic", topic);
         return topic;
     }
 
@@ -191,6 +204,7 @@ public class NotificationsService implements CompartmentUsage {
         }
         topic.setEtag(Etags.newEtag());
         topics.put(topicId, topic);
+        events.topic("updatetopic", topic);
         return topic;
     }
 
@@ -204,6 +218,7 @@ public class NotificationsService implements CompartmentUsage {
             subscriptionRemoved.accept(ociContext.tenancyId(), subscription.getId());
         }
         topics.delete(topicId);
+        events.topic("deletetopic", topic);
     }
 
     public synchronized StoredTopic changeTopicCompartment(String topicId, String compartmentId, String ifMatch) {
@@ -215,6 +230,7 @@ public class NotificationsService implements CompartmentUsage {
         topic.setCompartmentId(compartmentId);
         topic.setEtag(Etags.newEtag());
         topics.put(topicId, topic);
+        events.topic("movetopic", topic);
         return topic;
     }
 
@@ -259,6 +275,7 @@ public class NotificationsService implements CompartmentUsage {
         if (confirmationRequired) {
             sendConfirmation(topic, subscription);
         }
+        events.subscription("createsubscription", subscription);
         return subscription;
     }
 
@@ -292,6 +309,7 @@ public class NotificationsService implements CompartmentUsage {
         }
         subscription.setEtag(Etags.newEtag());
         subscriptions.put(subscriptionId, subscription);
+        events.subscription("updatesubscription", subscription);
         return subscription;
     }
 
@@ -300,6 +318,7 @@ public class NotificationsService implements CompartmentUsage {
         Etags.checkIfMatch(ifMatch, subscription.getEtag());
         subscriptions.delete(subscriptionId);
         dispatcher.cancel(subscriptionId);
+        events.subscription("deletesubscription", subscription);
     }
 
     public synchronized StoredSubscription changeSubscriptionCompartment(String subscriptionId, String compartmentId,
@@ -312,6 +331,7 @@ public class NotificationsService implements CompartmentUsage {
         subscription.setCompartmentId(compartmentId);
         subscription.setEtag(Etags.newEtag());
         subscriptions.put(subscriptionId, subscription);
+        events.subscription("movesubscription", subscription);
         return subscription;
     }
 
@@ -355,6 +375,7 @@ public class NotificationsService implements CompartmentUsage {
         StoredSubscription subscription = getSubscription(subscriptionId);
         if ("PENDING".equals(subscription.getLifecycleState())) {
             sendConfirmation(getTopic(subscription.getTopicId()), subscription);
+            events.subscription("resendsubscriptionconfirmation", subscription);
         }
         return subscription;
     }

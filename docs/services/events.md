@@ -56,6 +56,8 @@ A rule receives events from its own compartment and every child compartment.
 | Service gateways | `com.oraclecloud.servicegateway.createservicegateway`, `updateservicegateway`, `changeservicegatewaycompartment`, `attachserviceid`, `detachserviceid`, and `deleteservicegateway` with `.begin` and `.end` | Always |
 | Identity resources | `com.oraclecloud.identityControlPlane.CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `UpdateGroup`, `DeleteGroup`, `AddUserToGroup`, `RemoveUserFromGroup`, `CreatePolicy`, `UpdatePolicy` and `DeletePolicy` | Always |
 | Identity credentials | `com.oraclecloud.identityControlPlane.UploadApiKey`, `DeleteApiKey`, and `Create`, `Update` and `Delete` of `AuthToken` and `CustomerSecretKey` | Always |
+| Functions | `com.oraclecloud.functions.createapplication`, `updateapplication`, `changeapplicationcompartment`, `deleteapplication`, `createfunction`, `updatefunction` and `deletefunction` | Always |
+| Notifications | `com.oraclecloud.notification.createtopic`, `updatetopic`, `movetopic`, `deletetopic`, `createsubscription`, `updatesubscription`, `movesubscription`, `resendsubscriptionconfirmation` and `deletesubscription` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -146,5 +148,6 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage, Compute, Block Volume, Networking and Identity emit events today. Delivery
-has no retries and no dead-letter handling.
+Only Object Storage, Compute, Block Volume, Networking, Identity, Functions and Notifications emit
+events today. `getunsubscription`, for an opened unsubscribe link, is not emitted. Delivery has no
+retries and no dead-letter handling.

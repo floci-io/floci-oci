@@ -3,15 +3,20 @@ package io.floci.oci.services.functions;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.FunctionInvoker;
+import io.floci.oci.core.common.NetworkReferences;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.functions.model.StoredApplication;
 import io.floci.oci.services.functions.model.StoredFunction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -21,6 +26,7 @@ class FunctionsServiceTest {
     private static final String COMPARTMENT = "ocid1.compartment.oc1..fntestcompartment";
     private static final String SUBNET = "ocid1.subnet.oc1.iad.testsubnet";
 
+    private EmulatorConfig config;
     private FunctionsService service;
     private FnServerManager fnServer;
     private EmulatorConfig.ServicesConfig.FunctionsServiceConfig functions;
@@ -28,7 +34,7 @@ class FunctionsServiceTest {
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         functions = mock(EmulatorConfig.ServicesConfig.FunctionsServiceConfig.class);
         lenient().when(config.defaultRealm()).thenReturn("oc1");
@@ -42,6 +48,31 @@ class FunctionsServiceTest {
         applications = new InMemoryStorage<>();
         service = new FunctionsService(applications, new InMemoryStorage<>(),
                 config, fnServer);
+    }
+
+    @Test
+    void applicationsAndFunctionsEmitTheirEvents() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        FunctionsService emitting = new FunctionsService(new InMemoryStorage<>(), new InMemoryStorage<>(), config,
+                fnServer, new WorkRequestService(new InMemoryStorage<>(), config), UnaryOperator.identity(),
+                NetworkReferences.NONE, events::add);
+
+        String app = emitting.createApplication("compartment", "shop", List.of("subnet"), null, null, null, null)
+                .getId();
+        emitting.updateApplication(app, Map.of("a", "b"), null, null, null);
+        String function = emitting.createFunction(app, "pay", "img:1", 128L, null, null, null, null).getId();
+        emitting.updateFunction(function, "img:2", null, null, null, null, null, null);
+        assertThrows(OciException.class, () -> emitting.deleteApplication(app, null));
+        emitting.changeApplicationCompartment(app, "other", null);
+        emitting.deleteFunction(function, null);
+        emitting.deleteApplication(app, null);
+
+        assertEquals(List.of("createapplication", "updateapplication", "createfunction", "updatefunction",
+                "changeapplicationcompartment", "deletefunction", "deleteapplication"),
+                events.stream().map(event -> event.eventType().replace("com.oraclecloud.functions.", "")).toList());
+        assertEquals(new OciEvents.Event("com.oraclecloud.functions.createfunction", "functions", "compartment",
+                "pay", function, null, null, null, null), events.get(2));
+        assertEquals("other", events.get(5).compartmentId());
     }
 
     @Test
