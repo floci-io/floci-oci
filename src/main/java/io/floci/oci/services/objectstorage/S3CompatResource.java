@@ -4,6 +4,7 @@ import io.floci.oci.core.auth.SigV4Canonicalizer;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.S3ErrorResponse;
+import io.floci.oci.services.objectstorage.model.ContentHeaders;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredMultipartUpload;
 import io.floci.oci.services.objectstorage.model.StoredOsObject;
@@ -343,8 +344,8 @@ public class S3CompatResource {
             byte[] data = readBody(headers, uri, body);
             WriteConditions conditions = writeConditions(namespace, bucket, key, headers);
             StoredOsObject o = service.putObject(namespace, bucket, key, data, headers.getHeaderString("Content-Type"),
-                    headers.getHeaderString("Content-MD5"), userMetadata(headers), conditions.ifMatch(),
-                    conditions.ifNoneMatch());
+                    contentHeaders(headers), headers.getHeaderString("Content-MD5"), userMetadata(headers),
+                    conditions.ifMatch(), conditions.ifNoneMatch(), replaces -> { });
             return withVersionId(Response.ok().header("ETag", quotedEtag(o)), o.getVersionId()).build();
         });
     }
@@ -377,8 +378,8 @@ public class S3CompatResource {
         if ("REPLACE".equalsIgnoreCase(headers.getHeaderString("x-amz-metadata-directive"))) {
             String contentType = headers.getHeaderString("Content-Type");
             copied = service.putObject(namespace, bucket, key, original.getData(),
-                    contentType != null ? contentType : original.getContentType(), null, userMetadata(headers),
-                    null, null);
+                    contentType != null ? contentType : original.getContentType(), contentHeaders(headers), null,
+                    userMetadata(headers), null, null, replaces -> { });
         } else {
             // The native ETag of the object just checked, so a source replaced meanwhile fails the copy.
             // The object this copy wrote: re-reading the key could return a later write's version.
@@ -492,7 +493,7 @@ public class S3CompatResource {
             if (query.containsKey("uploads")) {
                 verifyUnread(headers, uri, body);
                 StoredMultipartUpload u = service.createMultipartUpload(namespace, bucket, key,
-                        headers.getHeaderString("Content-Type"), userMetadata(headers));
+                        headers.getHeaderString("Content-Type"), contentHeaders(headers), userMetadata(headers));
                 return xmlResponse(200, S3Xml.document("InitiateMultipartUploadResult")
                         .element("Bucket", bucket).element("Key", key).element("UploadId", u.getUploadId())
                         .end("InitiateMultipartUploadResult"));
@@ -643,12 +644,20 @@ public class S3CompatResource {
         return Response.status(status).type(S3Xml.CONTENT_TYPE).entity(xml).build();
     }
 
+    /** The content headers to keep: {@code aws-chunked} frames the upload and is not an encoding of the object. */
+    private static ContentHeaders contentHeaders(HttpHeaders headers) {
+        ContentHeaders sent = ObjectStorageController.contentHeaders(headers);
+        return new ContentHeaders(sent.cacheControl(), sent.contentDisposition(),
+                AwsChunkedInputStream.withoutAwsChunked(sent.contentEncoding()), sent.contentLanguage());
+    }
+
     private static Response.ResponseBuilder objectHeaders(Response.ResponseBuilder builder, StoredOsObject o) {
         builder.type(o.getContentType() == null ? MediaType.APPLICATION_OCTET_STREAM : o.getContentType())
                 .header("ETag", quotedEtag(o))
                 .header("Last-Modified", DateTimeFormatter.RFC_1123_DATE_TIME.format(
                         Instant.parse(o.getTimeModified()).atOffset(ZoneOffset.UTC)))
                 .header("Accept-Ranges", "bytes");
+        ObjectStorageController.addContentHeaders(builder, o);
         withVersionId(builder, o.getVersionId());
         if (o.getMetadata() != null) {
             o.getMetadata().forEach((k, v) -> builder.header(META_PREFIX + k, v));

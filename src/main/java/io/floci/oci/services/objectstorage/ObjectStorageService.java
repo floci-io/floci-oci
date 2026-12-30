@@ -18,6 +18,7 @@ import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.tenancy.TenancyNames;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.objectstorage.model.ContentHeaders;
 import io.floci.oci.services.objectstorage.model.StoredBucket;
 import io.floci.oci.services.objectstorage.model.StoredLifecyclePolicy;
 import io.floci.oci.services.objectstorage.model.StoredLifecycleRule;
@@ -401,8 +402,8 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
                                     byte[] data, String contentType, String contentMd5,
                                     Map<String, String> metadata,
                                     String ifMatch, String ifNoneMatch) {
-        return putObject(namespaceName, bucketName, objectName, data, contentType, contentMd5, metadata,
-                ifMatch, ifNoneMatch, replaces -> { });
+        return putObject(namespaceName, bucketName, objectName, data, contentType, null,
+                contentMd5, metadata, ifMatch, ifNoneMatch, replaces -> { });
     }
 
     /**
@@ -410,18 +411,18 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
      *                    refuse the write by throwing: what it is told cannot change before the write.
      */
     public StoredOsObject putObject(String namespaceName, String bucketName, String objectName,
-                                    byte[] data, String contentType, String contentMd5,
-                                    Map<String, String> metadata,
+                                    byte[] data, String contentType, ContentHeaders contentHeaders,
+                                    String contentMd5, Map<String, String> metadata,
                                     String ifMatch, String ifNoneMatch, Consumer<Boolean> beforeWrite) {
         return replication.writing(ociContext.region(), bucketName, () -> {
-            return putObject(namespaceName, bucketName, objectName, data, contentType, contentMd5,
-                    metadata, ifMatch, ifNoneMatch, null, beforeWrite);
+            return putObject(namespaceName, bucketName, objectName, data, contentType, contentHeaders,
+                    contentMd5, metadata, ifMatch, ifNoneMatch, null, beforeWrite);
         });
     }
 
     private StoredOsObject putObject(String namespaceName, String bucketName, String objectName,
-                                     byte[] data, String contentType, String contentMd5,
-                                     Map<String, String> metadata,
+                                     byte[] data, String contentType, ContentHeaders contentHeaders,
+                                     String contentMd5, Map<String, String> metadata,
                                      String ifMatch, String ifNoneMatch, String multipartMd5,
                                      Consumer<Boolean> beforeWrite) {
         StoredBucket bucket = getBucket(namespaceName, bucketName);
@@ -444,6 +445,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         o.setMultipartMd5(multipartMd5);
         o.setEtag(Etags.newEtag());
         o.setContentType(contentType != null ? contentType : "application/octet-stream");
+        o.setContentHeaders(contentHeaders);
         o.setStorageTier("Standard");
         String now = ObjectVersions.now();
         o.setTimeCreated(existing != null ? existing.getTimeCreated() : now);
@@ -697,6 +699,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         copy.setMultipartMd5(source.getMultipartMd5());
         copy.setEtag(Etags.newEtag());
         copy.setContentType(source.getContentType());
+        copy.setContentHeaders(source.getContentHeaders());
         copy.setStorageTier(source.getStorageTier());
         String now = ObjectVersions.now();
         copy.setTimeCreated(now);
@@ -760,6 +763,13 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
     public StoredMultipartUpload createMultipartUpload(String namespaceName, String bucketName,
                                                        String objectName, String contentType,
                                                        Map<String, String> metadata) {
+        return createMultipartUpload(namespaceName, bucketName, objectName, contentType, null, metadata);
+    }
+
+    public StoredMultipartUpload createMultipartUpload(String namespaceName, String bucketName,
+                                                       String objectName, String contentType,
+                                                       ContentHeaders contentHeaders,
+                                                       Map<String, String> metadata) {
         return replication.writing(ociContext.region(), bucketName, () -> {
             replication.requireWritable(getBucket(namespaceName, bucketName));
             if (objectName == null || objectName.isBlank()) {
@@ -772,6 +782,7 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
             u.setUploadId(UUID.randomUUID().toString());
             u.setTimeCreated(Instant.now().toString());
             u.setContentType(contentType);
+            u.setContentHeaders(contentHeaders);
             u.setMetadata(metadata);
             uploads.put(uploadKey(bucketName, u.getUploadId()), u);
             return u;
@@ -854,7 +865,8 @@ public class ObjectStorageService implements CompartmentUsage, Resettable {
         }
         byte[] data = assembled.toByteArray();
         StoredOsObject o = putObject(namespaceName, bucketName, u.getObject(), data,
-                u.getContentType(), null, u.getMetadata(), null, null, multipartMd5(committedParts), replaces -> { });
+                u.getContentType(), u.getContentHeaders(), null, u.getMetadata(), null, null,
+                multipartMd5(committedParts), replaces -> { });
         uploads.delete(uploadKey(bucketName, uploadId));
         return o;
     }

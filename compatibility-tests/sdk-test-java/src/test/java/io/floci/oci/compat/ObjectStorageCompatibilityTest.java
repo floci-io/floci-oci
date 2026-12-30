@@ -169,6 +169,10 @@ class ObjectStorageCompatibilityTest {
                 .namespaceName(namespace).bucketName(bucket).objectName("greeting.txt")
                 .contentType("text/plain")
                 .opcMeta(Map.of("owner", "sdk-compat"))
+                .cacheControl("max-age=3600")
+                .contentDisposition("attachment; filename=\"greeting.txt\"")
+                .contentEncoding("br")
+                .contentLanguage("en")
                 .putObjectBody(new ByteArrayInputStream(payload))
                 .contentLength((long) payload.length)
                 .build());
@@ -178,10 +182,15 @@ class ObjectStorageCompatibilityTest {
         assertThat(got.getInputStream().readAllBytes()).isEqualTo(payload);
         assertThat(got.getETag()).isNotBlank();
         assertThat(got.getOpcMeta()).containsEntry("owner", "sdk-compat");
+        assertThat(got.getCacheControl()).isEqualTo("max-age=3600");
+        assertThat(got.getContentDisposition()).isEqualTo("attachment; filename=\"greeting.txt\"");
+        assertThat(got.getContentEncoding()).isEqualTo("br");
+        assertThat(got.getContentLanguage()).isEqualTo("en");
 
         var head = client.headObject(HeadObjectRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).objectName("greeting.txt").build());
         assertThat(head.getContentLength()).isEqualTo(payload.length);
+        assertThat(head.getCacheControl()).isEqualTo("max-age=3600");
 
         client.deleteObject(DeleteObjectRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).objectName("greeting.txt").build());
@@ -385,7 +394,7 @@ class ObjectStorageCompatibilityTest {
         var upload = client.createMultipartUpload(CreateMultipartUploadRequest.builder()
                 .namespaceName(namespace).bucketName(bucket)
                 .createMultipartUploadDetails(CreateMultipartUploadDetails.builder()
-                        .object("assembled.bin").build())
+                        .object("assembled.bin").contentDisposition("inline").build())
                 .build()).getMultipartUpload();
 
         byte[] part1 = "hello ".getBytes(StandardCharsets.UTF_8);
@@ -437,6 +446,7 @@ class ObjectStorageCompatibilityTest {
                 .isEqualTo("hello multipart");
         assertThat(assembled.getOpcMultipartMd5()).isEqualTo(committedMd5);
         assertThat(assembled.getContentMd5()).isNull();
+        assertThat(assembled.getContentDisposition()).isEqualTo("inline");
 
         assertThat(client.headObject(HeadObjectRequest.builder()
                 .namespaceName(namespace).bucketName(bucket).objectName("assembled.bin").build())

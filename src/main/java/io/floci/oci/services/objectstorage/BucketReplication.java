@@ -258,6 +258,7 @@ final class BucketReplication {
             replica.setMultipartMd5(written.getMultipartMd5());
             replica.setEtag(written.getEtag());
             replica.setContentType(written.getContentType());
+            replica.setContentHeaders(written.getContentHeaders());
             replica.setStorageTier(written.getStorageTier());
             replica.setMetadata(written.getMetadata());
             replica.setTimeCreated(existing.map(StoredOsObject::getTimeCreated).orElse(now));

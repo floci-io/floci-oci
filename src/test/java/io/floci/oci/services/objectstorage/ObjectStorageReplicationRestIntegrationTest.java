@@ -149,6 +149,19 @@ class ObjectStorageReplicationRestIntegrationTest {
     }
 
     @Test
+    void aReplicaKeepsTheContentHeaders() {
+        String[] pair = replicatedPair();
+        Map<String, String> contentHeaders = Map.of("Cache-Control", "no-cache", "Content-Language", "en",
+                "Content-Disposition", "inline", "Content-Encoding", "br");
+        given().contentType("text/plain").headers(contentHeaders).body("payload")
+            .when().put("/n/" + NS + "/b/" + pair[0] + "/o/page.html")
+            .then().statusCode(200);
+
+        given().header("Host", PHOENIX).when().get("/n/" + NS + "/b/" + pair[1] + "/o/page.html")
+            .then().statusCode(200).headers(contentHeaders);
+    }
+
+    @Test
     void theDestinationIsReadOnly() {
         String[] pair = replicatedPair();
 
