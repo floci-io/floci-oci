@@ -327,7 +327,7 @@ public class EventsService implements OciEvents, CompartmentUsage {
         data.put("compartmentName", compartmentName(event.compartmentId()));
         data.put("resourceName", event.resourceName());
         data.put("resourceId", event.resourceId());
-        data.put("availabilityDomain", "all");
+        data.put("availabilityDomain", event.availabilityDomain() != null ? event.availabilityDomain() : "all");
         if (event.freeformTags() != null) {
             data.put("freeFormTags", event.freeformTags());
         }

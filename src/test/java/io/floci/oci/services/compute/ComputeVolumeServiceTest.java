@@ -6,6 +6,7 @@ import io.floci.core.storage.StorageException;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.compute.model.StoredBlockVolumeReplica;
@@ -88,7 +89,7 @@ class ComputeVolumeServiceTest {
                 withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> regionOf(ad).filter(r -> r.equals(region)).isPresent(), replicas,
                 ad -> resolver.apply(ad), (tenancy, region, task) -> task.run(),
-                new MutableClock(), Runnable::run);
+                new MutableClock(), Runnable::run, OciEvents.NONE);
     }
 
     /** How the service finds a replica's region: Identity's lookup unless a test swaps it. */

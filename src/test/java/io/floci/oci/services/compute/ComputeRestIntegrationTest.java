@@ -3,16 +3,23 @@ package io.floci.oci.services.compute;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class ComputeRestIntegrationTest {
@@ -289,5 +296,53 @@ class ComputeRestIntegrationTest {
                 .body("shape", hasItems("VM.Standard.E4.Flex", "VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"))
                 .body("find { it.shape == 'VM.Standard.E4.Flex' }.isFlexible", equalTo(true))
                 .body("find { it.shape == 'VM.Standard.E4.Flex' }.ocpuOptions.max", equalTo(64.0f));
+    }
+
+    @Test
+    void anInstancesLifecycleIsDeliveredToAStream() {
+        String name = "itevents" + System.nanoTime();
+        String streamId = given().contentType("application/json")
+                .body(Map.of("name", name, "partitions", 1, "compartmentId", compartment))
+            .when().post("/20180418/streams")
+            .then().statusCode(200).extract().path("id");
+        given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "displayName", name, "isEnabled", true,
+                        "condition", "{\"eventType\":\"com.oraclecloud.computeapi.*\",\"data\":{\"resourceName\":\""
+                                + name + "\"}}",
+                        "actions", Map.of("actions", List.of(Map.of(
+                                "actionType", "OSS", "isEnabled", true, "streamId", streamId)))))
+            .when().post("/20181201/rules")
+            .then().statusCode(200);
+
+        String id = launch(name).path("id");
+        given().contentType("application/json").queryParam("action", "STOP")
+            .when().post("/20160918/instances/" + id)
+            .then().statusCode(200);
+        given().when().delete("/20160918/instances/" + id).then().statusCode(204);
+
+        String cursor = given().contentType("application/json").body(Map.of("partition", "0", "type", "TRIM_HORIZON"))
+            .when().post("/20180418/streams/" + streamId + "/cursors")
+            .then().statusCode(200).extract().path("value");
+        List<String> values = await().atMost(Duration.ofSeconds(10)).until(
+                () -> given().queryParam("cursor", cursor)
+                        .when().get("/20180418/streams/" + streamId + "/messages")
+                        .then().statusCode(200).extract().path("value"),
+                hasSize(6));
+
+        List<JsonPath> envelopes = values.stream()
+                .map(value -> JsonPath.from(new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8)))
+                .toList();
+        assertThat(envelopes.stream().map(envelope -> envelope.getString("eventType")).toList(), containsInAnyOrder(
+                "com.oraclecloud.computeapi.launchinstance.begin", "com.oraclecloud.computeapi.launchinstance.end",
+                "com.oraclecloud.computeapi.instanceaction.begin", "com.oraclecloud.computeapi.instanceaction.end",
+                "com.oraclecloud.computeapi.terminateinstance.begin",
+                "com.oraclecloud.computeapi.terminateinstance.end"));
+        for (JsonPath envelope : envelopes) {
+            assertEquals("ComputeApi", envelope.getString("source"));
+            assertEquals(id, envelope.getString("data.resourceId"));
+            assertEquals(compartment, envelope.getString("data.compartmentId"));
+            assertEquals(AD, envelope.getString("data.availabilityDomain"));
+            assertEquals(imageId, envelope.getString("data.additionalDetails.imageId"));
+        }
     }
 }

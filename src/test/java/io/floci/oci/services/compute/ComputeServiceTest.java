@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -29,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +68,7 @@ class ComputeServiceTest {
     private InMemoryStorage<String, StoredVolume> volumes;
     private InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments;
     private InMemoryStorage<String, StoredImage> images;
+    private List<OciEvents.Event> events;
     private ComputeService mock;
     private ComputeService real;
 
@@ -93,6 +96,7 @@ class ComputeServiceTest {
         volumes = new InMemoryStorage<>();
         volumeAttachments = new InMemoryStorage<>();
         images = new InMemoryStorage<>();
+        events = new CopyOnWriteArrayList<>();
         mock = service(null);
         real = service(manager);
     }
@@ -101,7 +105,7 @@ class ComputeServiceTest {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments, images,
                 config, null,
                 workRequests, withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, Runnable::run);
+                ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, Runnable::run, events::add);
     }
 
     private static Map<String, Object> details() {
@@ -750,7 +754,7 @@ class ComputeServiceTest {
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                     volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool);
+                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool, events::add);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptInterrupted = new CountDownLatch(1);
             when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
@@ -793,7 +797,7 @@ class ComputeServiceTest {
         try {
             ComputeService async = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                     volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
-                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool);
+                    ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock, pool, events::add);
             CountDownLatch scriptStarted = new CountDownLatch(1);
             CountDownLatch scriptEnded = new CountDownLatch(1);
             when(manager.runUserData(any(), any(byte[].class))).thenAnswer(call -> {
@@ -993,7 +997,7 @@ class ComputeServiceTest {
         ComputeService queuedService = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments,
                 volumes, volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config),
                 network, vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(),
-                clock, queued::add);
+                clock, queued::add, events::add);
         doThrow(new IllegalStateException("Minimum memory limit allowed is 6MB")).when(manager).resize(any(), anyMap());
 
         ComputeService.Changed updated = queuedService.update(instance.getId(),
@@ -1016,11 +1020,45 @@ class ComputeServiceTest {
         return new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes, volumeAttachments,
                 images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
                 vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
-                queue::add);
+                queue::add, events::add);
     }
 
     private static Map<String, Object> resizeTo(int ocpus, int memoryInGBs) {
         return Map.of("shape", "VM.Standard.E5.Flex", "shapeConfig", Map.of("ocpus", ocpus, "memoryInGBs", memoryInGBs));
+    }
+
+    @Test
+    void anUpdateOfTheShapeEmitsItsEventOnceTheContainerHasIt() {
+        StoredInstance instance = real.launch(details()).instance();
+        List<Runnable> queue = new ArrayList<>();
+        ComputeService service = queued(queue);
+        doNothing().doThrow(new IllegalStateException("refused")).when(manager).resize(any(), anyMap());
+        events.clear();
+
+        service.update(instance.getId(), Map.of("shape", "VM.Standard.E5.Flex"), null);
+        service.update(instance.getId(), Map.of("displayName", "renamed"), null);
+        assertEquals(List.of("renamed VM.Standard.E4.Flex"), updates(), "the container still has its old shape");
+
+        queue.forEach(Runnable::run);
+        assertEquals(List.of("renamed VM.Standard.E4.Flex", "renamed VM.Standard.E5.Flex"), updates());
+    }
+
+    @Test
+    void aRefusedShapeHasAnEventOnlyWhenTheUpdateChangedMore() {
+        StoredInstance instance = real.launch(details()).instance();
+        doThrow(new IllegalStateException("refused")).when(manager).resize(any(), anyMap());
+        events.clear();
+
+        real.update(instance.getId(), Map.of("shape", "VM.Standard.E5.Flex"), null);
+        assertEquals(List.of(), updates());
+
+        real.update(instance.getId(), Map.of("shape", "VM.Standard.E5.Flex", "displayName", "renamed"), null);
+        assertEquals(List.of("renamed VM.Standard.E4.Flex"), updates());
+    }
+
+    private List<String> updates() {
+        return events.stream().filter(event -> event.eventType().endsWith(".updateinstance"))
+                .map(event -> event.resourceName() + " " + event.additionalDetails().get("shape")).toList();
     }
 
     @Test
@@ -1093,7 +1131,7 @@ class ComputeServiceTest {
         ComputeService service = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, watched, manager, OciContext.fromConfig(config), network,
                 vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
-                Runnable::run);
+                Runnable::run, events::add);
 
         String workRequestId = service.update(instance.getId(), resizeTo(4, 16), null).workRequestId();
 
@@ -1314,7 +1352,7 @@ class ComputeServiceTest {
         ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
                 vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
-                task -> { });
+                task -> { }, events::add);
         StoredInstance launching = stalled.launch(launchFrom(image.getId())).instance();
         assertEquals("PROVISIONING", launching.getLifecycleState());
 
@@ -1335,7 +1373,7 @@ class ComputeServiceTest {
         ComputeService stalled = new ComputeService(instances, vnicAttachments, bootVolumes, bootAttachments, volumes,
                 volumeAttachments, images, config, null, workRequests, manager, OciContext.fromConfig(config), network,
                 vnicId -> "10.0.1.2", ad -> ad.equalsIgnoreCase(AD), new InMemoryStorage<>(), ad -> Optional.empty(), (tenancy, region, task) -> task.run(), clock,
-                task -> { });
+                task -> { }, events::add);
         ComputeService.ImageChange created = stalled.createImage(imageDetails(source.getId()));
         assertEquals("PROVISIONING", created.image().getLifecycleState());
 
@@ -1343,6 +1381,127 @@ class ComputeServiceTest {
 
         assertEquals("DELETED", real.getImage(created.image().getId()).custom().getLifecycleState());
         assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
+    }
+
+    @Test
+    void eachOperationEmitsItsEventsWithTheInstanceDetails() {
+        Map<String, Object> details = details();
+        details.put("freeformTags", Map.of("env", "dev"));
+        String id = mock.launch(details).instance().getId();
+        mock.action(id, "STOP", null);
+        mock.action(id, "START", null);
+        mock.action(id, "SOFTRESET", null);
+        mock.update(id, Map.of("displayName", "api"), null);
+        mock.changeCompartment(id, "ocid1.compartment.oc1..other", null);
+        mock.terminate(id, null, null);
+
+        assertEquals(List.of("launchinstance.begin", "launchinstance.end",
+                "instanceaction.begin stop", "instanceaction.end stop",
+                "instanceaction.begin start", "instanceaction.end start",
+                "instanceaction.begin softreset", "instanceaction.end softreset",
+                "updateinstance",
+                "changeinstancecompartment.begin", "changeinstancecompartment.end",
+                "terminateinstance.begin", "terminateinstance.end"), emitted());
+        assertEquals(new OciEvents.Event("com.oraclecloud.computeapi.launchinstance.begin", "ComputeApi", COMPARTMENT,
+                "web", id, AD, Map.of("env", "dev"), Map.of(),
+                Map.of("imageId", IMAGE, "shape", "VM.Standard.E4.Flex", "type", "CustomerVmi")), events.getFirst());
+        assertEquals("api", events.get(8).resourceName());
+        assertEquals(COMPARTMENT, events.get(9).compartmentId());
+        assertEquals("ocid1.compartment.oc1..other", events.get(10).compartmentId());
+    }
+
+    @Test
+    void theEndEventWaitsForTheContainer() {
+        List<Runnable> queue = new ArrayList<>();
+        ComputeService queued = queued(queue);
+
+        String id = queued.launch(details()).instance().getId();
+        assertEquals(List.of("launchinstance.begin"), emitted());
+        runAll(queue);
+        assertEquals(List.of("launchinstance.begin", "launchinstance.end"), emitted());
+
+        events.clear();
+        queued.action(id, "STOP", null);
+        assertEquals(List.of("instanceaction.begin stop"), emitted());
+        runAll(queue);
+        assertEquals(List.of("instanceaction.begin stop", "instanceaction.end stop"), emitted());
+
+        events.clear();
+        queued.terminate(id, null, null);
+        assertEquals(List.of("terminateinstance.begin"), emitted());
+        runAll(queue);
+        assertEquals(List.of("terminateinstance.begin", "terminateinstance.end"), emitted());
+    }
+
+    @Test
+    void whatDockerRefusesHasNoEndEvent() {
+        when(manager.start(any(), any(), anyMap(), anyList())).thenThrow(new IllegalStateException("no image"))
+                .thenReturn(new ComputeInstanceManager.Started("172.18.0.9", 12200));
+        assertEquals("TERMINATED", real.launch(details()).instance().getLifecycleState());
+        assertEquals(List.of("launchinstance.begin"), emitted());
+
+        String id = real.launch(details()).instance().getId();
+        doThrow(new IllegalStateException("refused")).doNothing().when(manager).stop(any());
+        doThrow(new IllegalStateException("refused")).doNothing().when(manager).remove(any());
+        events.clear();
+        assertEquals("RUNNING", afterAction(id, "STOP"));
+        assertEquals("STOPPED", afterAction(id, "SOFTSTOP"));
+        real.terminate(id, null, null);
+        assertEquals("TERMINATING", real.get(id).getLifecycleState());
+        real.terminate(id, null, null);
+
+        assertEquals(List.of("instanceaction.begin stop",
+                "instanceaction.begin softstop", "instanceaction.end softstop",
+                "terminateinstance.begin",
+                "terminateinstance.begin", "terminateinstance.end"), emitted());
+    }
+
+    @Test
+    void aRequestThatChangesNothingEmitsNoEvent() {
+        String id = mock.launch(details()).instance().getId();
+        events.clear();
+
+        mock.action(id, "START", null);
+        assertThrows(OciException.class, () -> mock.action(id, "NAP", null));
+        assertThrows(OciException.class, () -> mock.update(id, Map.of("shape", "VM.Nope"), null));
+        assertEquals(List.of(), emitted());
+
+        mock.terminate(id, null, null);
+        events.clear();
+        mock.terminate(id, null, null);
+        assertEquals(List.of(), emitted());
+    }
+
+    @Test
+    void aRestartEndsOnlyTheActionItInterrupted() {
+        when(manager.resume(any())).thenReturn(Optional.of("172.18.0.10"));
+        String running = real.launch(details()).instance().getId();
+        String stopping = real.launch(details()).instance().getId();
+        queued(new ArrayList<>()).action(stopping, "SOFTSTOP", null);
+        events.clear();
+
+        real.restartPersisted();
+
+        assertEquals("RUNNING", real.get(running).getLifecycleState());
+        assertEquals("STOPPED", real.get(stopping).getLifecycleState());
+        assertEquals(List.of("instanceaction.end softstop"), emitted());
+
+        real.restartPersisted();
+        assertEquals(List.of("instanceaction.end softstop"), emitted());
+    }
+
+    private List<String> emitted() {
+        return events.stream().map(event -> {
+            Object action = event.additionalDetails().get("instanceActionType");
+            String type = event.eventType().replace("com.oraclecloud.computeapi.", "");
+            return action != null ? type + " " + action : type;
+        }).toList();
+    }
+
+    private static void runAll(List<Runnable> queue) {
+        while (!queue.isEmpty()) {
+            queue.removeFirst().run();
+        }
     }
 
     private StoredInstance stored(String id, String state, int sshHostPort) {

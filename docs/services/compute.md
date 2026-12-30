@@ -30,6 +30,9 @@ Every instance gets one primary VNIC on the subnet in `createVnicDetails` (or th
 [Networking](networking.md#vnics)), which is what the Terraform provider reads back for
 `private_ip`, `public_ip`, `hostname_label` and `create_vnic_details`.
 
+Launching, updating, moving, terminating and power actions emit events that
+[Events](events.md#events-emitted) rules match.
+
 ## Secondary VNICs
 
 `AttachVnic` adds a secondary VNIC on the subnet in `createVnicDetails.subnetId` to a `RUNNING` or
