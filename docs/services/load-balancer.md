@@ -1,9 +1,10 @@
 # Load Balancer
 
 OCI Load Balancer, API version `20170115`. Load balancers, backend sets, health checkers,
-backends and listeners are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
+backends, listeners and certificates are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
 expect, and **listeners carry traffic**: each one binds a host port of its own, forwards HTTP or
-TCP to its backends by the backend set's policy, and health checks run so the health operations
+TCP to its backends by the backend set's policy, with TLS terminated by a certificate of the load
+balancer when it has an `sslConfiguration`, and health checks run so the health operations
 report `OK`, `WARNING` or `CRITICAL`. Everything runs in process: no sidecar container.
 
 The real service lives on the `iaas.{region}.oraclecloud.com` host it shares with Networking
@@ -19,13 +20,14 @@ Load Balancer client at the emulator endpoint as you do for Networking.
 | Health checkers | GetHealthChecker, UpdateHealthChecker |
 | Backends | CreateBackend, GetBackend, ListBackends, UpdateBackend, DeleteBackend |
 | Listeners | CreateListener, UpdateListener, DeleteListener, ListListenerRules |
+| Certificates | CreateCertificate, ListCertificates, DeleteCertificate |
 | Health | GetLoadBalancerHealth, GetBackendSetHealth, GetBackendHealth, ListLoadBalancerHealths |
 | Catalogs | ListShapes, ListPolicies, ListProtocols |
 | Work requests | GetWorkRequest, ListWorkRequests |
 
-Not emulated: certificates, hostnames, path route sets, rule sets, routing policies and SSL
-cipher suites. Their paths answer `501 MethodNotImplemented`, and their embedded maps on a load
-balancer are always `{}`. TLS is not emulated either: an `sslConfiguration` on a listener or a
+Not emulated: hostnames, path route sets, rule sets, routing policies and custom SSL cipher
+suites. Their paths answer `501 MethodNotImplemented`, and their embedded maps on a load
+balancer are always `{}`. TLS to the backends is not emulated either: an `sslConfiguration` on a
 backend set is a `501`.
 
 ## Data plane
@@ -46,6 +48,8 @@ backend set is a `501`.
 - **HTTP and HTTP2 listeners** proxy each request to the backend; **TCP listeners** relay the
   connection's bytes, and when one side closes, the other first gets what was still on its way.
   **GRPC listeners** bind no port (logged).
+- **TLS**: a listener with an `sslConfiguration` terminates TLS with the certificate bundle
+  `certificateName` names, and sends plain text to its backends. See [TLS listeners](#tls-listeners).
 - **Backend choice** follows the backend set's `policy`: `ROUND_ROBIN` and `IP_HASH` (by client
   address) share traffic by `weight`; `LEAST_CONNECTIONS` takes the backend with the fewest open
   connections per unit of weight. An `offline` or `drain` backend, or one whose health is
@@ -71,15 +75,15 @@ backend set is a `501`.
       cookie `cookieName` (default `X-Oracle-BMC-LBS-Route`) with `Path` (default `/`), and with
       `Domain`, `Max-Age`, `Secure` and `HttpOnly` when `domain`, `maxAgeInSeconds`, `isSecure` and
       `isHttpOnly` ask for them. A backend set with `isSecure` cannot be used by an HTTP listener
-      (`400 InvalidParameter`).
+      without an `sslConfiguration` (`400 InvalidParameter`).
     - A `drain` backend still serves the sessions it has. When a session's backend is `offline`,
       `CRITICAL` or removed, the policy picks another one, or with `disableFallback` the answer is
       `502` until the client stops sending the cookie. A cookie the load balancer did not issue for
       this backend set and configuration is ignored.
 - **Headers**: an HTTP listener drops hop-by-hop headers, and the headers a `Connection` header
   names, in both directions, and adds `X-Forwarded-For` (appended
-  to), `X-Forwarded-Host`, `X-Forwarded-Port` (the listener's `port`), `X-Forwarded-Proto` and
-  `X-Real-IP`. With `isRequestIdEnabled` the `requestIdHeader` (default `X-Request-Id`) is kept
+  to), `X-Forwarded-Host`, `X-Forwarded-Port` (the listener's `port`), `X-Forwarded-Proto`
+  (`https` when the listener terminates TLS) and `X-Real-IP`. With `isRequestIdEnabled` the `requestIdHeader` (default `X-Request-Id`) is kept
   when the client sent one, generated otherwise, and set on the backend request and on the
   response (oci-go-sdk `load_balancer.go`).
 - **Idle timeout**: `connectionConfiguration.idleTimeout` when set, otherwise 60 s for HTTP and
@@ -106,6 +110,50 @@ backend set is a `501`.
   per connection. Link-local addresses such as `169.254.169.254` are refused.
 - **Mock mode**: `FLOCI_OCI_SERVICES_LOADBALANCER_MOCK=true` binds no port and runs no check;
   health reads `UNKNOWN`. That is the default in the test suite.
+
+## TLS listeners
+
+Upload a certificate bundle, then name it in the listener's `sslConfiguration` (`$E` is the endpoint of the
+[quickstart](#quickstart)):
+
+```bash
+oci lb certificate create $E --load-balancer-id <loadBalancerId> --certificate-name web \
+  --public-certificate-file server.pem --private-key-file server.key --wait-for-state SUCCEEDED
+oci lb listener create $E --load-balancer-id <loadBalancerId> --name https \
+  --default-backend-set-name web --port 443 --protocol HTTP --ssl-certificate-name web \
+  --ssl-verify-peer-certificate false --ssl-verify-depth 1 --wait-for-state SUCCEEDED
+
+curl --cacert ca.pem https://localhost:14080/
+```
+
+- **Certificate bundles** need only a `certificateName` (letters, digits, `-` and `_`). What else they
+  carry has to be usable: PEM certificates, an RSA or EC `privateKey` that belongs to the first
+  certificate of `publicCertificate`, and the `passphrase` of an encrypted key. Anything else is
+  `400 InvalidParameter`. For a chain, put the server certificate first and the intermediate
+  certificates after it, all in `publicCertificate`. The private key and the passphrase are never
+  returned. The key is kept decrypted in floci-oci's storage, so do not upload one that protects
+  anything real.
+- **A listener needs** a bundle with a `publicCertificate` and a `privateKey`. A bundle a listener uses
+  cannot be deleted (`409 Conflict`): upload a new one under another name, and update the listener to
+  use it. An UpdateListener without `sslConfiguration` turns TLS off. Any change to the TLS settings
+  rebinds the listener's host port, which closes its open connections.
+- **`protocols`** are the TLS versions served, by default `TLSv1.2` only. `TLSv1` and `TLSv1.1` are stored,
+  but the Java runtime has them disabled, so a listener with nothing else fails every handshake.
+- **`cipherSuiteName`** is one of the cipher suites Oracle predefines, by default
+  `oci-default-ssl-cipher-suite-v1`, and the listener serves its ciphers in their order. The default suite
+  has only ciphers for RSA certificates and for TLS 1.2: for an EC certificate or for `TLSv1.3`, name one that
+  has them, such as `oci-tls-12-13-ssl-cipher-suite-v3`. A listener whose protocols, ciphers and certificate
+  do not fit together is accepted, and its handshakes fail. Ciphers the Java runtime does not
+  serve (static RSA key exchange, CCM, 3DES and older) are left out of a suite. A load balancer with a
+  `TLSv1.3` listener cannot use `oci-wider-compatible-ssl-cipher-suite-v1`.
+- **`verifyPeerCertificate`** makes the listener ask for a client certificate that the bundle's
+  `caCertificate` verifies, over at most `verifyDepth` issuers: 1 for a client certificate its root signed,
+  2 with one intermediate certificate between them. Any other client fails the handshake. The Terraform
+  provider sends `true` unless `verify_peer_certificate = false` is set.
+- **HTTP2 listeners** with TLS negotiate HTTP/2, and still serve HTTP/1.1 clients. Backends get HTTP/1.1.
+- `serverOrderPreference` and `hasSessionResumption` are stored and read back, with no effect.
+- `certificateIds` and `trustedCertificateAuthorityIds` belong to the Certificates service, which
+  floci-oci does not have: they are a `501`.
 
 ## Wire notes
 
@@ -178,6 +226,10 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   backend set a listener uses, a second backend with the same `ipAddress:port`, a second
   listener on the same port, a duplicate name and deleting a load balancer with
   `isDeleteProtectionEnabled` are all `409 Conflict`.
+- Certificates: every error code, the `400` for a `verifyPeerCertificate` without a `caCertificate`, and a
+  second bundle under the same name being a `409`. An `sslConfiguration` without `verifyPeerCertificate` reads back
+  `false`, and without `verifyDepth` 5, the default of the Terraform provider. The `caCertificate` is not
+  added to the chain clients get.
 - Work request ids are the shared `ocid1.coreservicesworkrequest` OCIDs.
 - Data plane: the host port per listener, the 60 s and 300 s idle timeouts, a backend's first
   health check deciding its status at once, traffic reaching a backend before its first check,
@@ -197,7 +249,7 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
 
 ## Notes & limitations
 
-- Not in the data plane: TLS (listeners and backend sets reject `sslConfiguration`),
+- Not in the data plane: TLS to the backends (backend sets reject `sslConfiguration`),
   `backendMaxConnections` and `maxConnections`, GRPC, rule sets, and the backend TCP proxy protocol.
 - A WebSocket client must wait for the `101` before it sends data, as RFC 6455 section 4.1 requires:
   what it sends earlier is dropped.

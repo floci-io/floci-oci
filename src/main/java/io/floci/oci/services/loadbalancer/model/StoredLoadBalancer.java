@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A load balancer (LoadBalancer in oci-go-sdk/loadbalancer). Backend sets and listeners are kept
+ * A load balancer (LoadBalancer in oci-go-sdk/loadbalancer). Backend sets, listeners and certificates are kept
  * embedded and name-keyed, as the wire shape carries them. The fields after {@code etag} are
  * emulator internals and never reach the wire: controllers serialize through {@link #toWire()}.
  */
@@ -32,6 +32,7 @@ public class StoredLoadBalancer {
     private List<String> networkSecurityGroupIds = new ArrayList<>();
     private Map<String, StoredBackendSet> backendSets = new LinkedHashMap<>();
     private Map<String, StoredListener> listeners = new LinkedHashMap<>();
+    private Map<String, StoredCertificate> certificates = new LinkedHashMap<>();
     private Map<String, String> freeformTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> securityAttributes = new LinkedHashMap<>();
@@ -62,6 +63,8 @@ public class StoredLoadBalancer {
         this.networkSecurityGroupIds = new ArrayList<>(other.networkSecurityGroupIds);
         other.backendSets.forEach((key, set) -> this.backendSets.put(key, new StoredBackendSet(set)));
         other.listeners.forEach((key, listener) -> this.listeners.put(key, new StoredListener(listener)));
+        other.certificates.forEach((key, certificate) ->
+                this.certificates.put(key, new StoredCertificate(certificate)));
         this.freeformTags = new LinkedHashMap<>(other.freeformTags);
         this.definedTags = new LinkedHashMap<>(other.definedTags);
         this.securityAttributes = new LinkedHashMap<>(other.securityAttributes);
@@ -103,7 +106,9 @@ public class StoredLoadBalancer {
         wire.put("listeners", listenerWire);
         wire.put("hostnames", Map.of());
         wire.put("sslCipherSuites", Map.of());
-        wire.put("certificates", Map.of());
+        Map<String, Object> certificateWire = new LinkedHashMap<>();
+        certificates.forEach((key, certificate) -> certificateWire.put(key, certificate.toWire()));
+        wire.put("certificates", certificateWire);
         Map<String, Object> backendSetWire = new LinkedHashMap<>();
         backendSets.forEach((key, set) -> backendSetWire.put(key, set.toWire()));
         wire.put("backendSets", backendSetWire);
@@ -251,6 +256,14 @@ public class StoredLoadBalancer {
 
     public void setListeners(Map<String, StoredListener> listeners) {
         this.listeners = listeners;
+    }
+
+    public Map<String, StoredCertificate> getCertificates() {
+        return certificates;
+    }
+
+    public void setCertificates(Map<String, StoredCertificate> certificates) {
+        this.certificates = certificates;
     }
 
     public Map<String, String> getFreeformTags() {

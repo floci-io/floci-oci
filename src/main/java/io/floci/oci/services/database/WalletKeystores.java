@@ -8,7 +8,6 @@ import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.crypto.digests.SHA256Digest;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMEncryptedKeyPair;
 import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
@@ -42,7 +41,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
-import java.security.Provider;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -50,6 +48,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static io.floci.oci.core.common.BouncyCastleInitializer.provider;
 
 /**
  * Moves the keystores of an Autonomous Database Free wallet from the container's wallet password
@@ -70,17 +70,6 @@ final class WalletKeystores {
             "-----BEGIN ([A-Z0-9 ]+)-----\\r?\\n.*?-----END \\1-----\\r?\\n?", Pattern.DOTALL);
 
     private WalletKeystores() {
-    }
-
-    /**
-     * A private instance rather than the registered "BC" provider: under Quarkus the registered one
-     * can come from another class loader, and its ciphers then fail to recognise this class loader's
-     * PBE keys ("Error finalising cipher").
-     */
-    private static final Provider PROVIDER = new BouncyCastleProvider();
-
-    private static Provider provider() {
-        return PROVIDER;
     }
 
     private static InputDecryptorProvider decryptor(char[] password) throws GeneralSecurityException {

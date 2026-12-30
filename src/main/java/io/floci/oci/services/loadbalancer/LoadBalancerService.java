@@ -19,6 +19,7 @@ import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
 import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
+import io.floci.oci.services.loadbalancer.model.StoredCertificate;
 import io.floci.oci.services.loadbalancer.model.StoredListener;
 import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import io.quarkus.runtime.StartupEvent;
@@ -55,9 +56,9 @@ import java.util.regex.Pattern;
  * backends, and to the {@link LoadBalancerHealthChecker}, whose results the health operations
  * report. In mock mode nothing listens and health reads UNKNOWN.
  *
- * <p>Certificates, hostnames, path route sets, rule sets, routing policies and SSL cipher suites
- * are not emulated, and neither is TLS on listeners and backend sets: requests that need them
- * answer 501 MethodNotImplemented.
+ * <p>Hostnames, path route sets, rule sets, routing policies and custom SSL cipher suites are not
+ * emulated, and neither is TLS to backend sets: requests that need them answer 501
+ * MethodNotImplemented.
  */
 @ApplicationScoped
 public class LoadBalancerService implements Resettable, CompartmentUsage, NetworkUsage {
@@ -76,8 +77,8 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     private static final Set<String> SORT_FIELDS = Set.of("TIMECREATED", "DISPLAYNAME");
     private static final Set<String> SORT_ORDERS = Set.of("ASC", "DESC");
     /** Embedded maps of CreateLoadBalancerDetails whose resources floci-oci does not emulate. */
-    private static final List<String> UNSUPPORTED_EMBEDDED = List.of("certificates", "hostnames",
-            "sslCipherSuites", "pathRouteSets", "ruleSets");
+    private static final List<String> UNSUPPORTED_EMBEDDED = List.of("hostnames", "sslCipherSuites",
+            "pathRouteSets", "ruleSets");
 
     /** HealthChecker defaults for the fields HealthCheckerDetails leaves optional. */
     static final int DEFAULT_HEALTH_PORT = 0;
@@ -259,6 +260,13 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                         "backendSets." + entry.getKey())));
             }
         }
+        Map<String, Object> certificates = map(details, "certificates");
+        if (certificates != null) {
+            for (Map.Entry<String, Object> entry : certificates.entrySet()) {
+                addCertificate(lb, LoadBalancerSsl.certificate(asMap(entry.getValue(),
+                        "certificates." + entry.getKey())));
+            }
+        }
         Map<String, Object> listeners = map(details, "listeners");
         if (listeners != null) {
             for (Map.Entry<String, Object> entry : listeners.entrySet()) {
@@ -437,7 +445,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
             StoredBackendSet updated = backendSet(backendSetName, details);
             for (StoredListener listener : lb.getListeners().values()) {
                 if (backendSetName.equals(listener.getDefaultBackendSetName())) {
-                    requireCookieFits(listener.getName(), listener.getProtocol(), updated);
+                    requireCookieFits(listener, updated);
                 }
             }
             lb.getBackendSets().put(backendSetName, updated);
@@ -546,6 +554,37 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     public synchronized List<Map<String, Object>> listListenerRules(String loadBalancerId, String listenerName) {
         listener(active(loadBalancerId), listenerName);
         return List.of();
+    }
+
+    public synchronized List<StoredCertificate> listCertificates(String loadBalancerId) {
+        return active(loadBalancerId).getCertificates().values().stream().map(StoredCertificate::new).toList();
+    }
+
+    public String createCertificate(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        StoredCertificate certificate = LoadBalancerSsl.certificate(details);
+        return mutate(loadBalancerId, ifMatch, "CreateCertificate", lb -> addCertificate(lb, certificate));
+    }
+
+    /**
+     * "You cannot delete an SSL certificate that is associated with a listener or backend set" (Deleting a Load
+     * Balancer Certificate). The error code is inferred.
+     */
+    public String deleteCertificate(String loadBalancerId, String certificateName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteCertificate", lb -> {
+            if (lb.getCertificates().remove(certificateName) == null) {
+                throw OciException.notAuthorizedOrNotFound("Certificate " + certificateName
+                        + " not found in load balancer " + loadBalancerId);
+            }
+            List<String> users = lb.getListeners().values().stream()
+                    .filter(listener -> listener.getSslConfiguration() != null && certificateName.equals(
+                            listener.getSslConfiguration().get(LoadBalancerSsl.CERTIFICATE_NAME)))
+                    .map(StoredListener::getName)
+                    .toList();
+            if (!users.isEmpty()) {
+                throw OciException.conflict("Certificate " + certificateName + " is used by listeners " + users
+                        + "; delete or update them first");
+            }
+        });
     }
 
     // ── Health ─────────────────────────────────────────────────────────────────
@@ -772,6 +811,15 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
             }
         }
         lb.getListeners().put(listener.getName(), listener);
+        LoadBalancerSsl.requireSuitesFitTls13(lb.getListeners().values().stream()
+                .map(StoredListener::getSslConfiguration).filter(Objects::nonNull).toList());
+    }
+
+    private static void addCertificate(StoredLoadBalancer lb, StoredCertificate certificate) {
+        if (lb.getCertificates().putIfAbsent(certificate.getCertificateName(), certificate) != null) {
+            throw OciException.conflict("Certificate " + certificate.getCertificateName()
+                    + " already exists in this load balancer");
+        }
     }
 
     private static Map<String, Object> shapeDetails(String shapeName, Map<String, Object> details) {
@@ -907,13 +955,16 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
 
     /**
      * "If you set this field to true, you cannot associate the corresponding backend set with an
-     * HTTP listener" (oci-go-sdk lb_cookie_session_persistence_configuration_details.go, IsSecure).
+     * HTTP listener" (oci-go-sdk lb_cookie_session_persistence_configuration_details.go, IsSecure). An HTTP
+     * listener with an SSL configuration is what Oracle's documentation calls an HTTPS one.
      */
-    private static void requireCookieFits(String listenerName, String protocol, StoredBackendSet set) {
+    private static void requireCookieFits(StoredListener listener, StoredBackendSet set) {
         Map<String, Object> lbCookie = set.getLbCookieSessionPersistenceConfiguration();
-        if ("HTTP".equals(protocol) && lbCookie != null && Boolean.TRUE.equals(lbCookie.get("isSecure"))) {
-            throw OciException.invalidParameter("Listener " + listenerName + ": an HTTP listener cannot use backend "
-                    + "set " + set.getName() + ", whose lbCookieSessionPersistenceConfiguration has isSecure true");
+        if ("HTTP".equals(listener.getProtocol()) && listener.getSslConfiguration() == null
+                && lbCookie != null && Boolean.TRUE.equals(lbCookie.get("isSecure"))) {
+            throw OciException.invalidParameter("Listener " + listener.getName() + ": an HTTP listener without an "
+                    + "sslConfiguration cannot use backend set " + set.getName()
+                    + ", whose lbCookieSessionPersistenceConfiguration has isSecure true");
         }
     }
 
@@ -999,10 +1050,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         requirePort(port, "port");
         String protocol = requireString(details, "protocol");
         LoadBalancerCatalog.requireProtocol(protocol);
-        requireCookieFits(name, protocol, lb.getBackendSets().get(defaultBackendSetName));
-        if (details.get("sslConfiguration") != null) {
-            throw OciException.notImplemented("TLS listeners (sslConfiguration) are not emulated by floci-oci");
-        }
+        Map<String, Object> ssl = map(details, "sslConfiguration");
         for (String field : List.of("hostnameNames", "ruleSetNames")) {
             Object names = details.get(field);
             if (names instanceof Collection<?> items && !items.isEmpty()) {
@@ -1024,6 +1072,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         listener.setPort(port);
         listener.setProtocol(protocol);
         listener.setConnectionConfiguration(connection == null ? null : new LinkedHashMap<>(connection));
+        listener.setSslConfiguration(ssl == null ? null
+                : LoadBalancerSsl.listenerConfiguration(name, ssl, lb.getCertificates()));
+        requireCookieFits(listener, lb.getBackendSets().get(defaultBackendSetName));
         return listener;
     }
 

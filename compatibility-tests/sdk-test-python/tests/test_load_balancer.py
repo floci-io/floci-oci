@@ -1,7 +1,13 @@
 """Load Balancer management plane validated through the real oci Python SDK."""
 
+import datetime
+
 import oci
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from conftest import ENDPOINT, TENANCY
 
@@ -9,6 +15,31 @@ from conftest import ENDPOINT, TENANCY
 @pytest.fixture(scope="module")
 def load_balancer(sdk_config):
     return oci.load_balancer.LoadBalancerClient(sdk_config, service_endpoint=ENDPOINT)
+
+
+def self_signed_certificate(key_format, passphrase):
+    """A certificate and its private key encrypted with the passphrase, both in PEM."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "py-compat-lb")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    return (
+        certificate.public_bytes(serialization.Encoding.PEM).decode(),
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            key_format,
+            serialization.BestAvailableEncryption(passphrase.encode()),
+        ).decode(),
+    )
 
 
 def test_catalogs_are_listed(load_balancer):
@@ -54,10 +85,44 @@ def test_load_balancer_lifecycle(load_balancer, network):
             ),
             load_balancer_id,
         )
+        public_certificates = {}
+        for name, key_format in (
+            ("cert", serialization.PrivateFormat.PKCS8),
+            ("openssl", serialization.PrivateFormat.TraditionalOpenSSL),
+        ):
+            public_certificates[name], private_key = self_signed_certificate(key_format, "changeit")
+            load_balancer.create_certificate(
+                oci.load_balancer.models.CreateCertificateDetails(
+                    certificate_name=name,
+                    public_certificate=public_certificates[name],
+                    private_key=private_key,
+                    passphrase="changeit",
+                ),
+                load_balancer_id,
+            )
+        load_balancer.create_listener(
+            oci.load_balancer.models.CreateListenerDetails(
+                name="https",
+                default_backend_set_name="web",
+                port=8443,
+                protocol="HTTP",
+                ssl_configuration=oci.load_balancer.models.SSLConfigurationDetails(certificate_name="cert"),
+            ),
+            load_balancer_id,
+        )
 
         lb = load_balancer.get_load_balancer(load_balancer_id).data
         assert lb.lifecycle_state == "ACTIVE"
         assert lb.listeners["tcp"].port == 443
+        assert lb.listeners["https"].ssl_configuration.certificate_name == "cert"
+        assert lb.listeners["https"].ssl_configuration.protocols == ["TLSv1.2"]
+        certificates = load_balancer.list_certificates(load_balancer_id).data
+        assert {
+            certificate.certificate_name: certificate.public_certificate for certificate in certificates
+        } == public_certificates
+        with pytest.raises(oci.exceptions.ServiceError) as in_use:
+            load_balancer.delete_certificate(load_balancer_id, "cert")
+        assert in_use.value.status == 409
         assert [backend.name for backend in lb.backend_sets["web"].backends] == ["10.0.0.3:8080"]
         assert load_balancer.get_backend(load_balancer_id, "web", "10.0.0.3:8080").data.weight == 1
         # 10.0.0.3 answers nothing: UNKNOWN until its first health check, CRITICAL after.

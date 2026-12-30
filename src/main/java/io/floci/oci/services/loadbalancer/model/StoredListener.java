@@ -15,6 +15,7 @@ public class StoredListener {
     private int port;
     private String protocol;
     private Map<String, Object> connectionConfiguration;
+    private Map<String, Object> sslConfiguration;
     /** The host port the data plane serves this listener on. Not part of the wire shape. */
     private Integer hostPort;
 
@@ -28,6 +29,7 @@ public class StoredListener {
         this.protocol = other.protocol;
         this.connectionConfiguration = other.connectionConfiguration == null ? null
                 : new LinkedHashMap<>(other.connectionConfiguration);
+        this.sslConfiguration = other.sslConfiguration == null ? null : new LinkedHashMap<>(other.sslConfiguration);
         this.hostPort = other.hostPort;
     }
 
@@ -41,6 +43,9 @@ public class StoredListener {
         wire.put("ruleSetNames", List.of());
         if (connectionConfiguration != null) {
             wire.put("connectionConfiguration", connectionConfiguration);
+        }
+        if (sslConfiguration != null) {
+            wire.put("sslConfiguration", sslConfiguration);
         }
         return wire;
     }
@@ -83,6 +88,14 @@ public class StoredListener {
 
     public void setConnectionConfiguration(Map<String, Object> connectionConfiguration) {
         this.connectionConfiguration = connectionConfiguration;
+    }
+
+    public Map<String, Object> getSslConfiguration() {
+        return sslConfiguration;
+    }
+
+    public void setSslConfiguration(Map<String, Object> sslConfiguration) {
+        this.sslConfiguration = sslConfiguration;
     }
 
     public Integer getHostPort() {

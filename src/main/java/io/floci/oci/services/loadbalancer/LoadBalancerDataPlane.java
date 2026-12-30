@@ -61,7 +61,8 @@ import java.util.function.Predicate;
  * HTTP or HTTP2 listener proxies each request, a TCP listener relays each connection, to a
  * backend of its default backend set picked by {@link LoadBalancerBackendPicker}, or the one the
  * client's session is kept on ({@link LoadBalancerSessionCookies}). An HTTP or HTTP2 listener also
- * passes WebSocket handshakes on and tunnels the connection ({@link LoadBalancerTunnel}). A GRPC
+ * passes WebSocket handshakes on and tunnels the connection ({@link LoadBalancerTunnel}). A listener with an SSL
+ * configuration terminates TLS ({@link LoadBalancerListenerTls}) and reaches its backends in plain text. A GRPC
  * listener binds nothing. The bound port is logged; a listener keeps it across updates and, with persistent
  * storage, across restarts when it is still free.
  *
@@ -125,7 +126,7 @@ public class LoadBalancerDataPlane {
 
     /** What a listener forwards to, swapped whole on every change of its load balancer. */
     record Route(String loadBalancerId, String listenerName, int listenerPort, int idleTimeoutSeconds,
-                 StoredBackendSet backendSet, boolean requestIdEnabled, String requestIdHeader) {
+                 StoredBackendSet backendSet, boolean requestIdEnabled, String requestIdHeader, boolean tls) {
 
         /**
          * Whether a connection opened to {@code backendName} under this route may stay open under
@@ -160,6 +161,8 @@ public class LoadBalancerDataPlane {
         private boolean moved;
         private boolean tcp;
         private int idleTimeoutSeconds;
+        /** Null when the listener serves plain text. */
+        private LoadBalancerListenerTls tls;
         private volatile Route route;
         private HttpServer httpServer;
         private NetServer netServer;
@@ -201,6 +204,7 @@ public class LoadBalancerDataPlane {
                 keep.add(key);
                 boolean tcp = "TCP".equals(listener.getProtocol());
                 int idleTimeout = idleTimeoutSeconds(listener, tcp);
+                LoadBalancerListenerTls tls = LoadBalancerListenerTls.of(lb, listener);
                 Route route = route(lb, listener, idleTimeout);
                 ListenerRuntime runtime = listeners.get(key);
                 if (runtime == null) {
@@ -208,6 +212,7 @@ public class LoadBalancerDataPlane {
                     runtime.hostPort = claimPort(listener.getHostPort());
                     runtime.tcp = tcp;
                     runtime.idleTimeoutSeconds = idleTimeout;
+                    runtime.tls = tls;
                     runtime.route = route;
                     listeners.put(key, runtime);
                     created.add(runtime);
@@ -215,9 +220,11 @@ public class LoadBalancerDataPlane {
                 } else {
                     runtime.route = route;
                     closeTunnels(runtime, tunnel -> !tunnel.servedBy(route));
-                    if (runtime.tcp != tcp || runtime.idleTimeoutSeconds != idleTimeout) {
+                    if (runtime.tcp != tcp || runtime.idleTimeoutSeconds != idleTimeout
+                            || !Objects.equals(runtime.tls, tls)) {
                         runtime.tcp = tcp;
                         runtime.idleTimeoutSeconds = idleTimeout;
+                        runtime.tls = tls;
                         restart(runtime);
                     }
                 }
@@ -316,21 +323,29 @@ public class LoadBalancerDataPlane {
         long generation = ++runtime.generation;
         int port = runtime.hostPort;
         if (runtime.tcp) {
-            NetServer server = vertx.createNetServer(new NetServerOptions()
+            NetServerOptions options = new NetServerOptions()
                     .setHost("0.0.0.0")
                     .setPort(port)
                     .setTcpKeepAlive(true)
                     .setIdleTimeout(runtime.idleTimeoutSeconds)
-                    .setIdleTimeoutUnit(TimeUnit.SECONDS));
+                    .setIdleTimeoutUnit(TimeUnit.SECONDS);
+            if (runtime.tls != null) {
+                runtime.tls.applyTo(options);
+            }
+            NetServer server = vertx.createNetServer(options);
             server.connectHandler(socket -> handleTcp(runtime, socket));
             runtime.netServer = server;
             server.listen().onComplete(outcome -> onListen(runtime, generation, outcome.cause()));
         } else {
-            HttpServer server = vertx.createHttpServer(new HttpServerOptions()
+            HttpServerOptions options = new HttpServerOptions()
                     .setHost("0.0.0.0")
                     .setPort(port)
                     .setIdleTimeout(runtime.idleTimeoutSeconds)
-                    .setIdleTimeoutUnit(TimeUnit.SECONDS));
+                    .setIdleTimeoutUnit(TimeUnit.SECONDS);
+            if (runtime.tls != null) {
+                runtime.tls.applyTo(options);
+            }
+            HttpServer server = vertx.createHttpServer(options);
             server.requestHandler(request -> handleHttp(runtime, request));
             runtime.httpServer = server;
             server.listen().onComplete(outcome -> onListen(runtime, generation, outcome.cause()));
@@ -367,7 +382,8 @@ public class LoadBalancerDataPlane {
         if (failure == null) {
             runtime.attempts = 0;
             LOG.infov("Load balancer {0} listener {1} ({2} port {3}) is served on host port {4}",
-                    runtime.loadBalancerId, runtime.name, runtime.tcp ? "TCP" : "HTTP",
+                    runtime.loadBalancerId, runtime.name,
+                    (runtime.tcp ? "TCP" : "HTTP") + (runtime.tls != null ? " over TLS" : ""),
                     String.valueOf(route.listenerPort()), String.valueOf(runtime.hostPort));
             if (!runtime.moved) {
                 return null;
@@ -450,7 +466,7 @@ public class LoadBalancerDataPlane {
         StoredBackendSet set = lb.getBackendSets().get(listener.getDefaultBackendSetName());
         return new Route(lb.getId(), listener.getName(), listener.getPort(), idleTimeoutSeconds,
                 set == null ? new StoredBackendSet() : new StoredBackendSet(set),
-                lb.isRequestIdEnabled(), lb.getRequestIdHeader());
+                lb.isRequestIdEnabled(), lb.getRequestIdHeader(), listener.getSslConfiguration() != null);
     }
 
     private static int idleTimeoutSeconds(StoredListener listener, boolean tcp) {
@@ -724,12 +740,19 @@ public class LoadBalancerDataPlane {
                     ? clientIp : forwardedFor + ", " + clientIp);
             headers.set("X-Real-IP", clientIp);
         }
-        String host = request.getHeader("Host");
+        String host = host(request);
         if (host != null) {
+            headers.set("Host", host);
             headers.set("X-Forwarded-Host", host);
         }
         headers.set("X-Forwarded-Port", String.valueOf(route.listenerPort()));
-        headers.set("X-Forwarded-Proto", "http");
+        headers.set("X-Forwarded-Proto", route.tls() ? "https" : "http");
+    }
+
+    /** An HTTP/2 client names the host in the {@code :authority} pseudo-header, which its backend cannot get. */
+    private static String host(HttpServerRequest request) {
+        String host = request.getHeader("Host");
+        return host == null && request.authority() != null ? request.authority().toString() : host;
     }
 
     private static void copyResponseHeaders(MultiMap headers, HttpServerResponse response) {
