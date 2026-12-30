@@ -313,6 +313,31 @@ class NosqlDmlServiceTest {
     }
 
     @Test
+    void recordFieldsAreFoundInAnyCaseAndMapAndJsonKeysOnlyInTheirOwn() {
+        createTable("homes", "CREATE TABLE homes (id INTEGER, info JSON, tags MAP(RECORD(Hue STRING)),"
+                + " addr RECORD(street STRING, geo RECORD(Lat DOUBLE), built TIMESTAMP(0)), PRIMARY KEY (id))");
+        items("INSERT INTO homes VALUES (1, {\"city\" : \"Lima\"}, {\"door\" : {\"hue\" : \"red\"}},"
+                + " {\"street\" : \"b\", \"geo\" : {\"lat\" : 1.5}, \"built\" : \"2020-01-01T00:00:00\"})");
+        items("INSERT INTO homes (id, addr) VALUES (2, {\"street\" : \"a\"})");
+
+        Map<String, Object> read = items("SELECT h.ADDR.Street AS s, addr.GEO.lat AS lat, tags.door.HUE AS hue"
+                + " FROM homes h WHERE addr.STREET = 'b'").getFirst();
+        assertEquals(Map.of("s", "b", "lat", 1.5, "hue", "red"), read);
+        assertEquals(List.of(Map.of("id", 2), Map.of("id", 1)), items("SELECT id FROM homes ORDER BY addr.STREET"));
+        assertEquals(1, items("SELECT id FROM homes WHERE addr.BUILT = '2020-01-01T00:00:00.000Z'").size());
+
+        assertEquals(List.of(Map.of("NumRowsUpdated", 1)),
+                items("UPDATE homes SET info = ADDR.Street WHERE id = 2"));
+        assertEquals(List.of(Map.of("Street", "c")),
+                items("UPDATE homes SET addr.STREET = 'c' WHERE id = 1 RETURNING addr.Street"));
+
+        Map<String, Object> keys = items("SELECT homes.info.City AS json, tags.Door AS map FROM homes"
+                + " WHERE id = 1").getFirst();
+        assertNull(keys.get("json"));
+        assertNull(keys.get("map"));
+    }
+
+    @Test
     void aNumberOutOfRangeIsASyntaxError() {
         seed();
         assertTrue(refused("UPDATE users SET age = 1e3000000000 WHERE id = 1").contains("out of range"));

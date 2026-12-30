@@ -34,6 +34,7 @@ import io.floci.oci.services.nosql.model.StoredNosqlTable.Column;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.Index;
 import io.floci.oci.services.nosql.model.StoredNosqlTable.IndexKey;
 import io.floci.oci.services.nosql.query.NosqlQueryEvaluator;
+import io.floci.oci.services.nosql.query.NosqlQueryEvaluator.PathTypes;
 import io.floci.oci.services.nosql.query.NosqlQueryParser;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.DeleteStatement;
 import io.floci.oci.services.nosql.query.NosqlQueryParser.Expr;
@@ -73,7 +74,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -1106,7 +1106,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
             if (parsed instanceof SelectQuery select) {
                 List<Map<String, Object>> values = liveRows(table);
                 List<Map<String, Object>> items = new NosqlQueryEvaluator(select, variables, columnNames(table),
-                        timestampPrecisions(table)).execute(values);
+                        pathTypes(table)).execute(values);
                 return new QueryOutcome(items, values.size(), 0, true);
             }
             if (nextPage) {
@@ -1115,11 +1115,11 @@ public class NosqlService implements CompartmentUsage, Resettable {
             }
             NosqlDml.check(table, parsed);
             NosqlQueryEvaluator evaluator = NosqlQueryEvaluator.forWrite(NosqlDml.scope(parsed), variables,
-                    columnNames(table), timestampPrecisions(table));
+                    columnNames(table), pathTypes(table));
             NosqlDml.expressions(parsed).forEach(evaluator::requireBound);
             NosqlQueryEvaluator returning = parsed.projection() == null ? null
                     : NosqlQueryEvaluator.forWrite(parsed.projection(), variables, columnNames(table),
-                            timestampPrecisions(table));
+                            pathTypes(table));
             return switch (parsed) {
                 case InsertStatement insert -> insert(table, insert, evaluator, returning);
                 case UpdateStatement update -> update(table, update, evaluator, returning);
@@ -1135,10 +1135,21 @@ public class NosqlService implements CompartmentUsage, Resettable {
         return table.getColumns().stream().map(Column::getName).toList();
     }
 
-    /** The evaluator asks for every value it reads, and the answer depends on the schema only. */
-    private static Function<List<String>, OptionalInt> timestampPrecisions(StoredNosqlTable table) {
+    /** What the paths of a statement mean in {@code table}, each path worked out once. */
+    private static PathTypes pathTypes(StoredNosqlTable table) {
         Map<List<String>, OptionalInt> precisions = new HashMap<>();
-        return path -> precisions.computeIfAbsent(path, p -> timestampPrecision(table, p));
+        Map<List<String>, List<String>> declared = new HashMap<>();
+        return new PathTypes() {
+            @Override
+            public OptionalInt timestampPrecision(List<String> path) {
+                return precisions.computeIfAbsent(path, p -> NosqlService.timestampPrecision(table, p));
+            }
+
+            @Override
+            public List<String> declared(List<String> path) {
+                return declared.computeIfAbsent(path, p -> declaredPath(table, p));
+            }
+        };
     }
 
     private QueryOutcome insert(StoredNosqlTable table, InsertStatement insert, NosqlQueryEvaluator evaluator,
@@ -1250,6 +1261,31 @@ public class NosqlService implements CompartmentUsage, Resettable {
             tables.put(table.getId(), table);
             rows.apply(StorageBatch.puts(puts));
         }
+    }
+
+    /** {@code path} with its RECORD fields as declared; the engine compares those names without regard to case. */
+    private static List<String> declaredPath(StoredNosqlTable table, List<String> path) {
+        Column column = table.column(path.getFirst());
+        if (column == null || path.size() == 1) {
+            return path;
+        }
+        List<String> declared = new ArrayList<>(path);
+        ColumnType type = columnType(column);
+        for (int i = 1; i < path.size() && type != null; i++) {
+            String step = path.get(i);
+            if ("RECORD".equals(type.base())) {
+                RecordField field = type.fields().stream()
+                        .filter(candidate -> candidate.name().equalsIgnoreCase(step)).findFirst().orElse(null);
+                if (field == null) {
+                    return declared;
+                }
+                declared.set(i, field.name());
+                type = field.type();
+            } else {
+                type = "MAP".equals(type.base()) ? type.element() : null;
+            }
+        }
+        return declared;
     }
 
     /**
