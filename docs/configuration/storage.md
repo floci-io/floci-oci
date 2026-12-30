@@ -22,6 +22,19 @@ after the response, such as the periodic flush in `hybrid` mode, cannot change a
 Whether a client retries the 500 depends on its SDK and retry policy (the OCI SDKs' default policies
 retry it).
 
+## State reset
+
+`POST /_floci/state/reset` clears every service, including the saved files of a service that has not been used
+since floci-oci started. It keeps:
+
+- the TLS certificate in `tls`, and any other directory or file that is not a service's saved state
+- the files of a service in `memory` mode, such as [seed files](shared-core.md#memory-seed-files)
+- WAL recovery archives
+
+Unless every service is in `memory` mode, a reset fails with `500` and changes nothing when the directory also
+holds the lock file of another Floci emulator, such as `.floci-gcp.lock`. The log names that file. Give each
+emulator its own `floci-oci.storage.persistent-path`.
+
 ## WAL recovery archives
 
 When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
