@@ -153,6 +153,16 @@ class IntegrationServiceTest {
 
         assertEquals("MissingParameter", e.getCode());
         assertTrue(e.getMessage().contains(field), e.getMessage());
+        assertRefused("MissingParameter", 400, () -> service.create(details(" ")));
+    }
+
+    @Test
+    void whatGetReturnsIsACopy() {
+        String id = create(details("oic"));
+
+        service.get(id).setDisplayName("changed outside");
+
+        assertEquals("oic", service.get(id).getDisplayName());
     }
 
     @Test
@@ -260,6 +270,8 @@ class IntegrationServiceTest {
         details.put("isFileServerEnabled", true);
         details.put("isVisualBuilderEnabled", true);
         details.put("freeformTags", Map.of("team", "apps"));
+        details.put("definedTags", Map.of("ops", Map.of("cost", "42")));
+        details.put("securityAttributes", Map.of("zpr", Map.of("app", "x")));
         details.put("customEndpoint", Map.of("hostname", "oic.example.com"));
         details.put("alternateCustomEndpoints", List.of(Map.of("hostname", "alt.example.com")));
         String id = create(details);
