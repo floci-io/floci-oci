@@ -972,6 +972,7 @@ class LoadBalancerDataPlaneTest {
             assertEquals(Set.of("200:" + other.name), bodies(lbId, cookie), "falls back to the policy");
 
             mutate("PUT", "/loadBalancers/" + lbId + "/backendSets/web", backendSet("ROUND_ROBIN", Map.of(), a, b));
+            await().atMost(WAIT).until(() -> "OK".equals(backendHealth(lbId, "web", mine.port(), "status")));
             assertEquals(Set.of("200:a", "200:b"), bodies(lbId, cookie), "clearing the configuration ends stickiness");
             assertNull(routeCookie(send(lbId, ""), "X-Oracle-OCI-lb"));
             mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
