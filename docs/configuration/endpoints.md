@@ -12,7 +12,7 @@ refused for a region the tenancy has not subscribed to.
 | `GET` | `/_floci/health` | `200` with the [health body](#health) |
 | `GET` | `/_floci/info` | `200` with the [emulator manifest](#emulator-manifest) |
 | `GET` | `/_floci/init` | `200` with the [init hook state](#init-hooks) |
-| `POST` | `/_floci/state/reset` | `200` `{"status": "OK"}`, after clearing the state of every service |
+| `POST` | `/_floci/state/reset` | `200` `{"status": "OK"}`, after clearing the [state of every service](storage.md#state-reset) |
 | `GET` | `/_floci/tls-cert` | `200` with the TLS certificate (`application/x-pem-file`), or `404` with a [JSON explanation](#tls-certificate) |
 | `GET` | `/_floci/ca.pem` | `200` with the same certificate as `/_floci/tls-cert`, as `text/plain`, or the same `404` |
 | `GET` | `/_floci/sidecar-ca` | `200` with the [CA of sidecar certificates](#sidecar-ca) (`application/x-pem-file`); floci-oci only |

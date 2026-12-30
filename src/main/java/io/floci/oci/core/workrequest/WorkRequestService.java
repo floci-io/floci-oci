@@ -42,6 +42,10 @@ public class WorkRequestService {
 
     private static final Logger LOG = Logger.getLogger(WorkRequestService.class);
 
+    public static final String STORAGE_KEY = "workrequests";
+    /** The name of the global store's file, without its extension. */
+    public static final String GLOBAL_STORE = "identity-workrequests";
+
     /** The one service whose work requests predate the global store; see the migration below. */
     private static final String LEGACY_GLOBAL_SERVICE = "identity";
 
@@ -55,10 +59,10 @@ public class WorkRequestService {
                               ServiceRegistry serviceRegistry) {
         this.ociContext = ociContext;
         this.serviceRegistry = serviceRegistry;
-        this.store = storageFactory.create("workrequests", "workrequests.json",
+        this.store = storageFactory.create(STORAGE_KEY, "workrequests.json",
                 new TypeReference<Map<String, StoredWorkRequest>>() {});
-        this.globalStore = storageFactory.createGlobal("workrequests",
-                "identity-workrequests.json",
+        this.globalStore = storageFactory.createGlobal(STORAGE_KEY,
+                GLOBAL_STORE + ".json",
                 new TypeReference<Map<String, StoredWorkRequest>>() {});
         storageFactory.afterLoad(this::moveIdentityWorkRequestsToGlobalStore);
     }

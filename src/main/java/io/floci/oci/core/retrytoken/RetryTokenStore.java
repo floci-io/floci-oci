@@ -37,10 +37,10 @@ import java.util.stream.Stream;
  * tenancy; keys already carry the region. Requests outside a registered service use
  * {@link #DEFAULT_STORAGE_KEY}.
  *
- * <p>{@code POST /_floci/state/reset} runs {@link #clear()} and then {@code StorageFactory.clearAll()}.
- * {@link #clear()} opens every service's store first, because stores open lazily and {@code clearAll()}
- * only empties stores already open: after a restart with persistent storage, receipt files not yet
- * touched would otherwise survive the reset. It also starts a new generation, so a request that began
+ * <p>{@code POST /_floci/state/reset} runs {@link #clear()} and then {@code StorageReset.clear()}.
+ * {@link #clear()} opens every service's store first, because stores open lazily and a reset keeps the
+ * seed files of memory stores: receipts in a seed file not read yet would otherwise be back after the
+ * reset. It also starts a new generation, so a request that began
  * before the reset cannot record its receipt after it. Either way, a retry never replays a response for
  * a resource the reset removed.
  */
@@ -59,7 +59,7 @@ public class RetryTokenStore implements Resettable {
 
     /** Recently deleted OCIDs (globally unique), with the delete's work request when it had one. */
     private final Map<String, Deletion> recentlyDeleted = new ConcurrentHashMap<>();
-    static final String DEFAULT_STORAGE_KEY = "retrytokens";
+    public static final String DEFAULT_STORAGE_KEY = "retrytokens";
 
     private final Function<String, StorageBackend<String, StoredRetryReceipt>> backendFor;
     private final Map<String, StorageBackend<String, StoredRetryReceipt>> backends = new ConcurrentHashMap<>();
@@ -199,8 +199,8 @@ public class RetryTokenStore implements Resettable {
     }
 
     /**
-     * Opens every service's store, so the {@code StorageFactory.clearAll()} the reset runs next empties
-     * receipt files this process never touched, and starts a new generation.
+     * Opens every service's store, so the {@code StorageReset.clear()} the reset runs next also empties
+     * the ones this process never touched, and starts a new generation.
      */
     @Override
     public synchronized void clear() {

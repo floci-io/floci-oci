@@ -3,10 +3,10 @@ package io.floci.oci.lifecycle;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHook;
 import io.floci.core.lifecycle.Resettable;
-import io.floci.core.storage.StorageFactory;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.ServiceRegistry;
+import io.floci.oci.core.storage.StorageReset;
 import io.floci.oci.core.tls.SidecarCertificates;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -50,7 +50,7 @@ public class EmulatorInfoController {
     private final InitLifecycleState initLifecycleState;
     private final String version;
 
-    private final StorageFactory storageFactory;
+    private final StorageReset storageReset;
     private final Instance<Resettable> resettables;
     private final EmulatorConfig config;
     private final SidecarCertificates sidecarCertificates;
@@ -58,13 +58,13 @@ public class EmulatorInfoController {
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
                                   InitLifecycleState initLifecycleState,
-                                  StorageFactory storageFactory,
+                                  StorageReset storageReset,
                                   Instance<Resettable> resettables,
                                   EmulatorConfig config,
                                   SidecarCertificates sidecarCertificates) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
-        this.storageFactory = storageFactory;
+        this.storageReset = storageReset;
         this.resettables = resettables;
         this.config = config;
         this.sidecarCertificates = sidecarCertificates;
@@ -229,10 +229,11 @@ public class EmulatorInfoController {
     }
 
     private void performReset() {
+        storageReset.requireAllowed();
         for (Resettable r : resettables) {
             r.clear();
         }
-        storageFactory.clearAll();
+        storageReset.clear();
     }
 
     static String resolveVersion() {
