@@ -228,4 +228,6 @@ floci-oci:
       ready-timeout-seconds: 60
     recovery:
       enabled: true
+    integration:
+      enabled: true
 

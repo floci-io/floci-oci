@@ -90,6 +90,7 @@ nav:
     - MySQL HeatWave: services/mysql.md
     - Autonomous Database: services/autonomous-database.md
     - Autonomous Recovery Service: services/recovery.md
+    - Oracle Integration: services/integration.md
     - OCI Cache: services/cache.md
     - Organizations: services/organizations.md
     - Governance Rules: services/governance-rules.md
