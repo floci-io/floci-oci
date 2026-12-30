@@ -6,8 +6,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-
-import java.net.URI;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * Computes the Floci base URL reachable from <em>inside</em> a Lambda container.
@@ -31,19 +30,28 @@ public class ContainerReachableEndpoint {
     private final EmulatorConfig config;
     private final DockerHostResolver dockerHostResolver;
     private final EmbeddedDnsServer embeddedDnsServer;
+    private final int httpPort;
 
     @Inject
     public ContainerReachableEndpoint(EmulatorConfig config,
                                       DockerHostResolver dockerHostResolver,
-                                      EmbeddedDnsServer embeddedDnsServer) {
+                                      EmbeddedDnsServer embeddedDnsServer,
+                                      @ConfigProperty(name = "quarkus.http.port") int httpPort) {
         this.config = config;
         this.dockerHostResolver = dockerHostResolver;
         this.embeddedDnsServer = embeddedDnsServer;
+        this.httpPort = httpPort;
     }
 
-    /** The Floci {@code http://host:port} base URL reachable from inside a Lambda container. */
+    /**
+     * The Floci {@code http://host:port} base URL reachable from inside a Lambda container.
+     *
+     * <p>The port is the one floci-oci listens on. The port in {@code base-url} is for clients on the host, so it
+     * differs under a port mapping such as {@code -p 4811:4599} and may be absent. With TLS enabled the HTTP server
+     * moves to an internal port on the loopback interface, and the TLS proxy listens on {@code port} instead.
+     */
     public String baseUrl() {
-        int flociPort = URI.create(config.baseUrl()).getPort();
+        int flociPort = config.tls().enabled() ? config.port() : httpPort;
         String flociHostname = embeddedDnsServer.getServerIp().isPresent()
                 ? config.hostname().orElse(EmulatorNamesResolver.DEFAULT_SUFFIX)
                 : dockerHostResolver.resolve();
