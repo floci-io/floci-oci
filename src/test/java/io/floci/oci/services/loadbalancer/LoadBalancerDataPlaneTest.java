@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -42,9 +44,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -1033,6 +1038,101 @@ class LoadBalancerDataPlaneTest {
                 service.clear();
                 assertClosed(socket, backend);
             }
+        }
+    }
+
+    // ── TCP connections that end with bytes on their way ───────────────────────
+
+    @FunctionalInterface
+    private interface Conversation {
+        void hold(Socket socket) throws Exception;
+    }
+
+    /** A TCP backend that runs {@code conversation} on every connection and then closes it. */
+    private static ServerSocket tcpBackend(Conversation conversation) throws IOException {
+        ServerSocket server = new ServerSocket(0);
+        Thread.ofVirtual().start(() -> {
+            while (!server.isClosed()) {
+                try {
+                    Socket accepted = server.accept();
+                    Thread.ofVirtual().start(() -> {
+                        try (Socket socket = accepted) {
+                            conversation.hold(socket);
+                        } catch (Exception ignored) {
+                            // Health checks connect and leave; what the clients got is checked by the tests.
+                        }
+                    });
+                } catch (IOException ignored) {
+                    // The test closed the server.
+                }
+            }
+        });
+        return server;
+    }
+
+    private String createTcpLoadBalancer(ServerSocket backend) {
+        return createLoadBalancer("lb-tcp", Map.of("raw", Map.of("policy", "ROUND_ROBIN",
+                        "healthChecker", fastChecker("TCP"), "backends", List.of(backendDetails(backend.getLocalPort())))),
+                Map.of("tcp", Map.of("defaultBackendSetName", "raw", "port", 9000, "protocol", "TCP")));
+    }
+
+    /** A connection to the listener, once it accepts them. */
+    private Socket connectTcp(String lbId) {
+        int port = dataPlane.hostPort(lbId, "tcp").orElseThrow();
+        return await().atMost(WAIT).ignoreExceptions().until(() -> new Socket("127.0.0.1", port), Socket::isConnected);
+    }
+
+    /** Whether bytes are still queued when the backend closes depends on the size, so this tries many. */
+    @Test
+    @Order(21)
+    void aSlowTcpClientGetsAllTheBackendSentBeforeItClosed() throws Exception {
+        try (ServerSocket backend = tcpBackend(socket -> {
+            int size = new DataInputStream(socket.getInputStream()).readInt();
+            socket.getOutputStream().write(new byte[size]);
+        })) {
+            String lbId = createTcpLoadBalancer(backend);
+            connectTcp(lbId).close();
+            int port = dataPlane.hostPort(lbId, "tcp").orElseThrow();
+            Map<Integer, Long> cutShort = new TreeMap<>();
+            for (int size = 1_500_000; size < 4_500_000; size += 50_021) {
+                try (Socket socket = new Socket()) {
+                    socket.setReceiveBufferSize(8192);
+                    socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+                    socket.setSoTimeout(10_000);
+                    new DataOutputStream(socket.getOutputStream()).writeInt(size);
+                    Thread.sleep(20);
+                    long received = socket.getInputStream().transferTo(OutputStream.nullOutputStream());
+                    if (received != size) {
+                        cutShort.put(size, received);
+                    }
+                }
+            }
+            assertEquals(Map.of(), cutShort);
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(22)
+    void aSlowTcpBackendGetsAllTheClientSentBeforeItClosed() throws Exception {
+        BlockingQueue<Long> received = new LinkedBlockingQueue<>();
+        try (ServerSocket backend = tcpBackend(socket -> {
+            Thread.sleep(100);
+            long count = socket.getInputStream().transferTo(OutputStream.nullOutputStream());
+            if (count > 0) {
+                received.add(count);
+            }
+        })) {
+            String lbId = createTcpLoadBalancer(backend);
+            for (int size : new int[] {5, BURST}) {
+                for (int i = 0; i < 20; i++) {
+                    try (Socket socket = connectTcp(lbId)) {
+                        socket.getOutputStream().write(new byte[size]);
+                    }
+                    assertEquals((long) size, received.poll(10, TimeUnit.SECONDS), "connection " + i);
+                }
+            }
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
         }
     }
 }

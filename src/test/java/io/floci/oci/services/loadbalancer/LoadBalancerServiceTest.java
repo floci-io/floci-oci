@@ -11,6 +11,7 @@ import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -436,5 +437,40 @@ class LoadBalancerServiceTest {
         service.createListener(lbId, listener, null);
         assertEquals("InvalidParameter", assertThrows(OciException.class,
                 () -> service.updateBackendSet(lbId, "sticky", secure, null)).getCode());
+    }
+
+    @Test
+    void aBackupBackendIsRefusedWithIpHashOnly() {
+        String id = createLoadBalancer();
+        Map<String, Object> backup = Map.of("ipAddress", "10.0.0.9", "port", 80, "backup", true);
+        Map<String, Object> plain = Map.of("ipAddress", "10.0.0.8", "port", 80);
+        Map<String, Object> hashed = new HashMap<>(backendSetDetails("hashed"));
+        hashed.put("policy", "IP_HASH");
+        hashed.put("backends", List.of(plain));
+        service.createBackendSet(id, hashed, null);
+        Map<String, Object> robin = new HashMap<>(backendSetDetails("robin"));
+        robin.put("policy", "ROUND_ROBIN");
+        robin.put("backends", List.of(backup));
+        service.createBackendSet(id, robin, null);
+        assertTrue(service.getBackend(id, "robin", "10.0.0.9:80").isBackup());
+
+        Map<String, Object> both = new HashMap<>(hashed);
+        both.put("name", "both");
+        both.put("backends", List.of(plain, backup));
+        Map<String, Object> embedded = createDetails();
+        embedded.put("backendSets", Map.of("both", both));
+        List<Executable> refused = List.of(
+                () -> service.createLoadBalancer(embedded),
+                () -> service.createBackendSet(id, both, null),
+                () -> service.updateBackendSet(id, "robin", both, null),
+                () -> service.createBackend(id, "hashed", backup, null),
+                () -> service.updateBackend(id, "hashed", "10.0.0.8:80", Map.of("backup", true), null));
+        for (Executable change : refused) {
+            OciException e = assertThrows(OciException.class, change);
+            assertEquals(400, e.getHttpStatus());
+            assertEquals("InvalidParameter", e.getCode());
+        }
+        assertFalse(service.getBackend(id, "hashed", "10.0.0.8:80").isBackup());
+        assertEquals("ROUND_ROBIN", service.getBackendSet(id, "robin").getPolicy());
     }
 }

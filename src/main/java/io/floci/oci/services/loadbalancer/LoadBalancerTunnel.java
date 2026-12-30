@@ -97,8 +97,10 @@ final class LoadBalancerTunnel {
         long now = System.nanoTime();
         lastFromClient = now;
         lastFromBackend = now;
-        relay(fromClient, fromBackend, () -> lastFromClient = System.nanoTime());
-        relay(fromBackend, fromClient, () -> lastFromBackend = System.nanoTime());
+        new LoadBalancerRelay(vertx, fromClient, fromBackend, () -> lastFromClient = System.nanoTime(), this::close)
+                .start(this::failed);
+        new LoadBalancerRelay(vertx, fromBackend, fromClient, () -> lastFromBackend = System.nanoTime(), this::close)
+                .start(this::failed);
         scheduleIdleCheck(TimeUnit.SECONDS.toNanos(route.idleTimeoutSeconds()));
         if (over.get()) {
             closeEnds();
@@ -151,68 +153,9 @@ final class LoadBalancerTunnel {
         }
     }
 
-    /**
-     * Copies what {@code source} reads to {@code destination} and stops reading while the
-     * destination cannot take more. When the source ends, both ends close, but not before the
-     * bytes it still holds have been written.
-     */
-    private void relay(NetSocket source, NetSocket destination, Runnable received) {
-        Relay state = new Relay();
-        source.handler(buffer -> {
-            received.run();
-            state.buffers++;
-            destination.write(buffer);
-            if (destination.writeQueueFull()) {
-                state.waiting = true;
-                source.pause();
-                destination.drainHandler(ignored -> {
-                    state.waiting = false;
-                    source.resume();
-                    if (state.ended) {
-                        closeOnceRead(state);
-                    }
-                });
-            }
-        });
-        Runnable end = () -> {
-            state.ended = true;
-            closeOnceRead(state);
-        };
-        source.endHandler(ignored -> end.run());
-        source.closeHandler(ignored -> end.run());
-        source.exceptionHandler(error -> {
-            LOG.debugv("WebSocket through load balancer {0} listener {1} failed: {2}", route.loadBalancerId(),
-                    route.listenerName(), error.getMessage());
-            end.run();
-        });
-    }
-
-    /** One direction of the tunnel; only the event loop both ends share touches it. */
-    private static final class Relay {
-        private long buffers;
-        private boolean waiting;
-        private boolean ended;
-    }
-
-    /**
-     * Closes the tunnel once an ended source has handed over all it held. A socket reports its end
-     * at once, even with buffers still queued behind a pause, and resume() delivers those in a
-     * later task: go on until a whole turn of the event loop brought none.
-     */
-    private void closeOnceRead(Relay state) {
-        if (state.waiting || over.get()) {
-            return;
-        }
-        long seen = state.buffers;
-        vertx.runOnContext(ignored -> {
-            if (state.buffers == seen) {
-                if (!state.waiting) {
-                    close();
-                }
-            } else {
-                closeOnceRead(state);
-            }
-        });
+    private void failed(Throwable error) {
+        LOG.debugv("WebSocket through load balancer {0} listener {1} failed: {2}", route.loadBalancerId(),
+                route.listenerName(), error.getMessage());
     }
 
     private void scheduleIdleCheck(long delayNanos) {

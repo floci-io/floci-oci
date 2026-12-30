@@ -137,4 +137,14 @@ class LoadBalancerSessionCookiesTest {
         assertNull(sessionBackend(set, cookie), "every backend cookie is gone");
         assertTrue(setCookie(set, "10.0.0.1", "gone=; Max-Age=0").isEmpty());
     }
+
+    @Test
+    void anApplicationCookieNamedLikeTheRouteCookieGetsARouteCookieOfAnotherName() {
+        StoredBackendSet set = applicationCookie(set("10.0.0.1", "10.0.0.2"), ROUTE);
+        String route = pair(setCookie(set, "10.0.0.2", ROUTE + "=abc").orElseThrow());
+
+        assertTrue(route.startsWith(LoadBalancerSessionCookies.OTHER_COOKIE_NAME + "="), route);
+        assertEquals("10.0.0.2", sessionBackend(set, ROUTE + "=abc; " + route));
+        assertNull(sessionBackend(set, route));
+    }
 }
