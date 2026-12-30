@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalInt;
-import java.util.function.Function;
 
 /**
  * Runs a parsed {@link SelectQuery} over a table's rows. SQL NULL (and JSON null) is a Java
@@ -59,8 +58,28 @@ public final class NosqlQueryEvaluator {
     private final SelectQuery query;
     private final Map<String, Object> variables;
     private final List<String> columns;
-    private final Function<List<String>, OptionalInt> timestampPrecision;
+    private final PathTypes pathTypes;
     private final boolean writes;
+
+    /** What the table declares about a path, given from its column on. */
+    @FunctionalInterface
+    public interface PathTypes {
+
+        /**
+         * The precision of the TIMESTAMP {@code path} names; empty when it names anything else. Such a value
+         * compares with another by instant, and with a string that names one by that string's instant at the
+         * same precision.
+         */
+        OptionalInt timestampPrecision(List<String> path);
+
+        /**
+         * {@code path} with every RECORD field spelled as it is declared. The case of a RECORD field name does
+         * not matter, as with a column; the case of a MAP or JSON key does.
+         */
+        default List<String> declared(List<String> path) {
+            return path;
+        }
+    }
 
     /**
      * A stored TIMESTAMP while it is evaluated: compared by its instant at its column's precision, returned
@@ -77,21 +96,16 @@ public final class NosqlQueryEvaluator {
         this(query, variables, columns, path -> OptionalInt.empty());
     }
 
-    /**
-     * @param timestampPrecision the precision of the TIMESTAMP a path, from its column on, names; empty when
-     *                           it names anything else. Such a value compares with another by instant, and
-     *                           with a string that names one by that string's instant at the same precision
-     */
     public NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
-                               Function<List<String>, OptionalInt> timestampPrecision) {
-        this(query, variables, columns, timestampPrecision, false);
+                               PathTypes pathTypes) {
+        this(query, variables, columns, pathTypes, false);
     }
 
     private NosqlQueryEvaluator(SelectQuery query, Map<String, Object> variables, List<String> columns,
-                                Function<List<String>, OptionalInt> timestampPrecision, boolean writes) {
+                                PathTypes pathTypes, boolean writes) {
         this.query = query;
         this.writes = writes;
-        this.timestampPrecision = timestampPrecision;
+        this.pathTypes = pathTypes;
         this.variables = new LinkedHashMap<>();
         if (variables != null) {
             variables.forEach((k, v) -> this.variables.put(k.startsWith("$") ? k : "$" + k, v));
@@ -110,9 +124,8 @@ public final class NosqlQueryEvaluator {
      * by zero are errors, and arithmetic over a missing field is {@link #MISSING} itself.
      */
     public static NosqlQueryEvaluator forWrite(SelectQuery scope, Map<String, Object> variables,
-                                               List<String> columns,
-                                               Function<List<String>, OptionalInt> timestampPrecision) {
-        return new NosqlQueryEvaluator(scope, variables, columns, timestampPrecision, true);
+                                               List<String> columns, PathTypes pathTypes) {
+        return new NosqlQueryEvaluator(scope, variables, columns, pathTypes, true);
     }
 
     /** Refuses a statement one of whose variables has no value, whether or not a row would need it. */
@@ -396,20 +409,18 @@ public final class NosqlQueryEvaluator {
         }
     }
 
-    private Object resolve(List<String> steps, Map<String, Object> row) {
-        int start = 0;
-        if (steps.size() > 1 && matchesTable(steps.getFirst())) {
-            start = 1;
-        }
+    private Object resolve(List<String> path, Map<String, Object> row) {
+        List<String> steps = pathTypes.declared(path.size() > 1 && matchesTable(path.getFirst())
+                ? path.subList(1, path.size()) : path);
         Object current = row;
-        for (int i = start; i < steps.size(); i++) {
+        for (int i = 0; i < steps.size(); i++) {
             if (!(current instanceof Map<?, ?> map)) {
                 return MISSING;
             }
             String step = steps.get(i);
             if (map.containsKey(step)) {
                 current = map.get(step);
-            } else if (i == start) {
+            } else if (i == 0) {
                 Object found = MISSING;
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     if (entry.getKey() instanceof String key && key.equalsIgnoreCase(step)) {
@@ -428,7 +439,7 @@ public final class NosqlQueryEvaluator {
         if (!(current instanceof String text)) {
             return current;
         }
-        OptionalInt precision = timestampPrecision.apply(steps.subList(start, steps.size()));
+        OptionalInt precision = pathTypes.timestampPrecision(steps);
         return precision.isPresent() ? timestamp(text, precision.getAsInt()) : text;
     }
 
