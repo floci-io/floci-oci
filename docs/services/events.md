@@ -100,8 +100,9 @@ The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 Delivery runs in the background after the request that caused the event has returned. A
 failed delivery is logged and never fails that request. Each delivery runs on its own, so
 events close together can arrive in another order; `eventTime` has the real one. Events are not
-stored: one that floci-oci was about to emit or deliver when it stopped is lost. An action
-whose target service (Functions, Streaming or Notifications) is disabled is skipped.
+stored: one that floci-oci was about to emit or deliver when it stopped is lost, so an instance action
+that a restart completes can have its `.end` without its `.begin`. An action whose target service
+(Functions, Streaming or Notifications) is disabled is skipped.
 
 ## Quickstart
 
