@@ -44,12 +44,14 @@ backend set is a `501`.
   persistent storage it gets the same port back after a restart when that port is still free. Deleting the listener or the load balancer
   releases it. When the range is used up, creating a listener is `400 LimitExceeded`.
 - **HTTP and HTTP2 listeners** proxy each request to the backend; **TCP listeners** relay the
-  connection's bytes. **GRPC listeners** bind no port (logged).
+  connection's bytes, and when one side closes, the other first gets what was still on its way.
+  **GRPC listeners** bind no port (logged).
 - **Backend choice** follows the backend set's `policy`: `ROUND_ROBIN` and `IP_HASH` (by client
   address) share traffic by `weight`; `LEAST_CONNECTIONS` takes the backend with the fewest open
   connections per unit of weight. An `offline` or `drain` backend, or one whose health is
   `CRITICAL`, gets no new connection. A `backup` backend gets traffic only when no other backend
-  can take it. With no backend left, an HTTP listener answers `502` and a TCP listener closes the
+  can take it, and a backend set with `IP_HASH` cannot have one (`400 InvalidParameter`; the code is
+  not confirmed against a real tenancy). With no backend left, an HTTP listener answers `502` and a TCP listener closes the
   connection.
 - **WebSockets**: an HTTP or HTTP2 listener passes an HTTP/1.1 WebSocket handshake on to the
   backend and, once it answers `101`, relays bytes both ways until either side closes. Any other
@@ -64,7 +66,7 @@ backend set is a `501`.
       response sets the cookie `cookieName` (`*` is any cookie), and ends when the client no longer
       sends that cookie, for example because the backend deleted it with a past expiration date.
       The load balancer adds a cookie of its own, `X-Oracle-BMC-LBS-Route`, that leads back to the
-      backend.
+      backend. It is named `X-Oracle-BMC-LBS-Route-Session` when `cookieName` already is that name.
     - `lbCookieSessionPersistenceConfiguration` (load balancer cookie): the load balancer sets the
       cookie `cookieName` (default `X-Oracle-BMC-LBS-Route`) with `Path` (default `/`), and with
       `Domain`, `Max-Age`, `Secure` and `HttpOnly` when `domain`, `maxAgeInSeconds`, `isSecure` and

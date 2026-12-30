@@ -490,6 +490,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 throw OciException.conflict("Backend " + backend.name() + " already exists in backend set "
                         + backendSetName);
             }
+            requireBackupFits(set.getPolicy(), backend);
             set.getBackends().put(backend.name(), backend);
         });
     }
@@ -497,8 +498,10 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     public String updateBackend(String loadBalancerId, String backendSetName, String backendName,
                                 Map<String, Object> details, String ifMatch) {
         return mutate(loadBalancerId, ifMatch, "UpdateBackend", lb -> {
-            StoredBackend backend = backend(backendSet(lb, backendSetName), backendName);
+            StoredBackendSet set = backendSet(lb, backendSetName);
+            StoredBackend backend = backend(set, backendName);
             applyBackendOptions(backend, details, "");
+            requireBackupFits(set.getPolicy(), backend);
         });
     }
 
@@ -857,10 +860,22 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                     throw OciException.conflict("Backend " + backend.name() + " is listed twice in backend set "
                             + name);
                 }
+                requireBackupFits(policy, backend);
                 set.getBackends().put(backend.name(), backend);
             }
         }
         return set;
+    }
+
+    /**
+     * "You cannot add a backend server marked as `backup` to a backend set that uses the IP Hash policy"
+     * (oci-go-sdk loadbalancer/create_backend_details.go, Backup). The error code is inferred.
+     */
+    private static void requireBackupFits(String policy, StoredBackend backend) {
+        if ("IP_HASH".equals(policy) && backend.isBackup()) {
+            throw OciException.invalidParameter("Backend " + backend.name() + " cannot be a backup: its backend set "
+                    + "uses the IP_HASH policy");
+        }
     }
 
     /** The rules of LbCookieSessionPersistenceConfigurationDetails, and values a Set-Cookie header can carry. */

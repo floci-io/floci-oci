@@ -43,6 +43,8 @@ final class LoadBalancerSessionCookies {
 
     /** The name the SDK gives the load balancer's cookie when the configuration sets none. */
     static final String DEFAULT_COOKIE_NAME = "X-Oracle-BMC-LBS-Route";
+    /** The name for a backend set whose application cookie has the default name already. */
+    static final String OTHER_COOKIE_NAME = DEFAULT_COOKIE_NAME + "-Session";
     static final String ANY_COOKIE = "*";
     private static final int HASH_BYTES = 16;
     private static final int HASH_CHARS = HASH_BYTES * 2;
@@ -68,7 +70,9 @@ final class LoadBalancerSessionCookies {
         static Optional<Config> of(StoredBackendSet set) {
             Map<String, Object> application = set.getSessionPersistenceConfiguration();
             if (application != null) {
-                return Optional.of(new Config(String.valueOf(application.get("cookieName")), DEFAULT_COOKIE_NAME,
+                String applicationCookie = String.valueOf(application.get("cookieName"));
+                return Optional.of(new Config(applicationCookie,
+                        DEFAULT_COOKIE_NAME.equals(applicationCookie) ? OTHER_COOKIE_NAME : DEFAULT_COOKIE_NAME,
                         Boolean.TRUE.equals(application.get("disableFallback")), null, "/", null, false, false));
             }
             Map<String, Object> own = set.getLbCookieSessionPersistenceConfiguration();

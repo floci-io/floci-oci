@@ -9,6 +9,7 @@ import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
 import io.floci.oci.services.loadbalancer.model.StoredListener;
 import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import io.netty.channel.ConnectTimeoutException;
+import io.quarkus.runtime.ShutdownEvent;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
@@ -28,8 +29,9 @@ import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -252,8 +254,8 @@ public class LoadBalancerDataPlane {
         unservedWarned.clear();
     }
 
-    @PreDestroy
-    void shutdown() {
+    /** On the event and not before destruction, when Vert.x has stopped and its servers cannot be closed any more. */
+    void shutdown(@Observes(notifyObserver = Reception.IF_EXISTS) ShutdownEvent ignored) {
         clear();
         synchronized (clientLock) {
             if (proxyClient != null) {
@@ -779,31 +781,57 @@ public class LoadBalancerDataPlane {
         Pick pick = picked.get();
         AtomicBoolean disconnected = new AtomicBoolean();
         socket.exceptionHandler(error -> socket.close());
-        socket.closeHandler(ignored -> {
-            disconnected.set(true);
-            pick.release();
-        });
+        socket.closeHandler(ignored -> disconnected.set(true));
         LoadBalancerBackendAddress.resolve(vertx, pick.backend.getIpAddress())
                 .compose(address -> tcpClient().connect(pick.backend.getPort(), address))
-                .onSuccess(upstream -> {
-                    if (disconnected.get()) {
-                        upstream.close();
-                        return;
-                    }
-                    socket.closeHandler(ignored -> {
-                        pick.release();
-                        upstream.close();
-                    });
-                    upstream.exceptionHandler(error -> upstream.close());
-                    upstream.closeHandler(ignored -> socket.close());
-                    socket.pipeTo(upstream);
-                    upstream.pipeTo(socket);
-                })
+                .onSuccess(upstream -> joinTcp(route, pick, socket, upstream, disconnected.get()))
                 .onFailure(error -> {
                     LOG.debugv("Load balancer {0} cannot reach backend {1}: {2}", route.loadBalancerId(),
                             pick.backend.name(), error.getMessage());
+                    pick.release();
                     socket.close();
                 });
+    }
+
+    /**
+     * Relays both ways until either side closes, and closes the other once it has what was still on its
+     * way. A client that closed already may have sent bytes, so its connection is relayed all the same.
+     */
+    private void joinTcp(Route route, Pick pick, NetSocket client, NetSocket upstream, boolean clientClosed) {
+        upstream.pause();
+        AtomicBoolean over = new AtomicBoolean();
+        AtomicLong timer = new AtomicLong(-1);
+        Runnable finish = () -> {
+            if (over.compareAndSet(false, true)) {
+                vertx.cancelTimer(timer.get());
+                pick.release();
+                client.close();
+                upstream.close();
+            }
+        };
+        Consumer<Throwable> failed = error -> LOG.debugv("TCP connection through load balancer {0} listener {1} "
+                + "failed: {2}", route.loadBalancerId(), route.listenerName(), error.getMessage());
+        // The listener's idle timeout ends with the client's socket, and the backend's has none: a backend
+        // that stopped reading would keep what is left, and the connection, forever.
+        Runnable clientEnded = () -> {
+            if (!over.get() && timer.get() == -1) {
+                timer.set(vertx.setTimer(TimeUnit.SECONDS.toMillis(route.idleTimeoutSeconds()),
+                        ignored -> finish.run()));
+            }
+        };
+        LoadBalancerRelay fromClient = new LoadBalancerRelay(vertx, client, upstream, () -> { }, finish);
+        fromClient.start(failed);
+        new LoadBalancerRelay(vertx, upstream, client, () -> { }, finish).start(failed);
+        client.closeHandler(ignored -> {
+            clientEnded.run();
+            fromClient.end();
+        });
+        client.resume();
+        upstream.resume();
+        if (clientClosed) {
+            clientEnded.run();
+            fromClient.end();
+        }
     }
 
     // ── Clients ────────────────────────────────────────────────────────────────
