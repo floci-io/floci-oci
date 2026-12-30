@@ -641,12 +641,13 @@ class ComputeDockerTest {
         }
     }
 
+    /** {@code base-url} keeps its default port, which nothing listens on: an instance must not depend on it. */
     public static class RealComputeProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci-oci.services.compute.mock", "false",
                     "quarkus.http.test-port", String.valueOf(PORT),
-                    "floci-oci.base-url", "http://localhost:" + PORT);
+                    "floci-oci.port", String.valueOf(PORT));
         }
     }
 }
