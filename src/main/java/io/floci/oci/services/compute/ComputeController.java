@@ -2,7 +2,6 @@ package io.floci.oci.services.compute;
 
 import io.floci.oci.core.common.MediaTypes;
 import io.floci.oci.core.common.OciContext;
-import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.compute.model.StoredBlockVolumeReplica;
 import io.floci.oci.services.compute.model.StoredBootVolume;
@@ -50,12 +49,15 @@ public class ComputeController {
     private static final String WORK_REQUEST_ID = "opc-work-request-id";
 
     private final ComputeService service;
+    private final VolumeBackupPolicyService backupPolicies;
     private final CompartmentValidator compartments;
     private final OciContext ociContext;
 
     @Inject
-    public ComputeController(ComputeService service, CompartmentValidator compartments, OciContext ociContext) {
+    public ComputeController(ComputeService service, VolumeBackupPolicyService backupPolicies,
+                             CompartmentValidator compartments, OciContext ociContext) {
         this.service = service;
+        this.backupPolicies = backupPolicies;
         this.compartments = compartments;
         this.ociContext = ociContext;
     }
@@ -230,6 +232,7 @@ public class ComputeController {
     @Path("/bootVolumes/{bootVolumeId}")
     public Response deleteBootVolume(@PathParam("bootVolumeId") String id, @HeaderParam("if-match") String ifMatch) {
         service.deleteBootVolume(id, ifMatch);
+        backupPolicies.forgetTerminated();
         return Response.noContent().build();
     }
 
@@ -240,7 +243,18 @@ public class ComputeController {
     public Response createVolume(Map<String, Object> body) {
         String compartmentId = ComputeRequests.string(body, "compartmentId");
         try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+            String backupPolicyId = ComputeRequests.string(body, "backupPolicyId");
+            if (backupPolicyId != null) {
+                backupPolicies.getPolicy(backupPolicyId);
+            }
             StoredVolume volume = service.createVolume(body);
+            if (backupPolicyId != null) {
+                try {
+                    backupPolicies.assign(Map.of("assetId", volume.getId(), "policyId", backupPolicyId));
+                } catch (RuntimeException e) {
+                    throw service.undoingCreate(volume, e);
+                }
+            }
             // An activated volume is still hydrating when OCI answers its create; with no data to
             // copy, hydration finishes at once, so only this answer says so.
             return Response.ok(volumeWire(volume, service.replicasOf(volume.getId()),
@@ -286,6 +300,7 @@ public class ComputeController {
     @Path("/volumes/{volumeId}")
     public Response deleteVolume(@PathParam("volumeId") String id, @HeaderParam("if-match") String ifMatch) {
         service.deleteVolume(id, ifMatch);
+        backupPolicies.forgetTerminated();
         return Response.noContent().build();
     }
 
@@ -316,21 +331,6 @@ public class ComputeController {
         return paged(service.listBlockVolumeReplicas(compartmentId, availabilityDomain, volumeGroupReplicaId,
                 displayName, lifecycleState, sortBy, sortOrder).stream()
                 .map(ComputeController::blockVolumeReplicaWire).toList(), limit, page);
-    }
-
-    /**
-     * GetVolumeBackupPolicyAssetAssignment: volume backup policies are not emulated, so no volume has
-     * one. The Terraform provider reads it back after every volume read.
-     */
-    @GET
-    @Path("/volumeBackupPolicyAssignments")
-    public Response getVolumeBackupPolicyAssetAssignment(@QueryParam("assetId") String assetId,
-                                                         @QueryParam("limit") Integer limit,
-                                                         @QueryParam("page") String page) {
-        if (assetId == null || assetId.isBlank()) {
-            throw OciException.missingParameter("Missing required parameter: assetId");
-        }
-        return paged(List.of(), limit, page);
     }
 
     // ── Volume attachments ─────────────────────────────────────────────────────

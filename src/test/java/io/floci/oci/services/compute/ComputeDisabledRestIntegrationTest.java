@@ -39,6 +39,9 @@ class ComputeDisabledRestIntegrationTest {
         given().when().get("/20160918/volumes/ocid1.volume.oc1.iad.x")
             .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
                 .body("message", equalTo("Service compute is not enabled."));
+        given().when().get("/20160918/volumeBackupPolicies")
+            .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
+                .body("message", equalTo("Service compute is not enabled."));
         given().queryParam("compartmentId", "ocid1.tenancy.oc1..x").when().get("/20160918/volumeAttachments")
             .then().statusCode(503).body("code", equalTo("ServiceUnavailable"))
                 .body("message", equalTo("Service compute is not enabled."));

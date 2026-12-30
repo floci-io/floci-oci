@@ -245,7 +245,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .enabled(config.services().compute().enabled())
                 .storageKey("compute")
                 .resourceClasses(ComputeController.class, ComputeMetadataController.class,
-                        ComputeFederationController.class)
+                        ComputeFederationController.class, VolumeBackupPolicyController.class)
                 .build());
         if (realMode() && config.services().compute().enabled()) {
             restartPersisted();
@@ -1573,6 +1573,20 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /**
+     * {@code failure}, after the volume a create just stored and its replica are forgotten: the backup
+     * policy the create names is assigned once the volume is there, and a create that cannot save the
+     * assignment keeps no volume. Nothing but these records exists yet, so none is left TERMINATED.
+     */
+    synchronized RuntimeException undoingCreate(StoredVolume volume, RuntimeException failure) {
+        return undoing(failure, () -> {
+            List<StoredBlockVolumeReplica> created = replicasOf(volume.getId());
+            volumes.delete(volume.getId());
+            created.forEach(replica -> TenancyAwareStorageBackend.deleteAllIn(replicas, replicaPartition(replica),
+                    List.of(replica.id())));
+        });
+    }
+
+    /**
      * The replica a create activates as a volume, or null for a plain create. It must be AVAILABLE and
      * in this region: OCI serves a replica in its own region only. Every other source is 501.
      */
@@ -1709,6 +1723,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 "Authorization failed or requested resource not found: volume " + id));
     }
 
+    /** The lifecycle state of the volume or boot volume the OCID names, empty when there is none. */
+    synchronized Optional<String> volumeState(String id) {
+        return volumes.get(id).map(StoredVolume::getLifecycleState)
+                .or(() -> bootVolumes.get(id).map(StoredBootVolume::lifecycleState));
+    }
+
     /** ListVolumes; every filter is optional (list_volumes_request_response.go). */
     public synchronized List<StoredVolume> listVolumes(String compartmentId, String availabilityDomain,
                                                        String displayName, String lifecycleState, String sortBy,
@@ -1822,7 +1842,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * {@code failure}, after {@code undo} has run: the write that failed is the one a client hears of,
      * so a failed undo is kept as suppressed.
      */
-    private static RuntimeException undoing(RuntimeException failure, Runnable undo) {
+    static RuntimeException undoing(RuntimeException failure, Runnable undo) {
         try {
             undo.run();
         } catch (RuntimeException e) {

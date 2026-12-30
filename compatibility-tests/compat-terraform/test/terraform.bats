@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 72 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 73 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -199,6 +199,9 @@ setup() {
     run "$TF_BIN" output -raw volume_attachment_device
     [ "$output" = "/dev/oracleoci/oraclevdb" ]
 
+    run "$TF_BIN" output -raw volume_backup_policy_assigned
+    [ "$output" = "true" ]
+
     run "$TF_BIN" output -raw adb_state
     [ "$output" = "AVAILABLE" ]
 
@@ -268,7 +271,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 72 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 73 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"
