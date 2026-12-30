@@ -6,6 +6,7 @@ import io.floci.oci.services.objectstorage.model.StoredOsObject;
 import io.floci.oci.services.objectstorage.model.StoredPar;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BeanParam;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.PUT;
@@ -49,10 +50,11 @@ public class ParAccessController {
                               @PathParam("namespaceName") String namespaceName,
                               @PathParam("bucketName") String bucketName,
                               @PathParam("objectName") String objectName,
-                              @HeaderParam("Range") String range) {
+                              @HeaderParam("Range") String range,
+                              @BeanParam ResponseHeaderOverrides overrides) {
         StoredPar par = authorize(parToken, namespaceName, bucketName, objectName, READ_TYPES);
         StoredOsObject o = service.getObject(namespaceName, par.getBucket(), objectName);
-        return ObjectStorageController.objectResponse(o, range, true);
+        return overrides.applyTo(ObjectStorageController.objectResponse(o, range, true));
     }
 
     @PUT

@@ -53,6 +53,10 @@ oci os object get $E --namespace floci-local --bucket-name demo \
   must exist in that region and the copy lands there. The copy completes immediately; its work
   request (`COMPLETED`) is read from the source region.
 - `Content-MD5` is verified on upload; `opc-content-md5` is returned.
+- GetObject honours `httpResponseContentDisposition`, `httpResponseCacheControl`, `httpResponseContentType`,
+  `httpResponseContentLanguage`, `httpResponseContentEncoding` and `httpResponseExpires`: each replaces that
+  header in the one response. floci-oci accepts them on a pre-authenticated request URL too, and answers
+  `400 InvalidParameter` to a value that cannot be a header. Neither is confirmed against a real tenancy.
 - A `Range` that holds no byte of the object, such as one that starts past its end or any range of an
   empty object, answers `416 InvalidRange`. The code is not confirmed against a real tenancy. A malformed
   range answers `400 InvalidParameter`.
