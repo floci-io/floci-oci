@@ -21,6 +21,9 @@ import java.net.URI;
  * most notably the {@code ResponseURL} a CloudFormation custom resource PUTs its result to.
  * Extracted from {@code ContainerLauncher} so both the launcher and the CloudFormation
  * provisioner share one definition of "how a container reaches Floci".
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-oci/issues/275">#275</a>.
  */
 @ApplicationScoped
 public class ContainerReachableEndpoint {

@@ -18,6 +18,9 @@ import java.util.concurrent.ConcurrentSkipListSet;
  * Allocates host ports for sidecar port bindings (the OKE k3s API server, the Fn server,
  * PostgreSQL). A port counts as taken when this process reserved it, when another Docker
  * container already publishes it, or when it cannot be bound here.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-oci/issues/275">#275</a>.
  */
 @ApplicationScoped
 public class PortAllocator {
