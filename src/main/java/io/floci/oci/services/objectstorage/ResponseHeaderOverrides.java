@@ -45,14 +45,20 @@ public class ResponseHeaderOverrides {
 
     private static void replace(Response.ResponseBuilder builder, String header, String parameter, String value) {
         if (isSet(value)) {
-            if (value.chars().anyMatch(c -> c < ' ' && c != '\t' || c == 0x7f)) {
-                throw OciException.invalidParameter("Invalid " + parameter + ": not a valid header value");
-            }
+            checkHeaderValue(parameter, value);
             builder.header(header, null).header(header, value);
         }
     }
 
+    /** Vert.x refuses a control character only while it writes the response, and the client then gets no answer. */
+    private static void checkHeaderValue(String parameter, String value) {
+        if (value.chars().anyMatch(c -> c < ' ' && c != '\t' || c == 0x7f)) {
+            throw OciException.invalidParameter("Invalid " + parameter + ": not a valid header value");
+        }
+    }
+
     private static MediaType mediaType(String value) {
+        checkHeaderValue("httpResponseContentType", value);
         try {
             return MediaType.valueOf(value);
         } catch (IllegalArgumentException e) {

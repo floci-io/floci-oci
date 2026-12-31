@@ -387,7 +387,10 @@ class ObjectStorageRestIntegrationTest {
         given().contentType("text/plain").body("a").when().put(object).then().statusCode(200);
 
         for (Map<String, String> bad : List.of(Map.of("httpResponseContentDisposition", "a\r\nX-Other: b"),
-                Map.of("httpResponseContentType", "nonsense"))) {
+                Map.of("httpResponseContentType", "nonsense"),
+                Map.of("httpResponseContentType", "application/pdf\r"),
+                Map.of("httpResponseContentType", "application/pdf\u0000"),
+                Map.of("httpResponseContentType", "application/pdf\u007f"))) {
             given().queryParams(bad).when().get(object)
                 .then().statusCode(400).body("code", equalTo("InvalidParameter"))
                 .header("opc-request-id", notNullValue());
