@@ -13,6 +13,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -140,11 +141,6 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
     private static final Set<String> TRANSIENT_STATES = Set.of("PROVISIONING", "STARTING", "STOPPING",
             "RESTARTING", "TERMINATING", "UPDATING");
 
-    /** Runs what the background work of an operation emits in the partition of the database it is for. */
-    interface Partitions {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
-
     /** A database whose container is coming up: who owns it, since when, and whether it is its first boot. */
     record Pending(String tenancyId, String region, Instant since, boolean firstBoot) {
     }
@@ -166,7 +162,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
     private final ScheduledExecutorService readinessPoller;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final AutonomousDatabaseEvents events;
-    private final Partitions partitions;
+    private final PartitionRunner partitions;
 
     @Inject
     public AutonomousDatabaseService(StorageFactory storageFactory, EmulatorConfig config,
@@ -205,7 +201,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
                               ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                               OciContext ociContext, NetworkReferences networkReferences, Clock clock,
                               AutonomousDatabaseContainerManager containers, Executor lifecycle, OciEvents events,
-                              Partitions partitions) {
+                              PartitionRunner partitions) {
         this.events = new AutonomousDatabaseEvents(events);
         this.partitions = partitions;
         this.databases = databases;

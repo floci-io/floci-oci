@@ -13,6 +13,7 @@ import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -90,12 +91,6 @@ public class ContainerInstancesService implements Resettable, CompartmentUsage {
     private static final Set<String> FAULT_DOMAINS = Set.of("FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3");
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC);
-
-    /** Runs background work inside a request context for one tenancy and region. */
-    @FunctionalInterface
-    interface PartitionRunner {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
 
     /** What CreateContainerInstance returns: the body and the work request to poll. */
     public record Created(StoredContainerInstance instance, String workRequestId) {

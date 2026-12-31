@@ -13,6 +13,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -104,11 +105,6 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
     private static final String DEFAULT_MAINTENANCE_WINDOW = "SUN 00:00";
     static final String INTERRUPTED = "The operation was interrupted by a restart of floci-oci";
 
-    /** Runs what the background work of an operation emits in the partition of the database it is for. */
-    interface Partitions {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
-
     /** A system whose container is starting: who owns it, when it began, and where it ends up. */
     record Pending(String tenancyId, String region, Instant since, String targetState, String failureState) {
     }
@@ -134,7 +130,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final NetworkReferences networkReferences;
     private final PsqlEvents events;
-    private final Partitions partitions;
+    private final PartitionRunner partitions;
 
     @Inject
     public PsqlService(StorageFactory storageFactory, EmulatorConfig config,
@@ -173,7 +169,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                 CertificateGenerator certificates, VaultSecretsService vaultSecrets,
                 PsqlConfigurationsService configurations, PsqlBackupsService backups, Clock clock,
                 Executor lifecycle, NetworkReferences networkReferences, OciEvents events,
-                Partitions partitions) {
+                PartitionRunner partitions) {
         this.events = new PsqlEvents(events);
         this.partitions = partitions;
         this.networkReferences = networkReferences;

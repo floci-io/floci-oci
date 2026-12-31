@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.Timestamps;
@@ -67,7 +68,7 @@ public class PsqlBackupsService implements CompartmentUsage {
     private final Executor worker;
     private final ExecutorService ownedWorker;
     private final PsqlEvents events;
-    private final PsqlService.Partitions partitions;
+    private final PartitionRunner partitions;
 
     @Inject
     public PsqlBackupsService(StorageFactory storageFactory, WorkRequestService workRequests,
@@ -93,7 +94,7 @@ public class PsqlBackupsService implements CompartmentUsage {
 
     PsqlBackupsService(StorageBackend<String, StoredBackup> backups, WorkRequestService workRequests,
                        PsqlContainerManager containers, OciContext ociContext, EmulatorConfig config, Clock clock,
-                       Executor worker, OciEvents events, PsqlService.Partitions partitions) {
+                       Executor worker, OciEvents events, PartitionRunner partitions) {
         this.events = new PsqlEvents(events);
         this.partitions = partitions;
         this.backups = backups;
