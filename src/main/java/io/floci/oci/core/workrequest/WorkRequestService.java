@@ -127,14 +127,17 @@ public class WorkRequestService {
      * are global, so the region comes from the resource the work request is about. A work
      * request that is missing or already finished is left untouched. A global service's work
      * request is found in the tenancy's partition of the global store, whatever the region.
+     *
+     * @return the work request this call finished, empty when it had nothing to finish
      */
-    public void finish(String tenancyId, String region, String workRequestId, String terminalStatus) {
-        finish(tenancyId, region, workRequestId, terminalStatus, List.of());
+    public Optional<StoredWorkRequest> finish(String tenancyId, String region, String workRequestId,
+                                              String terminalStatus) {
+        return finish(tenancyId, region, workRequestId, terminalStatus, List.of());
     }
 
     /** Like {@link #finish(String, String, String, String)}, recording the errors that explain a failure. */
-    public void finish(String tenancyId, String region, String workRequestId, String terminalStatus,
-                       List<StoredWorkRequest.ErrorEntry> errors) {
+    public Optional<StoredWorkRequest> finish(String tenancyId, String region, String workRequestId,
+                                              String terminalStatus, List<StoredWorkRequest.ErrorEntry> errors) {
         StorageBackend<String, StoredWorkRequest> target = store;
         String partition = TenancyAwareStorageBackend.regionalPartition(tenancyId, region);
         Optional<StoredWorkRequest> found = TenancyAwareStorageBackend.getIn(store, partition, workRequestId);
@@ -146,11 +149,11 @@ public class WorkRequestService {
         if (found.isEmpty()) {
             LOG.warnv("workRequest {0} not found in tenancy {1}, region {2}; cannot mark it {3}",
                     workRequestId, tenancyId, region, terminalStatus);
-            return;
+            return Optional.empty();
         }
         StoredWorkRequest wr = found.get();
         if (wr.getTimeFinished() != null) {
-            return;
+            return Optional.empty();
         }
         wr.setStatus(terminalStatus);
         if (!errors.isEmpty()) {
@@ -162,6 +165,7 @@ public class WorkRequestService {
         wr.setTimeFinished(Instant.now().toString());
         TenancyAwareStorageBackend.putIn(target, partition, workRequestId, wr);
         LOG.debugv("workRequest {0}: {1} ({2})", workRequestId, terminalStatus, wr.getService());
+        return Optional.of(wr);
     }
 
     /** Records a failed operation and returns its work-request OCID. */

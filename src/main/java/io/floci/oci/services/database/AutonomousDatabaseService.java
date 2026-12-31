@@ -10,9 +10,11 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceConfigAccess;
+import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -138,6 +140,11 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
     private static final Set<String> TRANSIENT_STATES = Set.of("PROVISIONING", "STARTING", "STOPPING",
             "RESTARTING", "TERMINATING", "UPDATING");
 
+    /** Runs what the background work of an operation emits in the partition of the database it is for. */
+    interface Partitions {
+        void runAs(String tenancyId, String region, Runnable task);
+    }
+
     /** A database whose container is coming up: who owns it, since when, and whether it is its first boot. */
     record Pending(String tenancyId, String region, Instant since, boolean firstBoot) {
     }
@@ -158,16 +165,19 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
     private final ExecutorService ownedLifecycle;
     private final ScheduledExecutorService readinessPoller;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+    private final AutonomousDatabaseEvents events;
+    private final Partitions partitions;
 
     @Inject
     public AutonomousDatabaseService(StorageFactory storageFactory, EmulatorConfig config,
                                      ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                                      OciContext ociContext, Instance<NetworkReferences> networkReferences,
-                                     AutonomousDatabaseContainerManager containers) {
+                                     AutonomousDatabaseContainerManager containers, Instance<OciEvents> events,
+                                     RequestContextPropagation requestContexts) {
         this(storageFactory.create(SERVICE, "database-autonomous-databases.json",
                         new TypeReference<Map<String, StoredAutonomousDatabase>>() {}),
                 config, serviceRegistry, workRequests, ociContext, NetworkReferences.of(networkReferences),
-                Clock.systemUTC(), containers, null);
+                Clock.systemUTC(), containers, null, OciEvents.of(events), requestContexts::runAs);
     }
 
     /** Storage-injecting constructor for tests of the management plane: it never touches Docker. */
@@ -187,6 +197,17 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
                               ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                               OciContext ociContext, NetworkReferences networkReferences, Clock clock,
                               AutonomousDatabaseContainerManager containers, Executor lifecycle) {
+        this(databases, config, serviceRegistry, workRequests, ociContext, networkReferences, clock, containers,
+                lifecycle, OciEvents.NONE, (tenancy, region, task) -> task.run());
+    }
+
+    AutonomousDatabaseService(StorageBackend<String, StoredAutonomousDatabase> databases, EmulatorConfig config,
+                              ServiceRegistry serviceRegistry, WorkRequestService workRequests,
+                              OciContext ociContext, NetworkReferences networkReferences, Clock clock,
+                              AutonomousDatabaseContainerManager containers, Executor lifecycle, OciEvents events,
+                              Partitions partitions) {
+        this.events = new AutonomousDatabaseEvents(events);
+        this.partitions = partitions;
         this.databases = databases;
         this.config = config;
         this.serviceRegistry = serviceRegistry;
@@ -357,6 +378,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         database.setWorkRequestId(workRequestId);
         // Stored before the create is queued: the worker looks the database up by its partition.
         databases.put(database.getId(), database);
+        events.begin("CREATE_AUTONOMOUS_DATABASE", database);
         launchCreate(database, adminPassword);
         LOG.infov("createAutonomousDatabase {0} ({1}), provisioning its container", database.getId(), dbName);
         return new Result(database, workRequestId);
@@ -460,6 +482,8 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         reconcileStorage(attributes, details);
         reconcileCompute(attributes, details, database.getAttributes().get("computeCount"));
 
+        String previousName = database.getDbName();
+        Map<String, Object> previous = database.getAttributes();
         if (dbName != null) {
             database.setDbName(dbName);
         }
@@ -473,6 +497,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
             refreshConnectionStrings(database);
         }
         touch(database);
+        events.changed(database, previousName, previous);
         return new Result(database, record("UPDATE_AUTONOMOUS_DATABASE", database, "UPDATED"));
     }
 
@@ -596,7 +621,9 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         DatabaseRequests.requireEnum(DatabaseRequests.string(details, "generateType"), Set.of("ALL", "SINGLE"),
                 "generateType");
         if (!realMode()) {
-            return AutonomousDatabaseWallet.zip(database.getDbName(), MOCK_HOST, MTLS_PORT);
+            byte[] wallet = AutonomousDatabaseWallet.zip(database.getDbName(), MOCK_HOST, MTLS_PORT);
+            events.walletGenerated(database);
+            return wallet;
         }
         // The container writes its wallet on its first start, which ends when it is first AVAILABLE.
         if (database.getAttributes().get("connectionStrings") == null
@@ -605,7 +632,9 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
                     + database.getLifecycleState() + "; its wallet exists once it has been AVAILABLE", 409);
         }
         try {
-            return containers.wallet(database, password);
+            byte[] wallet = containers.wallet(database, password);
+            events.walletGenerated(database);
+            return wallet;
         } catch (RuntimeException e) {
             if (CONTAINER_GONE.equals(e.getMessage())) {
                 throw OciException.conflict(CONTAINER_GONE);
@@ -634,6 +663,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
                 resources(database, actionType));
         database.setWorkRequestId(workRequestId);
         touch(database);
+        events.begin(operationType, database);
         return workRequestId;
     }
 
@@ -885,9 +915,13 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         }
         List<StoredWorkRequest.ErrorEntry> errors = error == null ? List.of()
                 : List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", error));
-        workRequests.finish(database.getTenancyId(), database.getRegion(), database.getWorkRequestId(), status,
-                errors);
+        Optional<StoredWorkRequest> finished = workRequests.finish(database.getTenancyId(), database.getRegion(),
+                database.getWorkRequestId(), status, errors);
         database.setWorkRequestId(null);
+        if ("SUCCEEDED".equals(status)) {
+            finished.ifPresent(request -> partitions.runAs(database.getTenancyId(), database.getRegion(),
+                    () -> events.end(request.getOperationType(), database)));
+        }
     }
 
     /**
@@ -1183,7 +1217,10 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         saveIn(database);
     }
 
+    /** The work request and the events of an operation that is done when its request returns. */
     private String record(String operationType, StoredAutonomousDatabase database, String actionType) {
+        events.begin(operationType, database);
+        events.end(operationType, database);
         return workRequests.succeeded(SERVICE, operationType, database.getCompartmentId(),
                 resources(database, actionType));
     }

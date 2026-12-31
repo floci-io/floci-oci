@@ -10,8 +10,10 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -102,6 +104,11 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
     private static final String DEFAULT_MAINTENANCE_WINDOW = "SUN 00:00";
     static final String INTERRUPTED = "The operation was interrupted by a restart of floci-oci";
 
+    /** Runs what the background work of an operation emits in the partition of the database it is for. */
+    interface Partitions {
+        void runAs(String tenancyId, String region, Runnable task);
+    }
+
     /** A system whose container is starting: who owns it, when it began, and where it ends up. */
     record Pending(String tenancyId, String region, Instant since, String targetState, String failureState) {
     }
@@ -126,6 +133,8 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
     private final ScheduledExecutorService readinessPoller;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final NetworkReferences networkReferences;
+    private final PsqlEvents events;
+    private final Partitions partitions;
 
     @Inject
     public PsqlService(StorageFactory storageFactory, EmulatorConfig config,
@@ -133,12 +142,13 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                        PsqlContainerManager containers, OciContext ociContext,
                        CertificateGenerator certificates, VaultSecretsService vaultSecrets,
                        PsqlConfigurationsService configurations, PsqlBackupsService backups,
-                       Instance<NetworkReferences> networkReferences) {
+                       Instance<NetworkReferences> networkReferences, Instance<OciEvents> events,
+                       RequestContextPropagation requestContexts) {
         this(storageFactory.create("psql", "psql-dbsystems.json",
                         new TypeReference<Map<String, StoredDbSystem>>() {}),
                 config, serviceRegistry, workRequests, containers, ociContext, certificates,
                 vaultSecrets, configurations, backups, Clock.systemUTC(), null,
-                NetworkReferences.of(networkReferences));
+                NetworkReferences.of(networkReferences), OciEvents.of(events), requestContexts::runAs);
     }
 
     /**
@@ -153,7 +163,8 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                 PsqlConfigurationsService configurations, PsqlBackupsService backups, Clock clock,
                 Executor lifecycle) {
         this(systems, config, serviceRegistry, workRequests, containers, ociContext, certificates, vaultSecrets,
-                configurations, backups, clock, lifecycle, NetworkReferences.NONE);
+                configurations, backups, clock, lifecycle, NetworkReferences.NONE, OciEvents.NONE,
+                (tenancy, region, task) -> task.run());
     }
 
     PsqlService(StorageBackend<String, StoredDbSystem> systems, EmulatorConfig config,
@@ -161,7 +172,10 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                 PsqlContainerManager containers, OciContext ociContext,
                 CertificateGenerator certificates, VaultSecretsService vaultSecrets,
                 PsqlConfigurationsService configurations, PsqlBackupsService backups, Clock clock,
-                Executor lifecycle, NetworkReferences networkReferences) {
+                Executor lifecycle, NetworkReferences networkReferences, OciEvents events,
+                Partitions partitions) {
+        this.events = new PsqlEvents(events);
+        this.partitions = partitions;
         this.networkReferences = networkReferences;
         this.systems = systems;
         this.config = config;
@@ -363,9 +377,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
             system.setEndpointHost("localhost");
             system.setEndpointPort(config.services().psql().basePort());
             systems.put(system.getId(), system);
-            String workRequestId = workRequests.succeeded(WR_SERVICE, "CREATE_POSTGRESQL_DB_SYSTEM",
-                    compartmentId, resources(system, "CREATED"));
-            return new Created(system, workRequestId);
+            return new Created(system, completed("CREATE_POSTGRESQL_DB_SYSTEM", system, "CREATED"));
         }
         system.setLifecycleState("CREATING");
         setInstanceStates(system, "CREATING");
@@ -374,6 +386,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         system.setWorkRequestId(workRequestId);
         // Stored before the start is queued: the worker looks the system up by its partition.
         systems.put(system.getId(), system);
+        events.begin("CREATE_POSTGRESQL_DB_SYSTEM", system);
         launchStart(system, masterPassword, "ACTIVE", "FAILED");
         LOG.infov("createDbSystem {0} ({1}), PostgreSQL {2}", system.getId(), displayName, major);
         return new Created(system, workRequestId);
@@ -528,8 +541,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         }
         touch(system);
         systems.put(system.getId(), system);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM",
-                system.getCompartmentId(), resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /** RESTART relaunches the container, which applies every setting. */
@@ -634,8 +646,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         if (!realMode()) {
             markDeleted(system);
             systems.put(system.getId(), system);
-            workRequestId = workRequests.succeeded(WR_SERVICE, "DELETE_POSTGRESQL_DB_SYSTEM",
-                    system.getCompartmentId(), resources(system, "DELETED"));
+            workRequestId = completed("DELETE_POSTGRESQL_DB_SYSTEM", system, "DELETED");
         } else {
             workRequestId = begin(system, "DELETING", "DELETE_POSTGRESQL_DB_SYSTEM", "DELETED");
         }
@@ -722,8 +733,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         touch(system);
         systems.put(system.getId(), system);
         LOG.infov("patchDbSystem {0}: {1} instance(s)", dbSystemId, instances.size());
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM", system.getCompartmentId(),
-                resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /**
@@ -753,8 +763,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         system.setInstances(instances);
         touch(system);
         systems.put(system.getId(), system);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM", system.getCompartmentId(),
-                resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /**
@@ -793,6 +802,8 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
             touch(changed);
             saveIn(changed);
             resources.addAll(resources(changed, "UPDATED"));
+            events.begin("UPDATE_POSTGRESQL_DB_SYSTEM", changed);
+            events.end("UPDATE_POSTGRESQL_DB_SYSTEM", changed);
         }
         LOG.infov("switchOver {0} to replica {1}", dbSystemId, replicaId);
         return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM", primary.getCompartmentId(),
@@ -817,8 +828,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         touch(system);
         systems.put(system.getId(), system);
         becomePrimary(primary);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM", system.getCompartmentId(),
-                resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /**
@@ -842,8 +852,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         if (primaryId != null) {
             standAloneIfNoReplicas(system.getTenancyId(), primaryId);
         }
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM", system.getCompartmentId(),
-                resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /** The DbSystemReplicaSummary of each live replica, in any region of the tenancy. */
@@ -1196,8 +1205,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         instance.setTimeUpdated(now());
         touch(system);
         systems.put(system.getId(), system);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM",
-                system.getCompartmentId(), resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     // ── Connection ─────────────────────────────────────────────────────────────
@@ -1251,7 +1259,16 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
                 system.getCompartmentId(), resources(system, actionType));
         system.setWorkRequestId(workRequestId);
         systems.put(system.getId(), system);
+        events.begin(operationType, system);
         return workRequestId;
+    }
+
+    /** The work request and the events of an operation that is done when its request returns. */
+    private String completed(String operationType, StoredDbSystem system, String actionType) {
+        events.begin(operationType, system);
+        events.end(operationType, system);
+        return workRequests.succeeded(WR_SERVICE, operationType, system.getCompartmentId(),
+                resources(system, actionType));
     }
 
     /** Mock mode: the transition and its work request complete on the spot. */
@@ -1260,8 +1277,7 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         setInstanceStates(system, state);
         touch(system);
         systems.put(system.getId(), system);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_POSTGRESQL_DB_SYSTEM",
-                system.getCompartmentId(), resources(system, "UPDATED"));
+        return completed("UPDATE_POSTGRESQL_DB_SYSTEM", system, "UPDATED");
     }
 
     /** The Docker work of an operation, returning what to record once it is done. */
@@ -1493,8 +1509,13 @@ public class PsqlService implements Resettable, CompartmentUsage, NetworkUsage {
         }
         List<StoredWorkRequest.ErrorEntry> errors = error == null ? List.of()
                 : List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", error));
-        workRequests.finish(system.getTenancyId(), system.getRegion(), system.getWorkRequestId(), status, errors);
+        Optional<StoredWorkRequest> finished = workRequests.finish(system.getTenancyId(), system.getRegion(),
+                system.getWorkRequestId(), status, errors);
         system.setWorkRequestId(null);
+        if ("SUCCEEDED".equals(status)) {
+            finished.ifPresent(request -> partitions.runAs(system.getTenancyId(), system.getRegion(),
+                    () -> events.end(request.getOperationType(), system)));
+        }
     }
 
     /**

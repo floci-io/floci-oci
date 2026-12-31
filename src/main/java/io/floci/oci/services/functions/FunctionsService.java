@@ -15,6 +15,7 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -69,6 +70,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
 
     private final StorageBackend<String, StoredApplication> applications;
     private final StorageBackend<String, StoredFunction> functions;
+    private final FunctionEvents events;
     private final EmulatorConfig config;
     private final OciContext ociContext;
     private final ServiceRegistry serviceRegistry;
@@ -95,8 +97,9 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                             OciContext ociContext, WorkRequestService workRequests,
                             Instance<ContainerImageResolver> imageResolvers,
                             Instance<NetworkReferences> networkReferences,
-                            FunctionResourcePrincipals principals) {
+                            FunctionResourcePrincipals principals, Instance<OciEvents> events) {
         this.config = config;
+        this.events = new FunctionEvents(OciEvents.of(events));
         this.principals = principals;
         this.networkReferences = NetworkReferences.of(networkReferences);
         this.pullableImage = image -> imageResolvers.isResolvable() ? imageResolvers.get().pullable(image) : image;
@@ -133,6 +136,14 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                      StorageBackend<String, StoredFunction> functions,
                      EmulatorConfig config, FnServerManager fnServer, WorkRequestService workRequests,
                      UnaryOperator<String> pullableImage, NetworkReferences networkReferences) {
+        this(applications, functions, config, fnServer, workRequests, pullableImage, networkReferences, OciEvents.NONE);
+    }
+
+    FunctionsService(StorageBackend<String, StoredApplication> applications,
+                     StorageBackend<String, StoredFunction> functions,
+                     EmulatorConfig config, FnServerManager fnServer, WorkRequestService workRequests,
+                     UnaryOperator<String> pullableImage, NetworkReferences networkReferences, OciEvents events) {
+        this.events = new FunctionEvents(events);
         this.networkReferences = networkReferences;
         this.principals = new FunctionResourcePrincipals(new SecurityTokenAuthority());
         this.pullableImage = pullableImage;
@@ -249,6 +260,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         app.setEtag(Etags.newEtag());
         applications.put(app.getId(), app);
         LOG.infof("createApplication %s (%s)", displayName, app.getId());
+        events.application("createapplication", app);
         return app;
     }
 
@@ -312,6 +324,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         app.setTimeUpdated(Instant.now().toString());
         app.setEtag(Etags.newEtag());
         applications.put(applicationId, app);
+        events.application("updateapplication", app);
         return app;
     }
 
@@ -326,6 +339,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         }
         applications.delete(applicationId);
         fnServerLocks.remove(applicationId);
+        events.application("deleteapplication", app);
     }
 
     public void changeApplicationCompartment(String applicationId, String compartmentId,
@@ -344,6 +358,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                 .filter(f -> applicationId.equals(f.getApplicationId()))
                 .map(StoredFunction::getId)
                 .forEach(id -> moveWithItsApplication(id, compartmentId));
+        events.application("changeapplicationcompartment", app);
     }
 
     private void moveWithItsApplication(String functionId, String compartmentId) {
@@ -411,6 +426,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         fn.setEtag(Etags.newEtag());
         functions.put(fn.getId(), fn);
         LOG.infof("createFunction %s (%s, image=%s)", displayName, fn.getId(), image);
+        events.function("createfunction", fn);
         return fn;
     }
 
@@ -477,6 +493,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             fn.setTimeUpdated(Instant.now().toString());
             fn.setEtag(Etags.newEtag());
             functions.put(functionId, fn);
+            events.function("updatefunction", fn);
             return fn;
         }
     }
@@ -488,6 +505,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             functions.delete(functionId);
             fnServerLocks.remove(functionId);
             principals.forget(functionId);
+            events.function("deletefunction", fn);
         }
     }
 

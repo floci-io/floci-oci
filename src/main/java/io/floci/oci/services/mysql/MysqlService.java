@@ -10,8 +10,10 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -36,6 +38,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -106,6 +109,11 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     record Pending(String tenancyId, String region, Instant since, String targetState) {
     }
 
+    /** Runs what the background work of an operation emits in the partition of the database it is for. */
+    interface Partitions {
+        void runAs(String tenancyId, String region, Runnable task);
+    }
+
     /** What CreateDbSystem returns: the body and the work request to poll. */
     public record Created(StoredMysqlDbSystem system, String workRequestId) {
     }
@@ -123,16 +131,20 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     private final ExecutorService ownedLifecycle;
     private final ScheduledExecutorService readinessPoller;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+    private final MysqlEvents events;
+    private final Partitions partitions;
 
     @Inject
     public MysqlService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                         WorkRequestService workRequests, MysqlContainerManager containers,
                         MysqlConfigurationsService configurations, OciContext ociContext,
-                        Instance<NetworkReferences> networkReferences) {
+                        Instance<NetworkReferences> networkReferences, Instance<OciEvents> events,
+                        RequestContextPropagation requestContexts) {
         this(storageFactory.create("mysql", "mysql-dbsystems.json",
                         new TypeReference<Map<String, StoredMysqlDbSystem>>() {}),
                 config, serviceRegistry, workRequests, containers, configurations, ociContext,
-                NetworkReferences.of(networkReferences), Clock.systemUTC(), null);
+                NetworkReferences.of(networkReferences), Clock.systemUTC(), null, OciEvents.of(events),
+                requestContexts::runAs);
     }
 
     /**
@@ -145,6 +157,17 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                  ServiceRegistry serviceRegistry, WorkRequestService workRequests, MysqlContainerManager containers,
                  MysqlConfigurationsService configurations, OciContext ociContext,
                  NetworkReferences networkReferences, Clock clock, Executor lifecycle) {
+        this(systems, config, serviceRegistry, workRequests, containers, configurations, ociContext,
+                networkReferences, clock, lifecycle, OciEvents.NONE, (tenancy, region, task) -> task.run());
+    }
+
+    MysqlService(StorageBackend<String, StoredMysqlDbSystem> systems, EmulatorConfig config,
+                 ServiceRegistry serviceRegistry, WorkRequestService workRequests, MysqlContainerManager containers,
+                 MysqlConfigurationsService configurations, OciContext ociContext,
+                 NetworkReferences networkReferences, Clock clock, Executor lifecycle, OciEvents events,
+                 Partitions partitions) {
+        this.events = new MysqlEvents(events);
+        this.partitions = partitions;
         this.systems = systems;
         this.config = config;
         this.serviceRegistry = serviceRegistry;
@@ -305,9 +328,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
             system.setEndpointHost("localhost");
             system.setEndpointPort(config.services().mysql().basePort());
             systems.put(system.getId(), system);
-            String workRequestId = workRequests.succeeded(WR_SERVICE, "CREATE_DBSYSTEM", compartmentId,
-                    resources(system, "CREATED"));
-            return new Created(system, workRequestId);
+            return new Created(system, completed("CREATE_DBSYSTEM", "createdbsystem", system, "CREATED"));
         }
         system.setLifecycleState("CREATING");
         String workRequestId = workRequests.inProgress(WR_SERVICE, "CREATE_DBSYSTEM", compartmentId,
@@ -315,6 +336,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         system.setWorkRequestId(workRequestId);
         // Stored before the start is queued: the worker looks the system up by its partition.
         systems.put(system.getId(), system);
+        events.begin("createdbsystem", system);
         launchStart(system, adminPassword, "ACTIVE");
         LOG.infov("createDbSystem {0} ({1}), MySQL {2}", system.getId(), system.getDisplayName(), version);
         return new Created(system, workRequestId);
@@ -504,8 +526,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
         touch(system);
         systems.put(system.getId(), system);
-        return workRequests.succeeded(WR_SERVICE, "UPDATE_DBSYSTEM", system.getCompartmentId(),
-                resources(system, "UPDATED"));
+        return completed("UPDATE_DBSYSTEM", newVersion ? "upgradedbsystem" : "updatedbsystem", system, "UPDATED");
     }
 
     /** Whether a DB system that is not deleted uses the configuration, which then cannot be deleted. */
@@ -533,8 +554,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         if (!realMode()) {
             markDeleted(system);
             systems.put(system.getId(), system);
-            return workRequests.succeeded(WR_SERVICE, "DELETE_DBSYSTEM", system.getCompartmentId(),
-                    resources(system, "DELETED"));
+            return completed("DELETE_DBSYSTEM", "deletedbsystem", system, "DELETED");
         }
         String workRequestId = begin(system, "DELETING", "DELETE_DBSYSTEM", "DELETED");
         runDelete(system);
@@ -632,6 +652,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                 resources(system, actionType));
         system.setWorkRequestId(workRequestId);
         systems.put(system.getId(), system);
+        events.begin(trackedEvent(operationType), system);
         return workRequestId;
     }
 
@@ -640,8 +661,21 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         system.setLifecycleState(state);
         touch(system);
         systems.put(system.getId(), system);
+        return completed(operationType, trackedEvent(operationType), system, "UPDATED");
+    }
+
+    /** The work request and the events of an operation that is done when its request returns. */
+    private String completed(String operationType, String event, StoredMysqlDbSystem system, String actionType) {
+        events.begin(event, system);
+        events.end(event, system);
         return workRequests.succeeded(WR_SERVICE, operationType, system.getCompartmentId(),
-                resources(system, "UPDATED"));
+                resources(system, actionType));
+    }
+
+    /** The event of an operation a work request tracks. The one update that takes time is a new MySQL version. */
+    private static String trackedEvent(String operationType) {
+        return "UPDATE_DBSYSTEM".equals(operationType) ? "upgradedbsystem"
+                : operationType.toLowerCase(Locale.ROOT).replace("_", "");
     }
 
     /** The Docker work of an operation, returning what to record once it is done. */
@@ -831,8 +865,13 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
         List<StoredWorkRequest.ErrorEntry> errors = error == null ? List.of()
                 : List.of(new StoredWorkRequest.ErrorEntry("InternalServerError", error));
-        workRequests.finish(system.getTenancyId(), system.getRegion(), system.getWorkRequestId(), status, errors);
+        Optional<StoredWorkRequest> finished = workRequests.finish(system.getTenancyId(), system.getRegion(),
+                system.getWorkRequestId(), status, errors);
         system.setWorkRequestId(null);
+        if ("SUCCEEDED".equals(status)) {
+            finished.ifPresent(request -> partitions.runAs(system.getTenancyId(), system.getRegion(),
+                    () -> events.end(trackedEvent(request.getOperationType()), system)));
+        }
     }
 
     /**

@@ -54,6 +54,8 @@ import java.util.function.Consumer;
 public class EventsService implements OciEvents, CompartmentUsage {
 
     private static final Logger LOG = Logger.getLogger(EventsService.class);
+    /** The producers whose examples spell the field {@code freeformTags}, as the API does, not {@code freeFormTags}. */
+    private static final Set<String> FREEFORM_TAGS_SOURCES = Set.of("ClustersAPI", "postgresql", "nosql");
 
     private static final Set<String> ACTION_TYPES = Set.of("ONS", "OSS", "FAAS");
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {};
@@ -334,7 +336,8 @@ public class EventsService implements OciEvents, CompartmentUsage {
             data.put("availabilityDomain", event.availabilityDomain() != null ? event.availabilityDomain() : "all");
         }
         if (event.freeformTags() != null) {
-            data.put("freeFormTags", event.freeformTags());
+            data.put(FREEFORM_TAGS_SOURCES.contains(event.source()) ? "freeformTags" : "freeFormTags",
+                    event.freeformTags());
         }
         if (event.definedTags() != null) {
             data.put("definedTags", event.definedTags());

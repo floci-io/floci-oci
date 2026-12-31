@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -13,6 +14,7 @@ import io.floci.oci.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +36,7 @@ class ApiGatewayServiceTest {
     private static final ApiGatewayService.ListFilter NO_FILTER =
             new ApiGatewayService.ListFilter(null, null, null, null, null, null);
 
+    private final List<OciEvents.Event> events = new ArrayList<>();
     private WorkRequestService workRequests;
     private NetworkReferences networkReferences;
     private ApiGatewayService service;
@@ -49,7 +52,8 @@ class ApiGatewayServiceTest {
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
         networkReferences = mock(NetworkReferences.class);
         service = new ApiGatewayService(new InMemoryStorage<>(), new InMemoryStorage<>(), config, null, workRequests,
-                OciContext.fromConfig(config), networkReferences, new MutableClock());
+                OciContext.fromConfig(config), networkReferences, new MutableClock(),
+                events::add);
     }
 
     private static Map<String, Object> gatewayDetails() {
@@ -345,6 +349,37 @@ class ApiGatewayServiceTest {
         assertEquals(1, stillLocked.getLocks().size());
         assertEquals("keep", stillLocked.getLocks().getFirst().get("message"));
         assertEquals(lockedEtag, stillLocked.getEtag());
+    }
+
+    @Test
+    void everyOperationEmitsItsBeginAndItsEnd() {
+        StoredGateway gateway = gateway();
+        String deployment = service.createDeployment(
+                deploymentDetails(gateway.getId(), "/v1", stockSpec(200, "a"))).resource().getId();
+        service.updateDeployment(deployment, Map.of("displayName", "shop"), null, null);
+        service.changeDeploymentCompartment(deployment, "other", null, null);
+        service.addDeploymentLock(deployment, Map.of("type", "DELETE"), null);
+        service.removeDeploymentLock(deployment, Map.of("type", "DELETE"), null);
+        assertThrows(OciException.class, () -> service.deleteGateway(gateway.getId(), null, null));
+        service.deleteDeployment(deployment, null, null);
+        service.updateGateway(gateway.getId(), Map.of("displayName", "edge"), null, null);
+        service.changeGatewayCompartment(gateway.getId(), "other", null, null);
+        service.deleteGateway(gateway.getId(), null, null);
+
+        List<String> expected = new ArrayList<>();
+        for (String operation : List.of("creategateway", "createdeployment", "updatedeployment",
+                "changedeploymentcompartment", "deletedeployment", "updategateway", "changegatewaycompartment",
+                "deletegateway")) {
+            expected.add("com.oraclecloud.apigateway." + operation + ".begin");
+            expected.add("com.oraclecloud.apigateway." + operation + ".end");
+        }
+        assertEquals(expected, events.stream().map(OciEvents.Event::eventType).toList());
+        assertEquals(new OciEvents.Event("com.oraclecloud.apigateway.updategateway.end", "apigateway", COMPARTMENT,
+                "edge", gateway.getId(), null, Map.of(), Map.of(), null), events.get(11));
+        assertEquals(List.of(COMPARTMENT, "other"),
+                List.of(events.get(6).compartmentId(), events.get(7).compartmentId()));
+        assertEquals(List.of(COMPARTMENT, "other"),
+                List.of(events.get(12).compartmentId(), events.get(13).compartmentId()));
     }
 
     @Test

@@ -56,6 +56,18 @@ A rule receives events from its own compartment and every child compartment.
 | Service gateways | `com.oraclecloud.servicegateway.createservicegateway`, `updateservicegateway`, `changeservicegatewaycompartment`, `attachserviceid`, `detachserviceid`, and `deleteservicegateway` with `.begin` and `.end` | Always |
 | Identity resources | `com.oraclecloud.identityControlPlane.CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `UpdateGroup`, `DeleteGroup`, `AddUserToGroup`, `RemoveUserFromGroup`, `CreatePolicy`, `UpdatePolicy` and `DeletePolicy` | Always |
 | Identity credentials | `com.oraclecloud.identityControlPlane.UploadApiKey`, `DeleteApiKey`, and `Create`, `Update` and `Delete` of `AuthToken` and `CustomerSecretKey` | Always |
+| Functions | `com.oraclecloud.functions.createapplication`, `updateapplication`, `changeapplicationcompartment`, `deleteapplication`, `createfunction`, `updatefunction` and `deletefunction` | Always |
+| Notifications | `com.oraclecloud.notification.createtopic`, `updatetopic`, `movetopic`, `deletetopic`, `createsubscription`, `updatesubscription`, `movesubscription`, `resendsubscriptionconfirmation` and `deletesubscription` | Always |
+| API Gateway | `com.oraclecloud.apigateway.create<type>`, `update<type>`, `change<type>compartment` and `delete<type>` for `gateway` and `deployment`, each with `.begin` and `.end` | Always |
+| Kubernetes Engine | `com.oraclecloud.clustersapi.create<type>`, `update<type>` and `delete<type>` for `cluster` and `nodepool`, each with `.begin` and `.end` | Always |
+| Container repositories | `com.oraclecloud.artifacts.createcontainerrepository`, `updatecontainerrepository`, `changecontainerrepositorycompartment` and `deletecontainerrepository`, and `updatecontainerconfiguration` | Always |
+| Container images | `com.oraclecloud.artifacts.uploaddockerimage`, `readdockerrepositorymanifest`, `removecontainerversion`, `deletecontainerimage` and `restorecontainerimage` | Always |
+| Vaults | `com.oraclecloud.keymanagementservice.createvault`, `changevaultcompartment`, `schedulevaultdeletion` and `cancelvaultdeletion`, each with `.begin` and `.end` | Always |
+| Keys | `com.oraclecloud.keymanagementservice.createkey`, `createkeyversion`, `enablekey`, `disablekey`, `schedulekeydeletion` and `cancelkeydeletion`, each with `.begin` and `.end` | Always |
+| PostgreSQL | `com.oraclecloud.postgresql.createdbsystem`, `updatedbsystem`, `deletedbsystem`, `createbackup` and `deletebackup`, each with `.begin` and `.end` | Always |
+| MySQL HeatWave | `com.oraclecloud.mysqlaas.createdbsystem`, `updatedbsystem`, `upgradedbsystem`, `startdbsystem`, `stopdbsystem`, `restartdbsystem` and `deletedbsystem`, each with `.begin` and `.end` | Always |
+| Autonomous Database | `com.oraclecloud.databaseservice.autonomous.database.instance.create`, and `updateautonomousdatabase`, `startautonomousdatabase`, `stopautonomousdatabase`, `restartautonomousdatabase`, `deleteautonomousdatabase`, `changeautonomousdatabasename`, `updateautonomousdatabaseacl` and `updateautonomousdatabaseopenmode`, each with `.begin` and `.end`, and `autonomousdatabaseautoscaleenabled`, `autonomousdatabaseautoscaledisabled` and `generateautonomousdatabasewallet` | Always |
+| NoSQL Database | `com.oraclecloud.nosql.createtable`, `altertable`, `droptable`, `changecompartment`, `createindex` and `dropindex`, each with `.begin` and `.end` | Always |
 
 Object events fire on PutObject, CommitMultipartUpload, CopyObject (when the destination is
 in the same region), RenameObject (a delete for the old name and a create or update for the
@@ -90,6 +102,25 @@ Oracle's table spells the identity types `identityControlPlane` and some of its 
 membership event names the group and a credential event the user, with the OCID or id of the
 membership or credential as `resourceId`. The `actor*` and host details in Oracle's examples come
 from an identity domain and are left out. Compartments have no events in Oracle's reference.
+
+A cluster's `createcluster.end` follows once its Kubernetes API answers. Every manifest a push uploads or
+a pull downloads has its own event, so a multi-platform image has one for the index and one for each
+platform, and a HEAD request has none (inferred). The types Oracle marks as legacy, such as
+`deletedockerrepository`, are not sent next to the ones that replaced them.
+
+Importing a key or a key version sends the same events as creating one (inferred). A key's
+`additionalDetails` hold `vaultId`, and a key version's `keyId` and `keyversionId` too; the `lsn`, `state`
+and `lastModifiedTimestamp` of Oracle's examples are left out. Oracle lists no events for updating a
+vault or a key, or for secrets.
+
+A database's `.end` event follows once its container answers, and an operation whose work request fails
+or is canceled has none. Every PostgreSQL operation on a DB system other than create and delete sends
+`updatedbsystem`, and a new MySQL version sends `upgradedbsystem` instead of `updatedbsystem` (inferred).
+An Autonomous Database update that changes the name, access control list, open mode or auto scaling sends
+their events next to its own (inferred), and its `additionalDetails` hold `cpuCoreCount`,
+`lifecycleState`, `dataStorageSizeInTBs`, `timeCreated` and `autonomousDatabaseType`; the other details of
+Oracle's examples are left out. A NoSQL index event names its table. Oracle lists no event for moving a
+PostgreSQL DB system or backup, and copying a backup to another region sends none.
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 
@@ -146,5 +177,6 @@ oci events rule create $E --compartment-id "$TENANCY" --display-name on-upload -
 
 ## Notes and limitations
 
-Only Object Storage, Compute, Block Volume, Networking and Identity emit events today. Delivery
-has no retries and no dead-letter handling.
+The services in the table above emit events; the others, such as Load Balancer, DNS, Queue and
+Streaming, do not. `getunsubscription`, for an opened unsubscribe link, is not emitted. Delivery has no
+retries and no dead-letter handling.

@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -466,5 +467,45 @@ class AutonomousDatabaseSidecarServiceTest {
 
         assertEquals("TERMINATED", databases.get(database.getId()).orElseThrow().getLifecycleState());
         assertEquals("SUCCEEDED", workRequest(deleted).getStatus());
+    }
+
+    // ── Events ─────────────────────────────────────────────────────────────────
+
+    private AutonomousDatabaseService emitting(List<String> events, List<String> partitions) {
+        return new AutonomousDatabaseService(databases, config, null, workRequests, OciContext.fromConfig(config),
+                NetworkReferences.NONE, clock, containers, Runnable::run, event -> events.add(event.eventType()),
+                (tenancy, region, task) -> {
+                    partitions.add(tenancy + "/" + region);
+                    task.run();
+                });
+    }
+
+    @Test
+    void theEndEventFollowsWhenTheContainerIsHealthyInThePartitionOfTheDatabase() {
+        List<String> events = new ArrayList<>();
+        List<String> partitions = new ArrayList<>();
+        service = emitting(events, partitions);
+
+        service.create(details());
+        service.pollReadiness();
+        assertEquals(List.of("com.oraclecloud.databaseservice.autonomous.database.instance.create.begin"), events);
+
+        when(containers.health(any())).thenReturn(Health.HEALTHY);
+        service.pollReadiness();
+        assertEquals("com.oraclecloud.databaseservice.autonomous.database.instance.create.end", events.getLast());
+        assertEquals(2, events.size());
+        assertEquals(List.of(TENANCY + "/us-ashburn-1"), partitions);
+    }
+
+    @Test
+    void anOperationThatFailsHasNoEndEvent() {
+        List<String> events = new ArrayList<>();
+        service = emitting(events, new ArrayList<>());
+
+        service.create(details());
+        when(containers.health(any())).thenReturn(Health.EXITED);
+        service.pollReadiness();
+
+        assertEquals(List.of("com.oraclecloud.databaseservice.autonomous.database.instance.create.begin"), events);
     }
 }

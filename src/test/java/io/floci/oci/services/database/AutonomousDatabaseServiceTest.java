@@ -4,6 +4,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -13,10 +14,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -301,5 +305,81 @@ class AutonomousDatabaseServiceTest {
         service.clear();
 
         assertTrue(service.list(COMPARTMENT, NO_FILTER).isEmpty());
+    }
+
+    private AutonomousDatabaseService emitting(List<OciEvents.Event> events) {
+        return new AutonomousDatabaseService(databases, config, null, workRequests, OciContext.fromConfig(config),
+                NetworkReferences.NONE, clock, null, null, events::add, (tenancy, region, task) -> task.run());
+    }
+
+    @Test
+    void aMockDatabaseEmitsTheEventsOfItsOperations() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        AutonomousDatabaseService emitting = emitting(events);
+        Map<String, Object> details = details("orders");
+        details.put("freeformTags", Map.of("team", "data"));
+
+        StoredAutonomousDatabase database = emitting.create(details).database();
+        String id = database.getId();
+        emitting.update(id, Map.of("displayName", "renamed"), null);
+        emitting.stop(id, null);
+        emitting.start(id, null);
+        emitting.restart(id, null);
+        emitting.delete(id, null);
+
+        assertEquals(beginAndEnd("autonomous.database.instance.create", "updateautonomousdatabase",
+                "stopautonomousdatabase", "startautonomousdatabase", "restartautonomousdatabase",
+                "deleteautonomousdatabase"), types(events));
+        OciEvents.Event end = events.get(1);
+        assertEquals("databaseservice", end.source());
+        assertEquals(COMPARTMENT, end.compartmentId());
+        assertEquals(id, end.resourceId());
+        assertEquals(Map.of("team", "data"), end.freeformTags());
+        assertEquals("AVAILABLE", end.additionalDetails().get("lifecycleState"));
+        assertEquals("Serverless Infrastructure", end.additionalDetails().get("autonomousDatabaseType"));
+    }
+
+    @Test
+    void anUpdateAlsoEmitsTheEventsOfWhatItChanges() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        AutonomousDatabaseService emitting = emitting(events);
+        String id = emitting.create(details("orders")).database().getId();
+        events.clear();
+
+        Map<String, Object> changes = Map.of("dbName", "sales", "whitelistedIps", List.of("10.0.0.0/16"),
+                "openMode", "READ_ONLY", "isAutoScalingEnabled", true);
+        emitting.update(id, changes, null);
+
+        List<String> expected = new ArrayList<>(beginAndEnd("changeautonomousdatabasename",
+                "updateautonomousdatabaseacl", "updateautonomousdatabaseopenmode"));
+        expected.add("com.oraclecloud.databaseservice.autonomousdatabaseautoscaleenabled");
+        expected.addAll(beginAndEnd("updateautonomousdatabase"));
+        assertEquals(expected, types(events));
+
+        events.clear();
+        emitting.update(id, changes, null);
+        assertEquals(beginAndEnd("updateautonomousdatabase"), types(events), "the same values change nothing");
+    }
+
+    @Test
+    void aWalletDownloadEmitsOneEvent() {
+        List<OciEvents.Event> events = new ArrayList<>();
+        AutonomousDatabaseService emitting = emitting(events);
+        String id = emitting.create(details("orders")).database().getId();
+        events.clear();
+
+        emitting.generateWallet(id, Map.of("password", "WalletPass1"));
+
+        assertEquals(List.of("com.oraclecloud.databaseservice.generateautonomousdatabasewallet"), types(events));
+    }
+
+    private static List<String> beginAndEnd(String... operations) {
+        return Arrays.stream(operations).map(operation -> "com.oraclecloud.databaseservice." + operation)
+                .flatMap(type -> Stream.of(type + ".begin", type + ".end"))
+                .toList();
+    }
+
+    private static List<String> types(List<OciEvents.Event> events) {
+        return events.stream().map(OciEvents.Event::eventType).toList();
     }
 }

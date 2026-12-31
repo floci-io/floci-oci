@@ -10,6 +10,7 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -101,18 +102,19 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
     private final OciContext ociContext;
     private final NetworkReferences networkReferences;
     private final Clock clock;
+    private final ApiGatewayEvents events;
     private final Set<String> warnedDeployments = ConcurrentHashMap.newKeySet();
 
     @Inject
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                              WorkRequestService workRequests, OciContext ociContext,
-                             Instance<NetworkReferences> networkReferences) {
+                             Instance<NetworkReferences> networkReferences, Instance<OciEvents> events) {
         this(storageFactory.create("apigateway", "apigateway-gateways.json",
                         new TypeReference<Map<String, StoredGateway>>() {}),
                 storageFactory.create("apigateway", "apigateway-deployments.json",
                         new TypeReference<Map<String, StoredDeployment>>() {}),
                 config, serviceRegistry, workRequests, ociContext, NetworkReferences.of(networkReferences),
-                Clock.systemUTC());
+                Clock.systemUTC(), OciEvents.of(events));
     }
 
     /** Storage-injecting constructor for tests. */
@@ -120,6 +122,15 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
                       StorageBackend<String, StoredDeployment> deployments, EmulatorConfig config,
                       ServiceRegistry serviceRegistry, WorkRequestService workRequests, OciContext ociContext,
                       NetworkReferences networkReferences, Clock clock) {
+        this(gateways, deployments, config, serviceRegistry, workRequests, ociContext, networkReferences, clock,
+                OciEvents.NONE);
+    }
+
+    ApiGatewayService(StorageBackend<String, StoredGateway> gateways,
+                      StorageBackend<String, StoredDeployment> deployments, EmulatorConfig config,
+                      ServiceRegistry serviceRegistry, WorkRequestService workRequests, OciContext ociContext,
+                      NetworkReferences networkReferences, Clock clock, OciEvents events) {
+        this.events = new ApiGatewayEvents(events);
         this.gateways = gateways;
         this.deployments = deployments;
         this.config = config;
@@ -215,6 +226,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         gateway.setEtag(Etags.newEtag());
         gateways.put(gateway.getId(), gateway);
         LOG.infov("createGateway {0} ({1})", gateway.getId(), gateway.getHostname());
+        events.gateway("creategateway", gateway);
         return new Result<>(gateway, record("CREATE_GATEWAY", gateway, "CREATED"));
     }
 
@@ -271,6 +283,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
             gateway.setDefinedTags(definedTags);
         }
         touch(gateway);
+        events.gateway("updategateway", gateway);
         return record("UPDATE_GATEWAY", gateway, "UPDATED");
     }
 
@@ -287,6 +300,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         gateway.setLifecycleState("DELETED");
         touch(gateway);
         LOG.infov("deleteGateway {0}", gatewayId);
+        events.gateway("deletegateway", gateway);
         return record("DELETE_GATEWAY", gateway, "DELETED");
     }
 
@@ -295,8 +309,10 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         StoredGateway gateway = liveGateway(gatewayId);
         Etags.checkIfMatch(ifMatch, gateway.getEtag());
         ResourceLocks.checkUpdate(gateway.getLocks(), lockOverride, "API gateway " + gatewayId);
+        String from = gateway.getCompartmentId();
         gateway.setCompartmentId(compartmentId);
         touch(gateway);
+        events.gatewayMoved("changegatewaycompartment", gateway, from);
         return record("UPDATE_GATEWAY", gateway, "UPDATED");
     }
 
@@ -363,6 +379,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         deployments.put(deployment.getId(), deployment);
         warnUnenforced(deployment, spec);
         LOG.infov("createDeployment {0} ({1})", deployment.getId(), deployment.getEndpoint());
+        events.deployment("createdeployment", deployment);
         return new Result<>(deployment, record("CREATE_DEPLOYMENT", deployment, "CREATED"));
     }
 
@@ -410,6 +427,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
             deployment.setDefinedTags(definedTags);
         }
         touch(deployment);
+        events.deployment("updatedeployment", deployment);
         return record("UPDATE_DEPLOYMENT", deployment, "UPDATED");
     }
 
@@ -421,6 +439,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         touch(deployment);
         warnedDeployments.remove(deploymentId);
         LOG.infov("deleteDeployment {0}", deploymentId);
+        events.deployment("deletedeployment", deployment);
         return record("DELETE_DEPLOYMENT", deployment, "DELETED");
     }
 
@@ -429,8 +448,10 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         StoredDeployment deployment = liveDeployment(deploymentId);
         Etags.checkIfMatch(ifMatch, deployment.getEtag());
         ResourceLocks.checkUpdate(deployment.getLocks(), lockOverride, "API deployment " + deploymentId);
+        String from = deployment.getCompartmentId();
         deployment.setCompartmentId(compartmentId);
         touch(deployment);
+        events.deploymentMoved("changedeploymentcompartment", deployment, from);
         return record("UPDATE_DEPLOYMENT", deployment, "UPDATED");
     }
 

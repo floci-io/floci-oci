@@ -9,6 +9,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -50,6 +51,7 @@ import io.floci.oci.services.nosql.query.NosqlTokens;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -104,10 +106,13 @@ public class NosqlService implements CompartmentUsage, Resettable {
     private final ServiceRegistry serviceRegistry;
     private final WorkRequestService workRequests;
     private final Clock clock;
+    private final NosqlEvents events;
 
     @Inject
     public NosqlService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
-                        WorkRequestService workRequests, OciContext ociContext, Clock clock) {
+                        WorkRequestService workRequests, OciContext ociContext, Clock clock,
+                        Instance<OciEvents> events) {
+        this.events = new NosqlEvents(OciEvents.of(events));
         this.config = config;
         this.serviceRegistry = serviceRegistry;
         this.workRequests = workRequests;
@@ -122,6 +127,12 @@ public class NosqlService implements CompartmentUsage, Resettable {
 
     NosqlService(StorageBackend<String, StoredNosqlTable> tables, StorageBackend<String, StoredNosqlRow> rows,
                  EmulatorConfig config, WorkRequestService workRequests, Clock clock) {
+        this(tables, rows, config, workRequests, clock, OciEvents.NONE);
+    }
+
+    NosqlService(StorageBackend<String, StoredNosqlTable> tables, StorageBackend<String, StoredNosqlRow> rows,
+                 EmulatorConfig config, WorkRequestService workRequests, Clock clock, OciEvents events) {
+        this.events = new NosqlEvents(events);
         this.tables = tables;
         this.rows = rows;
         this.config = config;
@@ -271,6 +282,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         table.setEtag(Etags.newEtag());
         tables.put(table.getId(), table);
         LOG.infov("createTable {0} ({1})", name, table.getId());
+        events.table("createtable", table);
         return outcome("CREATE_TABLE", table, "CREATED");
     }
 
@@ -365,6 +377,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         }
         touch(table);
         removeColumnValues(table.getId(), droppedColumns);
+        events.table("altertable", table);
         return outcome("UPDATE_TABLE", table, "UPDATED");
     }
 
@@ -453,6 +466,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         table.setIndexes(new ArrayList<>());
         touch(table);
         LOG.infov("deleteTable {0} ({1})", table.getName(), table.getId());
+        events.table("droptable", table);
         return outcome("DELETE_TABLE", table, "DELETED");
     }
 
@@ -470,8 +484,10 @@ public class NosqlService implements CompartmentUsage, Resettable {
             throw new OciException("NotAuthorizedOrResourceAlreadyExists", "Table " + table.getName()
                     + " already exists in compartment " + toCompartmentId, 409);
         }
+        String from = table.getCompartmentId();
         table.setCompartmentId(toCompartmentId);
         touch(table);
+        events.moved(table, from);
         return outcome("UPDATE_TABLE", table, "UPDATED");
     }
 
@@ -515,6 +531,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         index.setEtag(Etags.newEtag());
         table.getIndexes().add(index);
         touch(table);
+        events.table("createindex", table);
         return outcome("UPDATE_TABLE", table, "UPDATED");
     }
 
@@ -557,6 +574,7 @@ public class NosqlService implements CompartmentUsage, Resettable {
         Etags.checkIfMatch(ifMatch, index.getEtag());
         table.getIndexes().remove(index);
         touch(table);
+        events.table("dropindex", table);
         return outcome("UPDATE_TABLE", table, "UPDATED");
     }
 

@@ -3,6 +3,7 @@ package io.floci.oci.services.psql;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
@@ -16,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -306,5 +308,56 @@ class PsqlBackupsServiceTest {
                 null, null).size());
         assertEquals("InvalidParameter", assertThrows(OciException.class, () -> mock.listBackups(null, null, null,
                 "UPDATING", null, null, null, null, null, null)).getCode());
+    }
+
+    private PsqlBackupsService emitting(PsqlContainerManager manager, List<String> events, List<String> partitions) {
+        return new PsqlBackupsService(new InMemoryStorage<>(), workRequests, manager, OciContext.fromConfig(config),
+                config, clock, Runnable::run, event -> events.add(event.eventType() + " " + event.resourceName()),
+                (tenancy, region, task) -> {
+                    partitions.add(tenancy + "/" + region);
+                    task.run();
+                });
+    }
+
+    @Test
+    void aMockBackupEmitsTheEventsOfItsCreateAndDelete() {
+        List<String> events = new ArrayList<>();
+        PsqlBackupsService service = emitting(null, events, new ArrayList<>());
+
+        service.createBackup(system("ocid1.postgresqldbsystem.oc1.iad.a"), details("nightly"));
+        service.deleteBackup(only(service).getId(), null);
+
+        assertEquals(List.of("com.oraclecloud.postgresql.createbackup.begin nightly",
+                "com.oraclecloud.postgresql.createbackup.end nightly",
+                "com.oraclecloud.postgresql.deletebackup.begin nightly",
+                "com.oraclecloud.postgresql.deletebackup.end nightly"), events);
+    }
+
+    @Test
+    void theEndEventOfABackupFollowsItsDumpInThePartitionOfTheBackup() {
+        List<String> events = new ArrayList<>();
+        List<String> partitions = new ArrayList<>();
+        when(containers.dump(any(), anyString())).thenAnswer(call -> {
+            assertEquals(List.of("com.oraclecloud.postgresql.createbackup.begin nightly"), events);
+            return 1L;
+        });
+
+        emitting(containers, events, partitions)
+                .createBackup(system("ocid1.postgresqldbsystem.oc1.iad.a"), details("nightly"));
+
+        assertEquals("com.oraclecloud.postgresql.createbackup.end nightly", events.getLast());
+        assertEquals(2, events.size());
+        assertEquals(List.of(COMPARTMENT + "/us-ashburn-1"), partitions);
+    }
+
+    @Test
+    void aBackupThatFailsHasNoEndEvent() {
+        List<String> events = new ArrayList<>();
+        when(containers.dump(any(), anyString())).thenThrow(new IllegalStateException("disk full"));
+
+        emitting(containers, events, new ArrayList<>())
+                .createBackup(system("ocid1.postgresqldbsystem.oc1.iad.a"), details("nightly"));
+
+        assertEquals(List.of("com.oraclecloud.postgresql.createbackup.begin nightly"), events);
     }
 }
