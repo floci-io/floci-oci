@@ -41,10 +41,11 @@ backend set is a `501`.
   Load balancer ocid1.loadbalancer.oc1.iad.... listener http (HTTP port 80) is served on host port 14080
   ```
 
-  A listener keeps its host port across updates. When its port turns out to be taken at bind
-  time, it moves to another free port of the range, logs it, and stores that one. With
-  persistent storage it gets the same port back after a restart when that port is still free. Deleting the listener or the load balancer
-  releases it. When the range is used up, creating a listener is `400 LimitExceeded`.
+  A listener keeps its host port across updates: when an update rebinds it, it tries that port for
+  3 seconds. When its port turns out to be taken at bind time, or still is after those 3 seconds, it
+  moves to another free port of the range, logs it, and stores that one. With persistent storage it
+  gets the same port back after a restart when that port is still free. Deleting the listener or the
+  load balancer releases it. When the range is used up, creating a listener is `400 LimitExceeded`.
 - **HTTP and HTTP2 listeners** proxy each request to the backend; **TCP listeners** relay the
   connection's bytes, and when one side closes, the other first gets what was still on its way.
   **GRPC listeners** bind no port (logged).
