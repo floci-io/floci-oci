@@ -1,7 +1,6 @@
 package io.floci.oci.services.apigateway;
 
 import io.floci.oci.core.common.OciException;
-import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -26,8 +25,6 @@ import java.util.function.Supplier;
  * parameter beats a wildcard (inferred).
  */
 final class DeploymentSpec {
-
-    private static final Logger LOG = Logger.getLogger(DeploymentSpec.class);
 
     static final String HTTP_BACKEND = "HTTP_BACKEND";
     static final String ORACLE_FUNCTIONS_BACKEND = "ORACLE_FUNCTIONS_BACKEND";
@@ -117,7 +114,8 @@ final class DeploymentSpec {
 
     /**
      * The view of a specification that is already stored. An earlier release kept rate limits, validations and
-     * transformations without checking them, so an invalid one is not enforced instead of failing every request.
+     * transformations without checking them, so an invalid one is listed as unenforced instead of failing every
+     * request.
      */
     static DeploymentSpec stored(Map<String, Object> specification) {
         return parse(specification, true);
@@ -138,7 +136,7 @@ final class DeploymentSpec {
             authentication = AuthPolicyChecks.authentication(requestPolicies.get("authentication"),
                     "specification.requestPolicies.authentication", unenforced);
             rateLimit = enforceable(() -> rateLimit(requestPolicies.get("rateLimiting"),
-                    "specification.requestPolicies.rateLimiting"), null, stored);
+                    "specification.requestPolicies.rateLimiting"), null, unenforced, stored);
             requestPolicies.forEach((name, value) -> {
                 if (!ENFORCED_REQUEST_POLICIES.contains(name) && value != null) {
                     unenforced.add("requestPolicies." + name);
@@ -294,17 +292,17 @@ final class DeploymentSpec {
         }
         return new Route(index, routePath, segments, Set.copyOf(methods), backend, cors, authorization,
                 enforceable(() -> RoutePolicies.parse(requestPolicies, responsePolicies, name), RoutePolicies.NONE,
-                        stored));
+                        unenforced, stored));
     }
 
-    private static <T> T enforceable(Supplier<T> policy, T none, boolean stored) {
+    private static <T> T enforceable(Supplier<T> policy, T none, Set<String> unenforced, boolean stored) {
         try {
             return policy.get();
         } catch (OciException e) {
             if (!stored) {
                 throw e;
             }
-            LOG.warnv("API Gateway does not enforce an invalid stored policy: {0}", e.getMessage());
+            unenforced.add("an invalid policy (" + e.getMessage() + ")");
             return none;
         }
     }
