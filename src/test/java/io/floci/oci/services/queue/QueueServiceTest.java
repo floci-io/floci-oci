@@ -292,4 +292,37 @@ class QueueServiceTest {
         assertEquals(List.of(), service.getMessages(queueId, 60, 0, 1, null));
         assertEquals(0, service.getStats(queueId).inFlightMessages());
     }
+
+    @Test
+    void deletedQueueStaysDeletedWhenMessagesArriveAtTheSameTime() throws Exception {
+        int writers = 4;
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(writers)) {
+            for (int round = 0; round < 300; round++) {
+                String queueId = createQueue(60, null);
+                CyclicBarrier start = new CyclicBarrier(writers + 1);
+                List<Future<?>> calls = new ArrayList<>();
+                for (int writer = 0; writer < writers; writer++) {
+                    calls.add(pool.submit(() -> {
+                        start.await();
+                        try {
+                            for (int i = 0; i < 100; i++) {
+                                service.putMessages(queueId, List.of(Map.of("content", "message")));
+                            }
+                        } catch (OciException deleted) {
+                            assertEquals(404, deleted.getHttpStatus());
+                        }
+                        return null;
+                    }));
+                }
+                start.await();
+                service.deleteQueue(queueId, null);
+                for (Future<?> call : calls) {
+                    call.get(30, TimeUnit.SECONDS);
+                }
+
+                assertTrue(queues.get(queueId).isEmpty(), "stored again in round " + round);
+            }
+        }
+    }
 }

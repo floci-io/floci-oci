@@ -78,16 +78,19 @@ public class QueueService implements CompartmentUsage {
     }
 
     // ── Control plane (work-request based) ─────────────────────────────────────
+    //
+    // Every method that writes a queue holds the lock of this service, as the data plane does.
+    // Otherwise a call on the messages that runs at the same time stores a deleted queue again.
 
     public record WorkRequestOutcome(String workRequestId, String queueId) {
     }
 
-    public WorkRequestOutcome createQueue(String displayName, String compartmentId,
-                                          Integer retentionInSeconds, Integer visibilityInSeconds,
-                                          Integer timeoutInSeconds, Integer deadLetterQueueDeliveryCount,
-                                          Integer channelConsumptionLimit,
-                                          Map<String, String> freeformTags,
-                                          Map<String, Map<String, Object>> definedTags) {
+    public synchronized WorkRequestOutcome createQueue(String displayName, String compartmentId,
+                                                       Integer retentionInSeconds, Integer visibilityInSeconds,
+                                                       Integer timeoutInSeconds, Integer deadLetterQueueDeliveryCount,
+                                                       Integer channelConsumptionLimit,
+                                                       Map<String, String> freeformTags,
+                                                       Map<String, Map<String, Object>> definedTags) {
         if (displayName == null || displayName.isBlank()) {
             throw OciException.missingParameter("displayName is required");
         }
@@ -134,13 +137,13 @@ public class QueueService implements CompartmentUsage {
                 .toList();
     }
 
-    public WorkRequestOutcome updateQueue(String queueId, String displayName,
-                                          Integer visibilityInSeconds, Integer timeoutInSeconds,
-                                          Integer deadLetterQueueDeliveryCount,
-                                          Integer channelConsumptionLimit,
-                                          Map<String, String> freeformTags,
-                                          Map<String, Map<String, Object>> definedTags,
-                                          String ifMatch) {
+    public synchronized WorkRequestOutcome updateQueue(String queueId, String displayName,
+                                                       Integer visibilityInSeconds, Integer timeoutInSeconds,
+                                                       Integer deadLetterQueueDeliveryCount,
+                                                       Integer channelConsumptionLimit,
+                                                       Map<String, String> freeformTags,
+                                                       Map<String, Map<String, Object>> definedTags,
+                                                       String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         if (displayName != null) {
@@ -173,7 +176,7 @@ public class QueueService implements CompartmentUsage {
         return new WorkRequestOutcome(wr, queueId);
     }
 
-    public WorkRequestOutcome deleteQueue(String queueId, String ifMatch) {
+    public synchronized WorkRequestOutcome deleteQueue(String queueId, String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         queues.delete(queueId);
@@ -183,7 +186,7 @@ public class QueueService implements CompartmentUsage {
         return new WorkRequestOutcome(wr, queueId);
     }
 
-    public WorkRequestOutcome changeCompartment(String queueId, String compartmentId, String ifMatch) {
+    public synchronized WorkRequestOutcome changeCompartment(String queueId, String compartmentId, String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         if (compartmentId == null || compartmentId.isBlank()) {
