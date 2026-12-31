@@ -22,6 +22,7 @@ public class RequestContext {
     private String baseUrl;
     private AuthContext caller;
     private ChunkSigning chunkSigning;
+    private String requestId;
 
     public String getTenancyId() {
         return tenancyId;
@@ -75,6 +76,15 @@ public class RequestContext {
 
     public void setChunkSigning(ChunkSigning chunkSigning) {
         this.chunkSigning = chunkSigning;
+    }
+
+    /** The {@code opc-request-id} this request is answered with, or null outside a request. */
+    public String getRequestId() {
+        return requestId;
+    }
+
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
     }
 
     /**

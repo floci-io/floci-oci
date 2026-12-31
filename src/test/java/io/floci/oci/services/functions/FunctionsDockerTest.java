@@ -2,6 +2,7 @@ package io.floci.oci.services.functions;
 
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
+import io.floci.oci.testing.TestServiceLogs;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -159,6 +160,24 @@ class FunctionsDockerTest {
                         "memoryInMBs", 128, "timeoutInSeconds", 60))
             .when().post("/20181201/functions")
             .then().statusCode(200).extract().path("id");
+    }
+
+    @Test
+    @Order(2)
+    void whatTheFunctionPrintsReachesTheInvokeLogOfItsApplication() throws Exception {
+        TestServiceLogs log = TestServiceLogs.create(compartment, "functions", "invoke", appId);
+
+        given().contentType("application/json").body("{\"name\":\"log\"}".getBytes())
+            .when().post("/20181201/functions/" + fnId + "/actions/invoke")
+            .then().statusCode(200);
+
+        List<Object> messages = List.of();
+        for (int i = 0; i < 40 && !messages.contains("greeting log"); i++) {
+            Thread.sleep(500);
+            messages = log.entries().stream().map(e -> TestServiceLogs.data(e).get("message")).toList();
+        }
+        assertTrue(messages.contains("Received function invocation request"), "got: " + messages);
+        assertTrue(messages.contains("greeting log"), "got: " + messages);
     }
 
     @Test

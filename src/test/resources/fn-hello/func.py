@@ -11,6 +11,7 @@ def handler(ctx, data: io.BytesIO = None):
         name = body.get("name", name)
     except Exception:
         pass
+    print("greeting " + name, flush=True)
     return response.Response(
         ctx,
         response_data=json.dumps({"message": "Hello " + name}),

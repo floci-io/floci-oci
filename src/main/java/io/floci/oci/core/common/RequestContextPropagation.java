@@ -6,7 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 /**
- * Carries the caller's tenancy, user, region and base URL into work that runs after the request
+ * Carries the caller's tenancy, user, region, base URL and request id into work that runs after the request
  * has returned (a detached function invocation). Such work runs on another thread with no request
  * scope, where every tenancy- or region-partitioned read and write would otherwise fall back to
  * the configured defaults.
@@ -30,6 +30,7 @@ public class RequestContextPropagation {
         String userId = requestContext.getUserId();
         String region = requestContext.getRegion();
         String baseUrl = requestContext.getBaseUrl();
+        String requestId = requestContext.getRequestId();
         return () -> {
             ManagedContext context = Arc.container().requestContext();
             context.activate();
@@ -39,6 +40,7 @@ public class RequestContextPropagation {
                 propagated.setUserId(userId);
                 propagated.setRegion(region);
                 propagated.setBaseUrl(baseUrl);
+                propagated.setRequestId(requestId);
                 task.run();
             } finally {
                 context.terminate();

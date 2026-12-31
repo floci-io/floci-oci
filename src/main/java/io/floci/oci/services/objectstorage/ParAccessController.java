@@ -77,11 +77,13 @@ public class ParAccessController {
 
     /**
      * Resolves the token and makes the rest of the request act as the tenancy that created it,
-     * so the bucket and object are read from that tenancy's partition.
+     * so the bucket and object are read from that tenancy's partition, and a refused request
+     * reaches the access log of its bucket there.
      */
     private StoredPar authorize(String parToken, String namespaceName, String bucketName,
                                 String objectName, Set<String> allowedTypes) {
         ObjectStorageService.ParAccess access = service.resolveParToken(parToken, namespaceName);
+        requestContext.setTenancyId(access.tenancyId());
         StoredPar par = access.par();
         if (!par.getBucket().equals(bucketName)) {
             throw OciException.notAuthorizedOrNotFound(
@@ -99,7 +101,6 @@ public class ParAccessController {
             throw OciException.notAuthorizedOrNotFound(
                     "The pre-authenticated request does not permit this operation.");
         }
-        requestContext.setTenancyId(access.tenancyId());
         return par;
     }
 }

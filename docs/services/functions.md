@@ -43,7 +43,8 @@ visible through the other. They differ where the SDKs differ:
   `logging`, `imagePolicyConfig`, `securityAttributes`; a function's
   `provisionedConcurrencyConfig`, `detachedModeTimeoutInSeconds`, `failureDestination`,
   `successDestination`, `traceConfig`) are accepted on both versions and returned as sent. They
-  do not change how a function runs.
+  do not change how a function runs. `logging.lineFormat` decides how the [invoke log](#logs) stores
+  a line.
 
 ## Wire notes
 
@@ -76,6 +77,12 @@ FLOCI_OCI_SERVICES_FUNCTIONS_MOCK=true
 
 Real invocation requires the Docker socket — the emulator's container mounts it, and
 fnserver spawns your function containers as siblings.
+
+## Logs
+
+An enabled [service log](logging.md#service-logs) with service `functions`, category `invoke` and the
+application's OCID as its resource receives the start and end of each invocation and what the function
+prints. `data.opcRequestId` is the `opc-request-id` the invocation answered with.
 
 ## Quickstart
 

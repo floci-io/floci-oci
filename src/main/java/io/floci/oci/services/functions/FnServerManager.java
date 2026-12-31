@@ -17,6 +17,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.function.Consumer;
 
 /**
  * Driver for the shared {@code fnproject/fnserver} sidecar — the open-source engine
@@ -33,6 +35,8 @@ public class FnServerManager {
 
     private static final Logger LOG = Logger.getLogger(FnServerManager.class);
     private static final int FN_PORT = 8080;
+    private static final Duration LOG_TIMEOUT = Duration.ofSeconds(10);
+
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
@@ -126,7 +130,8 @@ public class FnServerManager {
         lifecycleManager.ensureVolume(iofsVolume);
         ContainerSpec spec = containerBuilder.newContainer(config.services().functions().serverImage())
                 .withName(name)
-                .withEnv("FN_LOG_LEVEL", "info")
+                .withEnv("FN_LOG_LEVEL", "debug")
+                .withEnv("FN_LOG_FORMAT", "json")
                 .withEnv("FN_IOFS_PATH", "/iofs")
                 .withEnv("FN_IOFS_DOCKER_PATH", iofsVolume)
                 .withPortBinding(FN_PORT, port)
@@ -166,6 +171,17 @@ public class FnServerManager {
 
     public HttpClient httpClient() {
         return http;
+    }
+
+    /**
+     * Passes fnserver's own log since {@code since} to {@code line}, one JSON object each; nothing when it is not
+     * running. At its debug level that has each line a function prints, with the id of the call.
+     *
+     * @return whether all of it was read
+     */
+    public boolean readLogLines(Instant since, Consumer<String> line) {
+        String id = containerId;
+        return id == null || lifecycleManager.readLogLines(id, since, LOG_TIMEOUT, line);
     }
 
     public synchronized void stop() {
