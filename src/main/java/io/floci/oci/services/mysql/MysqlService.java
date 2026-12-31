@@ -13,6 +13,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
@@ -109,11 +110,6 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     record Pending(String tenancyId, String region, Instant since, String targetState) {
     }
 
-    /** Runs what the background work of an operation emits in the partition of the database it is for. */
-    interface Partitions {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
-
     /** What CreateDbSystem returns: the body and the work request to poll. */
     public record Created(StoredMysqlDbSystem system, String workRequestId) {
     }
@@ -132,7 +128,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     private final ScheduledExecutorService readinessPoller;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final MysqlEvents events;
-    private final Partitions partitions;
+    private final PartitionRunner partitions;
 
     @Inject
     public MysqlService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
@@ -165,7 +161,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                  ServiceRegistry serviceRegistry, WorkRequestService workRequests, MysqlContainerManager containers,
                  MysqlConfigurationsService configurations, OciContext ociContext,
                  NetworkReferences networkReferences, Clock clock, Executor lifecycle, OciEvents events,
-                 Partitions partitions) {
+                 PartitionRunner partitions) {
         this.events = new MysqlEvents(events);
         this.partitions = partitions;
         this.systems = systems;

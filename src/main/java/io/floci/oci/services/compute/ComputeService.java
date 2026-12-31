@@ -13,6 +13,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.Regions;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -122,12 +123,6 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private static final Pattern DEVICE = Pattern.compile("/dev/oracleoci/oraclevd[a-z]{1,2}");
     private static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").withZone(ZoneOffset.UTC);
-
-    /** Runs background work inside a request context for one tenancy and region. */
-    @FunctionalInterface
-    interface PartitionRunner {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
 
     /** A volume as an answer shows it, with the replicas it lists. */
     public record VolumeAnswer(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {

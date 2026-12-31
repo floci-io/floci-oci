@@ -13,6 +13,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
+import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.RegistryMirrorLogin;
 import io.floci.oci.core.common.RequestContextPropagation;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -66,11 +67,6 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
     /** A stored cluster together with the tenancy whose partition it lives in. */
     private record OwnedCluster(String tenancyId, StoredOkeCluster cluster) {}
 
-    /** Runs the readiness poller's work in the partition of the cluster it is for. */
-    interface Partitions {
-        void runAs(String tenancyId, String region, Runnable task);
-    }
-
     private final StorageBackend<String, StoredOkeCluster> clusters;
     private final StorageBackend<String, StoredNodePool> nodePools;
     private final EmulatorConfig config;
@@ -84,7 +80,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
     private final ScheduledExecutorService readinessPoller;
     private final NetworkReferences networkReferences;
     private final OkeEvents events;
-    private final Partitions partitions;
+    private final PartitionRunner partitions;
 
     @Inject
     public OkeService(StorageFactory storageFactory, EmulatorConfig config,
@@ -145,7 +141,7 @@ public class OkeService implements Resettable, CompartmentUsage, NetworkUsage, R
                OciContext ociContext,
                NetworkReferences networkReferences,
                OciEvents events,
-               Partitions partitions) {
+               PartitionRunner partitions) {
         this.events = new OkeEvents(events);
         this.partitions = partitions;
         this.networkReferences = networkReferences;
