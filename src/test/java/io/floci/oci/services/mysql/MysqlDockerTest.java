@@ -21,6 +21,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,6 +134,46 @@ class MysqlDockerTest {
 
     @Test
     @Order(4)
+    void aBackupOfTheRunningSystemRestoresItsDataAndItsAdmin() throws Exception {
+        String original = dbSystemId;
+        String backup;
+        try (Connection open = connect(PASSWORD); Statement statement = open.createStatement()) {
+            Response created = given().contentType("application/json")
+                    .body(Map.of("dbSystemId", original, "displayName", "docker-backup"))
+                .when().post("/20190415/backups")
+                .then().statusCode(200).extract().response();
+            backup = created.path("id");
+            awaitWorkRequest(created.header("opc-work-request-id"));
+            awaitState("ACTIVE");
+            given().when().get("/20190415/backups/" + backup)
+                .then().statusCode(200)
+                    .body("lifecycleState", equalTo("ACTIVE"))
+                    .body("backupSizeInGBs", equalTo(1));
+            statement.execute("INSERT INTO shop.orders VALUES (2, 'written after the backup')");
+        }
+
+        Response restored = given().contentType("application/json").body(Map.of("compartmentId", compartment,
+                "displayName", "docker-restored", "shapeName", "MySQL.2", "subnetId", network.subnetId(),
+                "source", Map.of("sourceType", "BACKUP", "backupId", backup)))
+            .when().post("/20190415/dbSystems")
+            .then().statusCode(200).extract().response();
+        String delete = given().when().delete("/20190415/backups/" + backup)
+            .then().statusCode(202).extract().header("opc-work-request-id");
+        dbSystemId = restored.path("id");
+        try {
+            awaitState("ACTIVE");
+            awaitWorkRequest(delete);
+            assertEquals(List.of("kept across a restart"), items());
+        } finally {
+            awaitWorkRequest(given().when().delete("/20190415/dbSystems/" + dbSystemId)
+                .then().statusCode(202).extract().header("opc-work-request-id"));
+            dbSystemId = original;
+        }
+        assertEquals(List.of("kept across a restart", "written after the backup"), items());
+    }
+
+    @Test
+    @Order(5)
     void stopAndStartKeepTheData() throws Exception {
         String stop = given().contentType("application/json").body(Map.of("shutdownType", "FAST"))
             .when().post("/20190415/dbSystems/" + dbSystemId + "/actions/stop")
@@ -154,7 +195,7 @@ class MysqlDockerTest {
     }
 
     @Test
-    @Order(5)
+    @Order(6)
     void deleteRemovesTheContainer() throws Exception {
         String delete = given().when().delete("/20190415/dbSystems/" + dbSystemId)
             .then().statusCode(202).extract().header("opc-work-request-id");
@@ -179,6 +220,17 @@ class MysqlDockerTest {
         // Through the driver itself, not DriverManager: DriverManager loads its drivers once, with the
         // class loader of the first test that asks, and refuses them to the next Quarkus test profile.
         return new Driver().connect("jdbc:mysql://" + host + ":" + port + "/", properties);
+    }
+
+    private List<String> items() throws SQLException {
+        try (Connection connection = connect(PASSWORD); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT item FROM shop.orders ORDER BY id")) {
+            List<String> items = new ArrayList<>();
+            while (rows.next()) {
+                items.add(rows.getString(1));
+            }
+            return items;
+        }
     }
 
     /** The running containers labelled with this DB system's OCID. */

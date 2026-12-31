@@ -44,7 +44,7 @@ final class MysqlRequests {
         if (value == null) {
             return null;
         }
-        if (value instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue())) {
+        if (value instanceof Number number && number.doubleValue() == number.intValue()) {
             return number.intValue();
         }
         throw OciException.invalidParameter("Invalid " + key + ": expected a whole number");

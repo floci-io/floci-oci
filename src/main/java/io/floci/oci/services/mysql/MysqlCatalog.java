@@ -39,9 +39,12 @@ public final class MysqlCatalog {
     record Family(String name, String label, List<String> versions) {
     }
 
+    /** The Always Free shape: its DB systems take no manual backup, and no backup is restored to one. */
+    static final String FREE_SHAPE = "MySQL.Free";
+
     static final List<Shape> SHAPES = List.of(
             // ECPU shapes: every one supports a HeatWave cluster.
-            new Shape("MySQL.Free", 1, 8, true),
+            new Shape(FREE_SHAPE, 1, 8, true),
             new Shape("MySQL.2", 2, 16, true),
             new Shape("MySQL.4", 4, 32, true),
             new Shape("MySQL.8", 8, 64, true),
@@ -127,6 +130,31 @@ public final class MysqlCatalog {
             }
         }
         throw OciException.invalidParameter("Unsupported mysqlVersion: " + requested);
+    }
+
+    /** Whether {@code version} comes before {@code other} in the catalog, which lists versions oldest first. */
+    static boolean isOlder(String version, String other) {
+        List<String> versions = FAMILIES.stream().flatMap(family -> family.versions().stream()).toList();
+        return versions.indexOf(version) < versions.indexOf(other);
+    }
+
+    /**
+     * Whether an upgrade from {@code version} to {@code target} passes over a whole family. MySQL refuses that: 8.0
+     * goes to 9 through 8.4.
+     *
+     * @see <a href="https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html">Upgrade Paths</a>
+     */
+    static boolean skipsLongTermSupport(String version, String target) {
+        return familyIndex(target) - familyIndex(version) > 1;
+    }
+
+    private static int familyIndex(String version) {
+        for (int i = 0; i < FAMILIES.size(); i++) {
+            if (FAMILIES.get(i).versions().contains(version)) {
+                return i;
+            }
+        }
+        throw new IllegalArgumentException("Unknown MySQL version: " + version);
     }
 
     /** The default configuration's display name: {@code <shape>.Standalone} or {@code <shape>.HA}. */
