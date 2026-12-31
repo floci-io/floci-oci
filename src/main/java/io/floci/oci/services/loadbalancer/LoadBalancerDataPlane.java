@@ -80,6 +80,9 @@ public class LoadBalancerDataPlane {
     static final int DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS = 60;
     static final int DEFAULT_TCP_IDLE_TIMEOUT_SECONDS = 300;
     private static final int MAX_BIND_ATTEMPTS = 5;
+    /** How long a restarted listener tries to get its own host port back before it moves to another one. */
+    private static final long REBIND_NANOS = TimeUnit.SECONDS.toNanos(3);
+    private static final long REBIND_DELAY_MILLIS = 50;
     private static final int BACKEND_CONNECT_TIMEOUT_MILLIS = 10_000;
     /** WebSockets open to one backend at a time. They hold their connection, so requests have a pool apart. */
     private static final int MAX_TUNNELS_PER_BACKEND = 10_000;
@@ -168,6 +171,8 @@ public class LoadBalancerDataPlane {
         private NetServer netServer;
         private long generation;
         private int attempts;
+        /** Until when ({@link System#nanoTime}) a failed bind is tried again on the same port; null when it is not. */
+        private Long rebindUntil;
         private volatile boolean closed;
         /** The WebSockets through this listener, those still in their handshake included. */
         private final Set<LoadBalancerTunnel> tunnels = ConcurrentHashMap.newKeySet();
@@ -371,8 +376,10 @@ public class LoadBalancerDataPlane {
     }
 
     /**
-     * A port the allocator found free can still be taken before the bind: move to another one.
-     * Returns the port a listener moved to once it is bound there, for the service to store.
+     * A port the allocator found free can still be taken before the bind: move to another one. The
+     * port of a restarted listener can stay in use for a moment after its old server is closed, so
+     * that one is tried again first. Returns the port a listener moved to once it is bound there, for
+     * the service to store.
      */
     private synchronized MovedHostPort listened(ListenerRuntime runtime, long generation, Throwable failure) {
         if (runtime.generation != generation || runtime.closed) {
@@ -381,6 +388,7 @@ public class LoadBalancerDataPlane {
         Route route = runtime.route;
         if (failure == null) {
             runtime.attempts = 0;
+            runtime.rebindUntil = null;
             LOG.infov("Load balancer {0} listener {1} ({2} port {3}) is served on host port {4}",
                     runtime.loadBalancerId, runtime.name,
                     (runtime.tcp ? "TCP" : "HTTP") + (runtime.tls != null ? " over TLS" : ""),
@@ -392,6 +400,14 @@ public class LoadBalancerDataPlane {
             return new MovedHostPort(runtime.tenancyId, runtime.region, runtime.loadBalancerId, runtime.name,
                     runtime.hostPort);
         }
+        if (runtime.rebindUntil != null && System.nanoTime() - runtime.rebindUntil < 0) {
+            LOG.debugv("Load balancer {0} listener {1} waits for host port {2}: {3}", runtime.loadBalancerId,
+                    runtime.name, String.valueOf(runtime.hostPort), failure.getMessage());
+            closeServers(runtime);
+            vertx.setTimer(REBIND_DELAY_MILLIS, ignored -> startAgain(runtime, generation));
+            return null;
+        }
+        runtime.rebindUntil = null;
         LOG.warnv("Load balancer {0} listener {1} could not bind host port {2}: {3}", runtime.loadBalancerId,
                 runtime.name, String.valueOf(runtime.hostPort), failure.getMessage());
         closeServers(runtime);
@@ -419,13 +435,14 @@ public class LoadBalancerDataPlane {
     /** Rebinds the same host port once the old server has let go of it. */
     private void restart(ListenerRuntime runtime) {
         long generation = ++runtime.generation;
-        closeServers(runtime).onComplete(ignored -> {
-            synchronized (this) {
-                if (!runtime.closed && runtime.generation == generation) {
-                    start(runtime);
-                }
-            }
-        });
+        runtime.rebindUntil = System.nanoTime() + REBIND_NANOS;
+        closeServers(runtime).onComplete(ignored -> startAgain(runtime, generation));
+    }
+
+    private synchronized void startAgain(ListenerRuntime runtime, long generation) {
+        if (!runtime.closed && runtime.generation == generation) {
+            start(runtime);
+        }
     }
 
     private void close(ListenerRuntime runtime) {
