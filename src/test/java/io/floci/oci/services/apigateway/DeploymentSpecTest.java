@@ -178,6 +178,7 @@ class DeploymentSpecTest {
         assertNull(stored.rateLimit());
         assertSame(RoutePolicies.NONE, stored.routes().getFirst().policies());
         assertNotEquals(RoutePolicies.NONE, stored.routes().getLast().policies());
+        assertEquals(2, stored.unenforcedPolicies().size());
     }
 
     @Test

@@ -158,7 +158,7 @@ public class ApiGatewayDataPlaneResource {
             return error(404, "Not Found");
         }
         String routePath = path.substring(trimmed(deployment.get().getPathPrefix()).length());
-        DeploymentSpec spec = DeploymentSpec.stored(deployment.get().getSpecification());
+        DeploymentSpec spec = service.specificationOf(deployment.get());
         String origin = headers.getHeaderString(ORIGIN);
 
         String requestedMethod = headers.getHeaderString("Access-Control-Request-Method");

@@ -20,6 +20,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -389,5 +393,44 @@ class ApiGatewayServiceTest {
         assertNotEquals(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x"),
                 ApiGatewayService.label("ocid1.apigateway.oc1.iad.y"));
         assertTrue(ApiGatewayService.label("ocid1.apigateway.oc1.iad.x").matches("[a-z2-7]{26}"));
+    }
+
+    @Test
+    void anInvalidStoredPolicyIsLoggedOncePerSpecification() {
+        StoredDeployment deployment = new StoredDeployment();
+        deployment.setId("ocid1.apideployment.oc1.iad.storedinvalid");
+        deployment.setSpecification(Map.of("requestPolicies", Map.of("rateLimiting",
+                Map.of("rateKey", "CLIENT_IP", "rateInRequestsPerSecond", 0))));
+        List<LogRecord> logged = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord logRecord) {
+                logged.add(logRecord);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(ApiGatewayService.class.getName());
+        logger.addHandler(handler);
+        try {
+            service.specificationOf(deployment);
+            service.specificationOf(deployment);
+            assertEquals(1, logged.size());
+            deployment.setSpecification(Map.of("requestPolicies", Map.of("rateLimiting",
+                    Map.of("rateKey", "OTHER", "rateInRequestsPerSecond", 1))));
+            service.specificationOf(deployment);
+            service.specificationOf(deployment);
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        assertEquals(2, logged.size());
+        assertEquals(Level.WARNING.intValue(), logged.getFirst().getLevel().intValue());
     }
 }

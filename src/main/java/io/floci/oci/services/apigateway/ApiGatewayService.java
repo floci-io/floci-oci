@@ -103,7 +103,7 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
     private final NetworkReferences networkReferences;
     private final Clock clock;
     private final ApiGatewayEvents events;
-    private final Set<String> warnedDeployments = ConcurrentHashMap.newKeySet();
+    private final Map<String, List<String>> warnedDeployments = new ConcurrentHashMap<>();
 
     @Inject
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
@@ -495,6 +495,13 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
                 .toList();
     }
 
+    /** The data plane's view of a stored deployment; what it does not enforce is logged as on create. */
+    DeploymentSpec specificationOf(StoredDeployment deployment) {
+        DeploymentSpec spec = DeploymentSpec.stored(deployment.getSpecification());
+        warnUnenforced(deployment, spec);
+        return spec;
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     /** The 26 lowercase base32 characters of the OCID's SHA-256 digest: stable, and a valid DNS label. */
@@ -539,11 +546,15 @@ public class ApiGatewayService implements Resettable, CompartmentUsage, NetworkU
         }
     }
 
-    /** Policies floci-oci stores without enforcing are logged once per deployment specification. */
+    /**
+     * Policies floci-oci stores without enforcing are logged once per deployment specification. The last ones logged
+     * are kept, so a request still reading the specification an update replaced cannot hide those of the new one.
+     */
     private void warnUnenforced(StoredDeployment deployment, DeploymentSpec spec) {
-        if (!spec.unenforcedPolicies().isEmpty() && warnedDeployments.add(deployment.getId())) {
+        List<String> unenforced = spec.unenforcedPolicies();
+        if (!unenforced.isEmpty() && !unenforced.equals(warnedDeployments.put(deployment.getId(), unenforced))) {
             LOG.warnv("API deployment {0} sets policies floci-oci stores but does not enforce: {1}",
-                    deployment.getId(), String.join(", ", spec.unenforcedPolicies()));
+                    deployment.getId(), String.join(", ", unenforced));
         }
     }
 

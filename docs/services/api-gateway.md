@@ -239,7 +239,7 @@ snapshotted Oracle documentation under `local/oracle`. They are floci-oci's best
 ## Notes & limitations
 
 - An invalid rate limit, validation or transformation stored by an earlier release is not enforced, and
-  is logged as a warning.
+  is logged as a warning once per deployment.
 - Gateways have no TLS front end: the data plane is served on floci-oci's own port and scheme,
   and `certificateId` and `caBundles` are stored only.
 - `PUBLIC` and `PRIVATE` gateways behave the same; nothing checks that a public gateway sits in a
