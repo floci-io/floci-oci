@@ -214,7 +214,7 @@ class IdentityServiceTest {
         StoredUser updated = service.updateUser(u.getId(), "Alice Updated", null, null, null, null);
         assertEquals("Alice Updated", updated.getDescription());
 
-        service.deleteUser(u.getId(), null);
+        service.deleteUser(u.getId(), null, id -> { });
         assertThrows(OciException.class, () -> service.getUser(u.getId()));
     }
 
@@ -236,7 +236,7 @@ class IdentityServiceTest {
 
         assertThrows(OciException.class, () -> service.addUserToGroup(u.getId(), g.getId()));
 
-        service.deleteUser(u.getId(), null);
+        service.deleteUser(u.getId(), null, id -> { });
         assertThrows(OciException.class, () -> service.getMembership(m.getId()));
     }
 
@@ -292,7 +292,7 @@ class IdentityServiceTest {
         assertEquals("GRU", service.regionKey());
         assertEquals("GRU", service.tenancy(TENANCY).get("homeRegionKey"));
     }
-  
+
     @Test
     void requestTenancyScopesRootDefaultsAndTenancyLookup() {
         IdentityService scoped = new IdentityService(new InMemoryStorage<>(),

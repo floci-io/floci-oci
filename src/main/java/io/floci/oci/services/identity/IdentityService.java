@@ -7,6 +7,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.CompartmentUsage;
 import io.floci.oci.core.common.Etags;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.RegionRestriction;
@@ -48,6 +49,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -90,6 +92,7 @@ public class IdentityService {
     private final TenancyRegistry tenancies;
     private final Iterable<CompartmentUsage> compartmentUsages;
     private final Iterable<RegionRestriction> regionRestrictions;
+    private final IdentityEvents events;
     /**
      * Compartment locks, striped. A service creating a resource in a compartment, or moving one
      * into it, holds the read side from its ACTIVE check to its write; deletion holds the write
@@ -105,10 +108,11 @@ public class IdentityService {
                            ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                            OciContext ociContext, TenancyRegistry tenancies,
                            Instance<CompartmentUsage> compartmentUsages,
-                           Instance<RegionRestriction> regionRestrictions) {
+                           Instance<RegionRestriction> regionRestrictions, Instance<OciEvents> events) {
         this.config = config;
         this.compartmentUsages = compartmentUsages;
         this.regionRestrictions = regionRestrictions;
+        this.events = new IdentityEvents(OciEvents.of(events));
         this.ociContext = ociContext;
         this.tenancies = tenancies;
         this.serviceRegistry = serviceRegistry;
@@ -163,6 +167,22 @@ public class IdentityService {
                     WorkRequestService workRequests,
                     OciContext ociContext,
                     Iterable<CompartmentUsage> compartmentUsages) {
+        this(compartments, users, groups, memberships, policies, regionSubscriptions, config,
+                workRequests, ociContext, compartmentUsages, OciEvents.NONE);
+    }
+
+    IdentityService(StorageBackend<String, StoredCompartment> compartments,
+                    StorageBackend<String, StoredUser> users,
+                    StorageBackend<String, StoredGroup> groups,
+                    StorageBackend<String, StoredUserGroupMembership> memberships,
+                    StorageBackend<String, StoredPolicy> policies,
+                    StorageBackend<String, StoredRegionSubscription> regionSubscriptions,
+                    EmulatorConfig config,
+                    WorkRequestService workRequests,
+                    OciContext ociContext,
+                    Iterable<CompartmentUsage> compartmentUsages,
+                    OciEvents events) {
+        this.events = new IdentityEvents(events);
         this.compartmentUsages = compartmentUsages;
         this.regionRestrictions = List.of();
         this.ociContext = ociContext;
@@ -176,6 +196,11 @@ public class IdentityService {
         this.config = config;
         this.serviceRegistry = null;
         this.workRequests = workRequests;
+    }
+
+    /** For the credential services beside this one, whose events name the user. */
+    IdentityEvents events() {
+        return events;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -473,6 +498,7 @@ public class IdentityService {
         u.setEtag(Etags.newEtag());
         users.put(u.getId(), u);
         LOG.infof("createUser %s (%s)", name, u.getId());
+        events.user("CreateUser", u);
         return u;
     }
 
@@ -506,16 +532,20 @@ public class IdentityService {
         }
         u.setEtag(Etags.newEtag());
         users.put(u.getId(), u);
+        events.user("UpdateUser", u);
         return u;
     }
 
-    public void deleteUser(String userId, String ifMatch) {
+    /** Deletes the user, its memberships and, through {@code deleteCredentials}, what other services keep for it. */
+    public void deleteUser(String userId, String ifMatch, Consumer<String> deleteCredentials) {
         StoredUser u = getUser(userId);
         Etags.checkIfMatch(ifMatch, u.getEtag());
         memberships.scan(k -> true).stream()
                 .filter(m -> userId.equals(m.getUserId()))
                 .forEach(m -> memberships.delete(m.getId()));
         users.delete(userId);
+        deleteCredentials.accept(userId);
+        events.user("DeleteUser", u);
     }
 
     // ── Groups ─────────────────────────────────────────────────────────────────
@@ -541,6 +571,7 @@ public class IdentityService {
         g.setDefinedTags(definedTags);
         g.setEtag(Etags.newEtag());
         groups.put(g.getId(), g);
+        events.group("CreateGroup", g);
         return g;
     }
 
@@ -571,6 +602,7 @@ public class IdentityService {
         }
         g.setEtag(Etags.newEtag());
         groups.put(g.getId(), g);
+        events.group("UpdateGroup", g);
         return g;
     }
 
@@ -581,13 +613,14 @@ public class IdentityService {
                 .filter(m -> groupId.equals(m.getGroupId()))
                 .forEach(m -> memberships.delete(m.getId()));
         groups.delete(groupId);
+        events.group("DeleteGroup", g);
     }
 
     // ── User group memberships ─────────────────────────────────────────────────
 
     public StoredUserGroupMembership addUserToGroup(String userId, String groupId) {
         getUser(userId);
-        getGroup(groupId);
+        StoredGroup group = getGroup(groupId);
         boolean duplicate = memberships.scan(k -> true).stream()
                 .anyMatch(m -> userId.equals(m.getUserId()) && groupId.equals(m.getGroupId()));
         if (duplicate) {
@@ -602,6 +635,7 @@ public class IdentityService {
         m.setLifecycleState("ACTIVE");
         m.setEtag(Etags.newEtag());
         memberships.put(m.getId(), m);
+        events.membership("AddUserToGroup", group, m);
         return m;
     }
 
@@ -619,8 +653,10 @@ public class IdentityService {
     }
 
     public void removeUserFromGroup(String membershipId) {
-        getMembership(membershipId);
+        StoredUserGroupMembership membership = getMembership(membershipId);
         memberships.delete(membershipId);
+        groups.get(membership.getGroupId())
+                .ifPresent(group -> events.membership("RemoveUserFromGroup", group, membership));
     }
 
     /**
@@ -709,6 +745,7 @@ public class IdentityService {
         p.setDefinedTags(definedTags);
         p.setEtag(Etags.newEtag());
         policies.put(p.getId(), p);
+        events.policy("CreatePolicy", p);
         return p;
     }
 
@@ -758,6 +795,7 @@ public class IdentityService {
         }
         p.setEtag(Etags.newEtag());
         policies.put(p.getId(), p);
+        events.policy("UpdatePolicy", p);
         return p;
     }
 
@@ -765,6 +803,7 @@ public class IdentityService {
         StoredPolicy p = getPolicy(policyId);
         Etags.checkIfMatch(ifMatch, p.getEtag());
         policies.delete(policyId);
+        events.policy("DeletePolicy", p);
     }
 
     // ── Read-only reference data ───────────────────────────────────────────────

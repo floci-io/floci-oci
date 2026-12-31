@@ -9,6 +9,7 @@ import io.floci.oci.core.common.NetworkClaims;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.NetworkUsage;
 import io.floci.oci.core.common.OciContext;
+import io.floci.oci.core.common.OciEvents;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
@@ -81,18 +82,20 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
     private final WorkRequestService workRequests;
     private final Iterable<VcnLifecycleListener> vcnListeners;
     private final Iterable<NetworkUsage> networkUsages;
+    private final NetworkEvents events;
 
     @Inject
     public NetworkingService(StorageFactory storageFactory, EmulatorConfig config,
                              ServiceRegistry serviceRegistry, WorkRequestService workRequests,
                              OciContext ociContext, Instance<VcnLifecycleListener> vcnListeners,
-                             Instance<NetworkUsage> networkUsages) {
+                             Instance<NetworkUsage> networkUsages, Instance<OciEvents> events) {
         this.config = config;
         this.ociContext = ociContext;
         this.serviceRegistry = serviceRegistry;
         this.workRequests = workRequests;
         this.vcnListeners = vcnListeners;
         this.networkUsages = networkUsages;
+        this.events = new NetworkEvents(OciEvents.of(events));
         this.resources = storageFactory.create("networking", "networking-resources.json",
                 new TypeReference<Map<String, StoredNetworkResource>>() {});
     }
@@ -110,6 +113,12 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
     NetworkingService(StorageBackend<String, StoredNetworkResource> resources, EmulatorConfig config,
                       WorkRequestService workRequests, Iterable<VcnLifecycleListener> vcnListeners,
                       Iterable<NetworkUsage> networkUsages) {
+        this(resources, config, workRequests, vcnListeners, networkUsages, OciEvents.NONE);
+    }
+
+    NetworkingService(StorageBackend<String, StoredNetworkResource> resources, EmulatorConfig config,
+                      WorkRequestService workRequests, Iterable<VcnLifecycleListener> vcnListeners,
+                      Iterable<NetworkUsage> networkUsages, OciEvents events) {
         this.resources = resources;
         this.config = config;
         this.ociContext = OciContext.fromConfig(config);
@@ -117,6 +126,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         this.workRequests = workRequests;
         this.vcnListeners = vcnListeners;
         this.networkUsages = networkUsages;
+        this.events = new NetworkEvents(events);
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -170,6 +180,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             resources.put(r.getId(), r);
         }
         LOG.infov("create {0} {1} ({2})", kind.ocidType(), r.getDisplayName(), r.getId());
+        events.created(r);
         return r;
     }
 
@@ -290,6 +301,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         r.setEtag(Etags.newEtag());
         resources.put(id, r);
+        events.updated(r);
         return r;
     }
 
@@ -336,6 +348,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             resources.delete(id);
         }
         LOG.infov("delete {0} {1}", kind.ocidType(), id);
+        events.deleted(r);
     }
 
     /**
@@ -401,6 +414,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
                 moveAlong(attachment, compartmentId);
             }
         }
+        events.moved(r);
         String workRequestId = null;
         if (kind.compartmentMoveIsWorkRequest()) {
             workRequestId = workRequests.succeeded(WR_SERVICE,
@@ -433,6 +447,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         r.getAttributes().put("services", current);
         r.setEtag(Etags.newEtag());
         resources.put(serviceGatewayId, r);
+        if (attach) {
+            events.serviceAttached(r);
+        } else {
+            events.serviceDetached(r);
+        }
         return r;
     }
 
@@ -967,6 +986,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         applyAttachmentRouting(r, drg, b, network);
         resources.put(r.getId(), r);
         LOG.infov("attach drg {0} to vcn {1} ({2})", drgId, vcnId, r.getId());
+        events.created(r);
         return r;
     }
 
@@ -996,6 +1016,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         r.setEtag(Etags.newEtag());
         resources.put(id, r);
+        events.updated(r);
         return r;
     }
 
@@ -1005,6 +1026,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         checkIfMatch(r, ifMatch);
         resources.delete(id);
         LOG.infov("detach drg {0} from vcn {1}", r.getAttributes().get("drgId"), r.getVcnId());
+        events.deleted(r);
     }
 
     private void applyAttachmentRouting(StoredNetworkResource r, StoredNetworkResource drg, Map<String, Object> b,
@@ -1579,6 +1601,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         resources.put(ip.getId(), ip);
         LOG.infov("create {0} privateip {1} ({2}) on subnet {3}, vnic {4}", lifetime, address, ip.getId(),
                 subnetId, vnicId);
+        events.created(ip);
         return ip;
     }
 
@@ -1636,6 +1659,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         ip.setEtag(Etags.newEtag());
         resources.put(id, ip);
+        events.updated(ip);
         return ip;
     }
 
@@ -1654,6 +1678,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         resources.delete(id);
         LOG.infov("delete privateip {0}", id);
+        events.deleted(ip);
     }
 
     /**
@@ -1785,6 +1810,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
         vnic.setEtag(Etags.newEtag());
         resources.put(vnicId, vnic);
+        events.updated(vnic);
         return vnic;
     }
 

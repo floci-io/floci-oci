@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.identity.model.StoredApiKey;
+import io.floci.oci.services.identity.model.StoredUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bouncycastle.asn1.ASN1Encoding;
@@ -57,7 +58,7 @@ public class ApiKeyService {
      * at once: OCI's CREATING state is temporary, and clients wait for ACTIVE.
      */
     public synchronized StoredApiKey upload(String userId, String pem) {
-        identity.getUser(userId);
+        StoredUser user = identity.getUser(userId);
         if (pem == null || pem.isBlank()) {
             throw OciException.missingParameter("key is required");
         }
@@ -77,6 +78,7 @@ public class ApiKeyService {
         key.setLifecycleState("ACTIVE");
         key.setEtag(Etags.newEtag());
         keys.put(storageKey(userId, fingerprint), key);
+        identity.events().credential("UploadApiKey", user, key.getKeyId());
         return key;
     }
 
@@ -89,12 +91,13 @@ public class ApiKeyService {
     }
 
     public synchronized void delete(String userId, String fingerprint, String ifMatch) {
-        identity.getUser(userId);
+        StoredUser user = identity.getUser(userId);
         StoredApiKey key = keys.get(storageKey(userId, fingerprint))
                 .orElseThrow(() -> OciException.notAuthorizedOrNotFound(
                         "Authorization failed or requested resource not found: API key " + fingerprint));
         Etags.checkIfMatch(ifMatch, key.getEtag());
         keys.delete(storageKey(userId, fingerprint));
+        identity.events().credential("DeleteApiKey", user, key.getKeyId());
     }
 
     /** Removes every key of a deleted user. */

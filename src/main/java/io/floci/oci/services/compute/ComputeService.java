@@ -161,6 +161,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final PartitionRunner partitions;
     private final Clock clock;
     private final ComputeInstanceEvents events;
+    private final ComputeImageEvents imageEvents;
+    private final BlockVolumeEvents volumeEvents;
     private final KeyedSerialExecutor lifecycle;
     private final ExecutorService ownedLifecycle;
     private final Executor userDataRunner;
@@ -238,6 +240,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         this.partitions = partitions;
         this.clock = clock;
         this.events = new ComputeInstanceEvents(events);
+        this.imageEvents = new ComputeImageEvents(events);
+        this.volumeEvents = new BlockVolumeEvents(events);
         // No thread starts until the first task is submitted, which only real mode does.
         this.ownedLifecycle = lifecycle != null ? null : Executors.newCachedThreadPool(daemon());
         this.userDataRunner = lifecycle != null ? lifecycle : ownedLifecycle;
@@ -615,6 +619,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 ComputeRequests.string(d, "displayName"), 0, "ATTACHED", clock.instant().toString());
         vnicAttachments.put(attachment.id(), attachment);
         LOG.infov("attachVnic {0} to {1} on {2}", vnicId, instanceId, subnetId);
+        events.vnicAttached(instance, subnetId);
         return attachment;
     }
 
@@ -638,6 +643,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         networkReferences.detachVnic(attachment.vnicId());
         vnicAttachments.put(id, attachment.withLifecycleState("DETACHED"));
         LOG.infov("detachVnic {0} from {1}", attachment.vnicId(), attachment.instanceId());
+        instances.get(attachment.instanceId())
+                .ifPresent(instance -> events.vnicDetached(instance, attachment.subnetId()));
     }
 
     /** The VNICs attached to the instance, the primary one first, for the metadata service's {@code vnics/}. */
@@ -867,8 +874,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         images.put(image.getId(), image);
         LOG.infov("createImage {0} ({1}) from instance {2}", image.getDisplayName(), image.getId(), instanceId);
+        imageEvents.createBegin(image);
         if (realMode()) {
             submit(instance, () -> runCreateImage(image.getId(), instanceId));
+        } else {
+            imageEvents.createEnd(image);
         }
         return new ImageChange(image, workRequestId);
     }
@@ -908,6 +918,9 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                                 Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()))));
             }
             images.put(imageId, image);
+            if (failure == null) {
+                imageEvents.createEnd(image);
+            }
         }
     }
 
@@ -941,6 +954,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         image.setEtag(Etags.newEtag());
         images.put(id, image);
+        imageEvents.updated(image);
         return image;
     }
 
@@ -972,6 +986,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         image.setEtag(Etags.newEtag());
         images.put(id, image);
         LOG.infov("deleteImage {0}", id);
+        imageEvents.deleted(image);
         removeCustomImageLater(id);
     }
 
@@ -988,6 +1003,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         image.setCompartmentId(compartmentId);
         image.setEtag(Etags.newEtag());
         images.put(id, image);
+        imageEvents.moved(image);
         return image;
     }
 
@@ -1355,7 +1371,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 }
                 beginAction(instance, action, "STOPPING");
                 cancelUserData(id);
-                submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
+                submit(instance, () -> runPower(id, "STOPPING", "STOPPED", this::stopContainer));
             }
             case "RESET", "SOFTRESET" -> {
                 requireState(instance, "RUNNING");
@@ -1365,12 +1381,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 beginAction(instance, action, "STARTING");
                 cancelUserData(id);
                 submit(instance, () -> {
-                    runPower(id, "STARTING", "RUNNING", current -> {
-                        String ip = manager.restart(current);
-                        if (ip != null) {
-                            recordIp(id, ip);
-                        }
-                    });
+                    runPower(id, "STARTING", "RUNNING", this::resetContainer);
                     startUserDataAgain(id);
                 });
             }
@@ -1476,6 +1487,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 freeformTags != null ? freeformTags : volume.freeformTags(),
                 definedTags != null ? definedTags : volume.definedTags());
         bootVolumes.put(id, updated);
+        volumeEvents.updated(updated);
         return updated;
     }
 
@@ -1495,6 +1507,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     + attached.get().instanceId());
         }
         bootVolumes.put(id, volume.withLifecycleState("TERMINATED"));
+        volumeEvents.deleted(volume);
         if (realMode()) {
             removeBootImage(id);
         }
@@ -1611,6 +1624,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
         }
         LOG.infov("createVolume {0} ({1}), {2} GB", volume.getDisplayName(), volume.getId(), String.valueOf(size));
+        volumeEvents.created(volume);
         return volume;
     }
 
@@ -1861,6 +1875,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         updated.setEtag(Etags.newEtag());
         volumes.put(id, updated);
         if (!replicasChange) {
+            volumeEvents.updated(updated);
             return new VolumeAnswer(updated, current);
         }
         // A replica cannot be replaced in one update, so this is one write, a removal or an addition:
@@ -1877,6 +1892,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         } catch (RuntimeException e) {
             throw undoing(e, () -> volumes.put(id, before));
         }
+        volumeEvents.updated(updated);
         return new VolumeAnswer(before, current);
     }
 
@@ -1930,6 +1946,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         volume.setLifecycleState("TERMINATED");
         volume.setEtag(Etags.newEtag());
         volumes.put(id, volume);
+        volumeEvents.deleted(volume);
         reapVolumes();
     }
 
@@ -2071,10 +2088,13 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 clock.instant().toString(), pending ? workRequestId : null);
         volumeAttachments.put(id, attachment);
         LOG.infov("attachVolume {0} to {1} at {2}", volumeId, instanceId, attachment.mountPath());
+        events.volumeBegin(ComputeInstanceEvents.ATTACH_VOLUME, instance);
         if (pending) {
             // The container is created again, which ends a user_data script still running in it.
             cancelUserData(instanceId);
             submit(instance, () -> runRemount(instanceId));
+        } else {
+            events.volumeEnd(ComputeInstanceEvents.ATTACH_VOLUME, instance);
         }
         return new AttachmentChange(attachment, workRequestId);
     }
@@ -2122,9 +2142,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         volumeAttachments.put(id, attachment.withState(pending ? "DETACHING" : "DETACHED",
                 pending ? workRequestId : null));
         LOG.infov("detachVolume {0} from {1}", attachment.volumeId(), attachment.instanceId());
+        if (instance != null) {
+            events.volumeBegin(ComputeInstanceEvents.DETACH_VOLUME, instance);
+        }
         if (pending) {
             cancelUserData(instance.getId());
             submit(instance, () -> runRemount(instance.getId()));
+        } else if (instance != null) {
+            events.volumeEnd(ComputeInstanceEvents.DETACH_VOLUME, instance);
         }
         return workRequestId;
     }
@@ -2133,12 +2158,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * Creates the RUNNING instance's container again with the volumes its attachments now name, from
      * a commit of its filesystem, then settles its ATTACHING and DETACHING attachments. When that
      * fails they go back to where they were, and a container that is gone is created again as it
-     * was. An instance that stopped meanwhile mounts the volumes on its next START.
+     * was. When a stop, reset or terminate came first, that step takes the changes over.
      */
     private void runRemount(String id) {
         StoredInstance current = snapshot(id);
         if (current == null || !"RUNNING".equals(current.getLifecycleState())) {
-            settleAttachments(id, true, null);
             return;
         }
         MountPlan plan = mountPlan(id);
@@ -2180,12 +2204,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * Ends the instance's pending attachment changes: ATTACHING becomes ATTACHED and DETACHING
-     * DETACHED when {@code succeeded}, and the other way round when not. With {@code only}, just the
-     * changes a completed remount carried out; null settles every pending change.
+     * DETACHED when {@code succeeded}, and the other way round when not. Only the changes in
+     * {@code carriedOut}: one made meanwhile waits for its own remount.
      */
-    private synchronized void settleAttachments(String instanceId, boolean succeeded, Set<String> only) {
+    private synchronized void settleAttachments(String instanceId, boolean succeeded, Set<String> carriedOut) {
         for (StoredVolumeAttachment attachment : attachmentsOf(instanceId)) {
-            if (only != null && !only.contains(attachment.id())) {
+            if (!carriedOut.contains(attachment.id())) {
                 continue;
             }
             String settled = switch (attachment.lifecycleState()) {
@@ -2197,6 +2221,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 closeAttachmentWorkRequest(attachment, succeeded,
                         "The volumes of the instance container could not be changed");
                 volumeAttachments.put(attachment.id(), attachment.withState(settled, null));
+                if (succeeded) {
+                    String operation = "ATTACHED".equals(settled) ? ComputeInstanceEvents.ATTACH_VOLUME
+                            : ComputeInstanceEvents.DETACH_VOLUME;
+                    instances.get(instanceId).ifPresent(instance -> events.volumeEnd(operation, instance));
+                }
             }
         }
     }
@@ -2624,6 +2653,38 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         settleAttachments(current.getId(), true, changesInPlace(current.getId()));
     }
 
+    /** Stops the container. The volumes of a remount that had not run yet are mounted by the next START. */
+    private void stopContainer(StoredInstance current) {
+        withPendingChanges(current, () -> manager.stop(current));
+    }
+
+    /** Restarts the container, or creates it again when a remount that had not run yet changes its mounts. */
+    private void resetContainer(StoredInstance current) {
+        withPendingChanges(current, () -> {
+            if (mountsChanged(current)) {
+                manager.commitBootVolume(current);
+                startContainer(current);
+                return;
+            }
+            String ip = manager.restart(current);
+            if (ip != null) {
+                recordIp(current.getId(), ip);
+            }
+        });
+    }
+
+    /** Runs {@code step} in place of a remount it overtook, and settles that remount's attachment changes. */
+    private void withPendingChanges(StoredInstance current, Runnable step) {
+        Set<String> pending = mountPlan(current.getId()).pending();
+        try {
+            step.run();
+        } catch (RuntimeException e) {
+            settleAttachments(current.getId(), false, pending);
+            throw e;
+        }
+        settleAttachments(current.getId(), true, pending);
+    }
+
     /**
      * The instance's pending attachment changes that its container already reflects: ATTACHING ones
      * it mounts and DETACHING ones it does not.
@@ -2852,7 +2913,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     }
                 });
             }
-            case "STOPPING" -> submit(instance, () -> runPower(id, "STOPPING", "STOPPED", manager::stop));
+            case "STOPPING" -> submit(instance, () -> runPower(id, "STOPPING", "STOPPED", this::stopContainer));
             default -> {
                 // STOPPED and TERMINATED instances have nothing running
             }

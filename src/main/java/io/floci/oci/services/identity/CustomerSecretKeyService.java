@@ -11,6 +11,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.services.identity.model.StoredCustomerSecretKey;
+import io.floci.oci.services.identity.model.StoredUser;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -82,7 +83,7 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
     }
 
     public synchronized CreatedKey create(String userId, String displayName) {
-        identity.getUser(userId);
+        StoredUser user = identity.getUser(userId);
         if (displayName == null || displayName.isBlank()) {
             throw OciException.missingParameter("displayName is required");
         }
@@ -100,6 +101,7 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
         String encodedSecret = Base64.getEncoder().encodeToString(secret);
         key.setSecret(encodedSecret);
         keys.put(key.getId(), key);
+        identity.events().credential("CreateCustomerSecretKey", user, key.getId());
         return new CreatedKey(key, encodedSecret);
     }
 
@@ -113,6 +115,7 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
 
     public synchronized StoredCustomerSecretKey update(String userId, String keyId, String displayName,
                                                        String ifMatch) {
+        StoredUser user = identity.getUser(userId);
         StoredCustomerSecretKey key = get(userId, keyId);
         Etags.checkIfMatch(ifMatch, key.getEtag());
         if (displayName != null && !displayName.isBlank()) {
@@ -120,13 +123,16 @@ public class CustomerSecretKeyService implements AccessKeyResolver {
         }
         key.setEtag(Etags.newEtag());
         keys.put(keyId, key);
+        identity.events().credential("UpdateCustomerSecretKey", user, keyId);
         return key;
     }
 
     public synchronized void delete(String userId, String keyId, String ifMatch) {
+        StoredUser user = identity.getUser(userId);
         StoredCustomerSecretKey key = get(userId, keyId);
         Etags.checkIfMatch(ifMatch, key.getEtag());
         keys.delete(keyId);
+        identity.events().credential("DeleteCustomerSecretKey", user, keyId);
     }
 
     /** Removes every key of a deleted user, so its access keys stop resolving. */

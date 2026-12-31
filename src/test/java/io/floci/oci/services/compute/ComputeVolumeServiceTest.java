@@ -47,6 +47,7 @@ class ComputeVolumeServiceTest {
     private static final String SUBNET = "ocid1.subnet.oc1.iad.unittestsubnet";
     private static final String IMAGE = ComputeCatalog.IMAGES.get(0).id("oc1", "iad");
 
+    private final List<OciEvents.Event> events = new ArrayList<>();
     private EmulatorConfig config;
     private WorkRequestService workRequests;
     private ComputeInstanceManager manager;
@@ -89,7 +90,7 @@ class ComputeVolumeServiceTest {
                 withManager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
                 ad -> regionOf(ad).filter(r -> r.equals(region)).isPresent(), replicas,
                 ad -> resolver.apply(ad), (tenancy, region, task) -> task.run(),
-                new MutableClock(), Runnable::run, OciEvents.NONE);
+                new MutableClock(), Runnable::run, events::add);
     }
 
     /** How the service finds a replica's region: Identity's lookup unless a test swaps it. */
@@ -134,6 +135,70 @@ class ComputeVolumeServiceTest {
         assertEquals(status, e.getHttpStatus());
         assertEquals(code, e.getCode());
         return e;
+    }
+
+    private List<String> emitted() {
+        return events.stream().map(event -> event.eventType().replace("com.oraclecloud.", "")).toList();
+    }
+
+    @Test
+    void aVolumeEmitsItsEvents() {
+        String id = mock.createVolume(volumeDetails()).getId();
+        mock.updateVolume(id, Map.of("displayName", "logs"), null);
+        assertThrows(OciException.class, () -> mock.updateVolume(id, Map.of("sizeInGBs", 1), null));
+        mock.deleteVolume(id, null);
+        mock.deleteVolume(id, null);
+
+        assertEquals(List.of("blockvolumes.createvolume.begin", "blockvolumes.createvolume.end",
+                "blockvolumes.updatevolume.begin", "blockvolumes.updatevolume.end",
+                "blockvolumes.deletevolume.begin", "blockvolumes.deletevolume.end"), emitted());
+        assertEquals(new OciEvents.Event("com.oraclecloud.blockvolumes.updatevolume.end", "BlockVolumes", COMPARTMENT,
+                "logs", id, AD, null, null, null), events.get(3));
+    }
+
+    @Test
+    void aPreservedBootVolumeEmitsItsEvents() {
+        StoredInstance instance = mock.launch(launchDetails()).instance();
+        mock.terminate(instance.getId(), null, true);
+        events.clear();
+
+        mock.updateBootVolume(instance.getBootVolumeId(), Map.of("displayName", "kept"), null);
+        mock.deleteBootVolume(instance.getBootVolumeId(), null);
+
+        assertEquals(List.of("blockvolumes.updatebootvolume.begin", "blockvolumes.updatebootvolume.end",
+                "blockvolumes.deletebootvolume.begin", "blockvolumes.deletebootvolume.end"), emitted());
+        assertEquals("kept", events.getLast().resourceName());
+    }
+
+    @Test
+    void anAttachmentEmitsItsEventsOnTheInstanceWithoutDetails() {
+        StoredInstance instance = mock.launch(launchDetails()).instance();
+        String volume = mock.createVolume(volumeDetails()).getId();
+        events.clear();
+
+        String attachment = mock.attachVolume(attach(instance.getId(), volume)).attachment().id();
+        mock.detachVolume(attachment, null);
+
+        assertEquals(List.of("computeapi.attachvolume.begin", "computeapi.attachvolume.end",
+                "computeapi.detachvolume.begin", "computeapi.detachvolume.end"), emitted());
+        assertEquals(instance.getId(), events.getFirst().resourceId());
+        assertNull(events.getFirst().additionalDetails());
+    }
+
+    @Test
+    void anAttachmentTheContainerRefusesHasNoEndEvent() {
+        StoredInstance instance = real.launch(launchDetails()).instance();
+        String volume = real.createVolume(volumeDetails()).getId();
+        events.clear();
+
+        String attached = real.attachVolume(attach(instance.getId(), volume)).attachment().id();
+        assertEquals(List.of("computeapi.attachvolume.begin", "computeapi.attachvolume.end"), emitted());
+
+        doThrow(new IllegalStateException("refused")).when(manager).commitBootVolume(any());
+        events.clear();
+        real.detachVolume(attached, null);
+        assertEquals("ATTACHED", real.getVolumeAttachment(attached).lifecycleState());
+        assertEquals(List.of("computeapi.detachvolume.begin"), emitted());
     }
 
     @Test
@@ -323,6 +388,64 @@ class ComputeVolumeServiceTest {
         assertEquals(List.of("DETACHING"), earlyStateAtItsRemount,
                 "the remount that started before the detach does not report it done");
         assertEquals("DETACHED", real.getVolumeAttachment(early).lifecycleState());
+    }
+
+    /**
+     * Attaches a volume, and while its remount creates the container attaches another one and asks for
+     * {@code action}, so that action is accepted before the second remount runs.
+     */
+    private String attachOvertakenBy(String instance, String action) {
+        String first = real.createVolume(volumeDetails()).getId();
+        String second = real.createVolume(volumeDetails()).getId();
+        List<String> overtaken = new ArrayList<>();
+        when(manager.start(any(), any(), anyMap(), anyList())).thenAnswer(call -> {
+            if (overtaken.isEmpty()) {
+                overtaken.add(real.attachVolume(attach(instance, second)).attachment().id());
+                real.action(instance, action, null);
+                events.clear();
+            }
+            return new ComputeInstanceManager.Started("172.18.0.9", 12200);
+        });
+        real.attachVolume(attach(instance, first));
+        return overtaken.getFirst();
+    }
+
+    @Test
+    void aResetAcceptedBeforeTheRemountMountsTheVolumeItself() {
+        String instance = real.launch(launchDetails()).instance().getId();
+
+        String attachment = attachOvertakenBy(instance, "RESET");
+
+        assertEquals("RUNNING", real.get(instance).getLifecycleState());
+        assertEquals("ATTACHED", real.getVolumeAttachment(attachment).lifecycleState());
+        assertTrue(real.get(instance).getMountedAttachmentIds().contains(attachment));
+        verify(manager, never()).restart(any());
+        assertEquals(List.of("computeapi.attachvolume.end", "computeapi.attachvolume.end",
+                "computeapi.instanceaction.end"), emitted());
+    }
+
+    @Test
+    void aFailedResetThatOvertookTheRemountHasNoAttachEndEvent() {
+        String instance = real.launch(launchDetails()).instance().getId();
+        doNothing().doThrow(new IllegalStateException("commit refused")).when(manager).commitBootVolume(any());
+
+        String attachment = attachOvertakenBy(instance, "RESET");
+
+        assertEquals("STOPPED", real.get(instance).getLifecycleState());
+        assertEquals("DETACHED", real.getVolumeAttachment(attachment).lifecycleState());
+        assertEquals(List.of("computeapi.attachvolume.end"), emitted(), "only the first volume was mounted");
+    }
+
+    @Test
+    void aStopDockerRefusesDoesNotReportTheVolumeAttached() {
+        String instance = real.launch(launchDetails()).instance().getId();
+        doThrow(new IllegalStateException("stop refused")).when(manager).stop(any());
+
+        String attachment = attachOvertakenBy(instance, "STOP");
+
+        assertEquals("RUNNING", real.get(instance).getLifecycleState());
+        assertEquals("DETACHED", real.getVolumeAttachment(attachment).lifecycleState());
+        assertEquals(List.of("computeapi.attachvolume.end"), emitted(), "only the first volume was mounted");
     }
 
     @Test

@@ -45,9 +45,10 @@ import java.util.function.Consumer;
  * OCI Events: rules ({@code /20181201/rules}) that match emitted events against a condition and
  * deliver them to Functions (FAAS), Streaming (OSS) and Notifications (ONS) actions.
  *
- * <p>Matching runs on the request thread that emitted the event, so the rule lookup and the
- * compartment ancestry see the caller's tenancy and region; delivery runs on a virtual thread
- * carrying that same context, so a slow function never holds up the originating request.
+ * <p>Matching runs on the thread that emitted the event, so the rule lookup and the compartment
+ * ancestry see that thread's tenancy and region: the caller's on a request, and the resource's own
+ * when background work emits an {@code .end} event. Delivery runs on a virtual thread carrying that
+ * same context, so a slow function never holds up the emitter.
  */
 @ApplicationScoped
 public class EventsService implements OciEvents, CompartmentUsage {
@@ -325,16 +326,22 @@ public class EventsService implements OciEvents, CompartmentUsage {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("compartmentId", event.compartmentId());
         data.put("compartmentName", compartmentName(event.compartmentId()));
-        data.put("resourceName", event.resourceName());
+        if (event.resourceName() != null) {
+            data.put("resourceName", event.resourceName());
+        }
         data.put("resourceId", event.resourceId());
-        data.put("availabilityDomain", event.availabilityDomain() != null ? event.availabilityDomain() : "all");
+        if (!OciEvents.NO_AVAILABILITY_DOMAIN.equals(event.availabilityDomain())) {
+            data.put("availabilityDomain", event.availabilityDomain() != null ? event.availabilityDomain() : "all");
+        }
         if (event.freeformTags() != null) {
             data.put("freeFormTags", event.freeformTags());
         }
         if (event.definedTags() != null) {
             data.put("definedTags", event.definedTags());
         }
-        data.put("additionalDetails", event.additionalDetails());
+        if (event.additionalDetails() != null) {
+            data.put("additionalDetails", event.additionalDetails());
+        }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("cloudEventsVersion", "0.1");

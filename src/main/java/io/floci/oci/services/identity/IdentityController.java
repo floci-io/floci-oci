@@ -165,10 +165,11 @@ public class IdentityController {
     @Path("/users/{userId}")
     public Response deleteUser(@PathParam("userId") String userId,
                                @HeaderParam("if-match") String ifMatch) {
-        service.deleteUser(userId, ifMatch);
-        customerSecretKeys.deleteAllOf(userId);
-        apiKeys.deleteAllOf(userId);
-        authTokens.deleteAllOf(userId);
+        service.deleteUser(userId, ifMatch, id -> {
+            customerSecretKeys.deleteAllOf(id);
+            apiKeys.deleteAllOf(id);
+            authTokens.deleteAllOf(id);
+        });
         return Response.noContent().build();
     }
 
