@@ -369,7 +369,6 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             }
             fn.setCompartmentId(compartmentId);
             functions.put(functionId, fn);
-            events.function("updatefunction", fn);
         }
     }
 
@@ -494,6 +493,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
             fn.setTimeUpdated(Instant.now().toString());
             fn.setEtag(Etags.newEtag());
             functions.put(functionId, fn);
+            events.function("updatefunction", fn);
             return fn;
         }
     }

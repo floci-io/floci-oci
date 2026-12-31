@@ -72,6 +72,7 @@ class FunctionsServiceTest {
                 events.stream().map(event -> event.eventType().replace("com.oraclecloud.functions.", "")).toList());
         assertEquals(new OciEvents.Event("com.oraclecloud.functions.createfunction", "functions", "compartment",
                 "pay", function, null, null, null, null), events.get(2));
+        assertEquals("compartment", events.get(3).compartmentId());
         assertEquals("other", events.get(5).compartmentId());
     }
 
