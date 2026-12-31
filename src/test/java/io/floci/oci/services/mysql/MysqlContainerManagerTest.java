@@ -1,5 +1,7 @@
 package io.floci.oci.services.mysql;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.model.Mount;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.dns.EmbeddedDnsServer;
@@ -13,6 +15,7 @@ import io.floci.oci.services.mysql.model.StoredMysqlDbSystem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Optional;
@@ -27,9 +30,11 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -222,5 +227,83 @@ class MysqlContainerManagerTest {
         manager.purge(system("adminUser"));
 
         verify(lifecycleManager).removeVolume("floci-oci-mysql-vol-abcdefghijklmnop");
+    }
+
+    private static final String COPIER = "floci-oci-mysql-backup-1-copy";
+    private static final List<String> COPY = List.of("sh", "-c", MysqlContainerManager.COPY);
+
+    private void copyAnswers(ExecResult result) {
+        when(lifecycleManager.exec(any(), anyList(), eq(COPY), any())).thenReturn(result);
+    }
+
+    @Test
+    void aBackupPausesTheServerOnlyWhileItsVolumeIsCopied() {
+        StoredMysqlDbSystem system = system("adminUser");
+        copyAnswers(new ExecResult(0, "218320\n", ""));
+
+        long bytes = manager.backup(system, "floci-oci-mysql-backup-1", true);
+
+        assertEquals(218320L * 1024, bytes);
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).ensureVolume("floci-oci-mysql-backup-1");
+        ArgumentCaptor<ContainerSpec> copier = ArgumentCaptor.forClass(ContainerSpec.class);
+        order.verify(lifecycleManager).createAndStart(copier.capture());
+        order.verify(lifecycleManager).pause("floci-oci-mysql-abcdefghijklmnop");
+        order.verify(lifecycleManager).exec(eq(COPIER), anyList(), eq(COPY), any());
+        order.verify(lifecycleManager).unpause("floci-oci-mysql-abcdefghijklmnop");
+        order.verify(lifecycleManager).removeIfExists(COPIER);
+        assertEquals("mysql:8.4.4", copier.getValue().image());
+        assertEquals(List.of("floci-oci-mysql-vol-abcdefghijklmnop", "floci-oci-mysql-backup-1"),
+                copier.getValue().mounts().stream().map(Mount::getSource).toList());
+    }
+
+    @Test
+    void aCopyThatFailsStillLetsTheServerRunAgainAndRemovesItsContainer() {
+        copyAnswers(new ExecResult(1, "", "No space left on device\n"));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> manager.backup(system("adminUser"), "floci-oci-mysql-backup-1", true));
+
+        assertTrue(error.getMessage().contains("No space left on device"), error.getMessage());
+        verify(lifecycleManager).unpause("floci-oci-mysql-abcdefghijklmnop");
+        verify(lifecycleManager, times(2)).removeIfExists(COPIER);
+    }
+
+    @Test
+    void aStoppedSystemIsBackedUpAndARestoreRunsWithoutPausingAnything() {
+        copyAnswers(new ExecResult(0, "1\n", ""));
+
+        manager.backup(system("adminUser"), "floci-oci-mysql-backup-1", false);
+        manager.restore(system("adminUser"), "floci-oci-mysql-backup-1");
+
+        verify(lifecycleManager, never()).pause(any());
+        verify(lifecycleManager, never()).unpause(any());
+        ArgumentCaptor<ContainerSpec> copiers = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(copiers.capture());
+        assertEquals(List.of("floci-oci-mysql-backup-1", "floci-oci-mysql-vol-abcdefghijklmnop"),
+                copiers.getAllValues().getLast().mounts().stream().map(Mount::getSource).toList());
+    }
+
+    @Test
+    void anUnpauseThatFailsKeepsTheCopyAndShowsAsPaused() {
+        copyAnswers(new ExecResult(0, "1\n", ""));
+        doThrow(new IllegalStateException("timeout")).when(lifecycleManager).unpause(any());
+        InspectContainerResponse container = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(container.getState().getPaused()).thenReturn(true);
+        when(lifecycleManager.inspect("floci-oci-mysql-abcdefghijklmnop")).thenReturn(Optional.of(container),
+                Optional.empty()).thenThrow(new IllegalStateException("no answer"));
+
+        assertEquals(1024, manager.backup(system("adminUser"), "floci-oci-mysql-backup-1", true));
+
+        assertTrue(manager.isPaused(system("adminUser")));
+        assertFalse(manager.isPaused(system("adminUser")), "a container that is gone is not paused");
+        assertTrue(manager.isPaused(system("adminUser")), "without an answer it cannot be relied on");
+    }
+
+    @Test
+    void stoppingASystemStopsTheRestoreThatFillsItsVolume() {
+        manager.stop(system("adminUser"));
+
+        verify(lifecycleManager).removeIfExists("floci-oci-mysql-vol-abcdefghijklmnop-copy");
     }
 }

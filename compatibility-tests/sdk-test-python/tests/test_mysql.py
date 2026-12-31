@@ -14,6 +14,11 @@ def db_systems(sdk_config):
 
 
 @pytest.fixture(scope="module")
+def backups(sdk_config):
+    return oci.mysql.DbBackupsClient(sdk_config, service_endpoint=ENDPOINT)
+
+
+@pytest.fixture(scope="module")
 def catalog(sdk_config):
     return oci.mysql.MysqlaasClient(sdk_config, service_endpoint=ENDPOINT)
 
@@ -96,3 +101,57 @@ def test_db_system_lifecycle(db_systems, work_requests, network):
         deleted = db_systems.delete_db_system(db_system_id).headers["opc-work-request-id"]
         wait_for_work_request(work_requests, deleted)
     assert db_systems.get_db_system(db_system_id).data.lifecycle_state == "DELETED"
+
+
+def test_backup_and_restore(db_systems, backups, work_requests, network):
+    db_system_ids = []
+    backup_id = None
+
+    def create_db_system(**details):
+        created = db_systems.create_db_system(
+            oci.mysql.models.CreateDbSystemDetails(
+                compartment_id=TENANCY, shape_name="MySQL.2", subnet_id=network["subnet_id"], **details
+            )
+        )
+        db_system_ids.append(created.data.id)
+        assert wait_for_work_request(work_requests, created.headers["opc-work-request-id"]).status == "SUCCEEDED"
+        return db_systems.get_db_system(created.data.id).data
+
+    try:
+        original = create_db_system(
+            display_name="py-compat-mysql-original", admin_username="admin_user", admin_password="BEstrO0ng_#11"
+        )
+        created = backups.create_backup(
+            oci.mysql.models.CreateBackupDetails(
+                db_system_id=original.id, display_name="py-compat-backup", backup_type="FULL", retention_in_days=30
+            )
+        )
+        backup_id = created.data.id
+        assert wait_for_work_request(work_requests, created.headers["opc-work-request-id"]).status == "SUCCEEDED"
+
+        backup = backups.get_backup(backup_id).data
+        assert backup.lifecycle_state == "ACTIVE"
+        assert backup.creation_type == "MANUAL"
+        assert backup.db_system_snapshot.display_name == "py-compat-mysql-original"
+        assert db_systems.get_db_system(original.id).data.lifecycle_state == "ACTIVE"
+        listed = backups.list_backups(compartment_id=TENANCY, db_system_id=original.id).data
+        assert [summary.id for summary in listed] == [backup_id]
+        updated = backups.update_backup(backup_id, oci.mysql.models.UpdateBackupDetails(soft_delete="DISABLED")).data
+        assert updated.soft_delete == "DISABLED"
+
+        restored = create_db_system(
+            display_name="py-compat-mysql-restored",
+            source=oci.mysql.models.CreateDbSystemSourceFromBackupDetails(backup_id=backup_id),
+        )
+        assert restored.lifecycle_state == "ACTIVE"
+        assert restored.source.source_type == "BACKUP"
+        assert restored.source.backup_id == backup_id
+        assert restored.mysql_version == original.mysql_version
+    finally:
+        if backup_id:
+            deleted = backups.delete_backup(backup_id).headers["opc-work-request-id"]
+            wait_for_work_request(work_requests, deleted)
+        for db_system_id in db_system_ids:
+            deleted = db_systems.delete_db_system(db_system_id).headers["opc-work-request-id"]
+            wait_for_work_request(work_requests, deleted)
+    assert backups.get_backup(backup_id).data.lifecycle_state == "DELETED"

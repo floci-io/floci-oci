@@ -59,6 +59,7 @@ class MysqlServiceTest {
     private WorkRequestService workRequests;
     private MysqlContainerManager containers;
     private MysqlConfigurationsService configurations;
+    private MysqlBackupsService backups;
     private MutableClock clock;
     private MysqlService mock;
     private MysqlService real;
@@ -124,6 +125,9 @@ class MysqlServiceTest {
         lenient().when(containers.isRunning(any())).thenReturn(true);
         configurations = new MysqlConfigurationsService(new InMemoryStorage<>(), OciContext.fromConfig(config), clock);
 
+        backups = new MysqlBackupsService(new InMemoryStorage<>(), config, workRequests, containers,
+                OciContext.fromConfig(config), clock, OciEvents.NONE);
+
         // Mock mode has no manager at all; real mode runs its Docker work inline.
         mock = service(null);
         real = service(containers);
@@ -151,7 +155,7 @@ class MysqlServiceTest {
     }
 
     private MysqlService service(MysqlContainerManager manager) {
-        return new MysqlService(systems, config, null, workRequests, manager, configurations,
+        return new MysqlService(systems, config, null, workRequests, manager, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, Runnable::run);
     }
 
@@ -235,8 +239,13 @@ class MysqlServiceTest {
 
         Map<String, Object> fromBackup = createDetails();
         fromBackup.put("source", Map.of("sourceType", "BACKUP", "backupId", "ocid1.mysqlbackup.oc1.iad.x"));
-        assertEquals("InvalidParameter",
+        assertEquals("RelatedResourceNotAuthorizedOrNotFound",
                 assertThrows(OciException.class, () -> mock.createDbSystem(fromBackup)).getCode());
+
+        Map<String, Object> fromPointInTime = createDetails();
+        fromPointInTime.put("source", Map.of("sourceType", "PITR", "dbSystemId", "ocid1.mysqldbsystem.oc1.iad.x"));
+        assertEquals("InvalidParameter",
+                assertThrows(OciException.class, () -> mock.createDbSystem(fromPointInTime)).getCode());
 
         Map<String, Object> unknownSubnet = createDetails();
         unknownSubnet.put("subnetId", MISSING_SUBNET);
@@ -397,7 +406,7 @@ class MysqlServiceTest {
     void aSecondMutationWhileTheFirstIsQueuedIsRefusedAndTheFirstStillFinishes() {
         StoredMysqlDbSystem system = activeRealSystem();
         List<Runnable> queued = new ArrayList<>();
-        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, queued::add);
 
         String stop = deferred.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
@@ -421,7 +430,7 @@ class MysqlServiceTest {
     void racingMutationsAcceptOneAndEveryAcceptedWorkRequestFinishes() throws Exception {
         StoredMysqlDbSystem system = activeRealSystem();
         List<Runnable> queued = Collections.synchronizedList(new ArrayList<>());
-        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, queued::add);
         int callers = 8;
         CountDownLatch go = new CountDownLatch(1);
@@ -470,7 +479,7 @@ class MysqlServiceTest {
     void aDeleteCancelsAQueuedStopAndBothWorkRequestsFinish() {
         StoredMysqlDbSystem system = activeRealSystem();
         List<Runnable> queued = new ArrayList<>();
-        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, queued::add);
 
         String stop = deferred.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
@@ -718,7 +727,7 @@ class MysqlServiceTest {
     @Test
     void aRestartFailsAnInterruptedCreateAndBringsActiveSystemsBack() {
         StoredMysqlDbSystem active = activeRealSystem();
-        MysqlService cutOff = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService cutOff = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, task -> { });
         MysqlService.Created interrupted = cutOff.createDbSystem(createDetails());
 
@@ -749,7 +758,7 @@ class MysqlServiceTest {
         when(containers.probeReady(any())).thenReturn(true);
         real.pollReadiness();
         List<Runnable> queued = new ArrayList<>();
-        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, queued::add);
         List<String> using = List.of("MySQL DB system " + id);
 
@@ -779,7 +788,7 @@ class MysqlServiceTest {
         String id = activeRealSystem().getId();
         real.stopDbSystem(id, Map.of("shutdownType", "FAST"), null);
         List<Runnable> queued = Collections.synchronizedList(new ArrayList<>());
-        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations,
+        MysqlService deferred = new MysqlService(systems, config, null, workRequests, containers, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, queued::add);
         AtomicBoolean armed = new AtomicBoolean();
         CountDownLatch checked = new CountDownLatch(1);
@@ -832,7 +841,7 @@ class MysqlServiceTest {
 
     private MysqlService emitting(MysqlContainerManager manager, List<OciEvents.Event> events,
                                   List<String> partitions) {
-        return new MysqlService(systems, config, null, workRequests, manager, configurations,
+        return new MysqlService(systems, config, null, workRequests, manager, configurations, backups,
                 OciContext.fromConfig(config), ONE_SUBNET, clock, Runnable::run, events::add,
                 (tenancy, region, task) -> {
                     partitions.add(tenancy + "/" + region);

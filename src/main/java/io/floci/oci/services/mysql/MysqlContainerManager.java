@@ -4,6 +4,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
@@ -46,6 +47,23 @@ public class MysqlContainerManager {
             "unset FLOCI_INIT_SQL",
             "exec docker-entrypoint.sh mysqld");
 
+    private static final String COPY_SOURCE = "/floci-source";
+    private static final String COPY_TARGET = "/floci-target";
+    private static final Duration COPY_TIMEOUT = Duration.ofMinutes(10);
+    /** Longer than a copy may take; the container is removed as soon as the copy is done. */
+    private static final String COPY_CONTAINER_LIFETIME_SECONDS = "900";
+    /**
+     * Copies a data directory and prints the kibibytes it takes. Docker creates a volume that is missing, so an
+     * empty source means the data is gone: without the check MySQL would start on it as a new, empty server.
+     * {@code auto.cnf} holds the UUID of the server, which a restored one must not share.
+     */
+    static final String COPY = String.join("\n",
+            "set -e",
+            "test -d " + COPY_SOURCE + "/mysql || { echo 'the data is gone' >&2; exit 1; }",
+            "cp -a " + COPY_SOURCE + "/. " + COPY_TARGET + "/",
+            "rm -f " + COPY_TARGET + "/auto.cnf",
+            "du -sk " + COPY_TARGET + " | cut -f1");
+
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ImageCacheService imageCacheService;
@@ -74,8 +92,12 @@ public class MysqlContainerManager {
         return ContainerStorageHelper.dockerName(config, "mysql-vol-" + shortId(dbSystemId));
     }
 
-    private static String shortId(String dbSystemId) {
-        return dbSystemId.substring(Math.max(0, dbSystemId.length() - SHORT_ID_LENGTH));
+    public String backupVolumeName(String backupId) {
+        return ContainerStorageHelper.dockerName(config, "mysql-backup-" + shortId(backupId));
+    }
+
+    private static String shortId(String ocid) {
+        return ocid.substring(Math.max(0, ocid.length() - SHORT_ID_LENGTH));
     }
 
     /** The address clients are given for this DB system's MySQL port. */
@@ -161,12 +183,13 @@ public class MysqlContainerManager {
     }
 
     /**
-     * Removes the container and releases its port. The data volume stays. A container that is
-     * already gone counts as removed. Any other Docker error propagates and the port stays
-     * reserved, since the container may still hold it.
+     * Removes the container, with one that was filling its data volume from a backup, and releases its
+     * port. The data volume stays. A container that is already gone counts as removed. Any other Docker
+     * error propagates and the port stays reserved, since the container may still hold it.
      */
     public void stop(StoredMysqlDbSystem system) {
         lifecycleManager.forceRemove(system.getContainerName());
+        lifecycleManager.removeIfExists(copyContainerName(system.getVolumeName()));
         if (system.getHostPort() > 0) {
             portAllocator.release(system.getHostPort());
         }
@@ -187,6 +210,113 @@ public class MysqlContainerManager {
     public void purge(StoredMysqlDbSystem system) {
         stop(system);
         lifecycleManager.removeVolume(system.getVolumeName());
+    }
+
+    /**
+     * Copies the system's data volume into {@code backupVolume} and returns its size in bytes. A running server
+     * is paused for the copy, not stopped: clients wait and keep their connections, and the files are the
+     * ones of a single moment, which InnoDB recovers from as it does after a crash. The copy carries the users
+     * and their passwords, which the emulator does not know and a logical dump would need. A server that Docker
+     * does not let run again is left to the caller, which asks {@link #isPaused}.
+     *
+     * @param running whether the system has a container; a stopped one has only its volume
+     * @throws IllegalStateException when the data is missing or the copy fails
+     */
+    public long backup(StoredMysqlDbSystem system, String backupVolume, boolean running) {
+        String copier = startCopier(system, system.getVolumeName(), backupVolume);
+        try {
+            if (!running) {
+                return copy(copier);
+            }
+            try {
+                lifecycleManager.pause(system.getContainerName());
+                return copy(copier);
+            } finally {
+                unpauseQuietly(system);
+            }
+        } finally {
+            lifecycleManager.removeIfExists(copier);
+        }
+    }
+
+    private void unpauseQuietly(StoredMysqlDbSystem system) {
+        try {
+            lifecycleManager.unpause(system.getContainerName());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not unpause the sidecar of DB system {0}: {1}", system.getId(), e.getMessage());
+        }
+    }
+
+    /** Whether the server is paused. Docker not answering counts as paused, so the caller does not rely on it. */
+    public boolean isPaused(StoredMysqlDbSystem system) {
+        try {
+            return lifecycleManager.inspect(system.getContainerName())
+                    .map(container -> Boolean.TRUE.equals(container.getState().getPaused())).orElse(false);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not inspect the sidecar of DB system {0}: {1}", system.getId(), e.getMessage());
+            return true;
+        }
+    }
+
+    /**
+     * Fills the system's data volume from {@code backupVolume}, before its first start. A newer version than the
+     * backup's can start on it: every version of the catalog reads the redo log of the ones before it.
+     *
+     * @throws IllegalStateException when the backup's data is missing or the copy fails
+     */
+    public void restore(StoredMysqlDbSystem system, String backupVolume) {
+        String copier = startCopier(system, backupVolume, system.getVolumeName());
+        try {
+            copy(copier);
+        } finally {
+            lifecycleManager.removeIfExists(copier);
+        }
+    }
+
+    /**
+     * Removes a backup's data volume. One that is already gone counts as removed; any other Docker error
+     * propagates.
+     */
+    public void removeBackup(String backupVolume) {
+        lifecycleManager.removeIfExists(copyContainerName(backupVolume));
+        lifecycleManager.deleteVolume(backupVolume);
+    }
+
+    private static String copyContainerName(String targetVolume) {
+        return targetVolume + "-copy";
+    }
+
+    /** Starts the container that copies {@code source} into {@code target}: nothing runs in a paused one. */
+    private String startCopier(StoredMysqlDbSystem system, String source, String target) {
+        String copier = copyContainerName(target);
+        lifecycleManager.removeIfExists(copier);
+        lifecycleManager.ensureVolume(target);
+        ContainerSpec spec = containerBuilder.newContainer(image(system.getMysqlVersion()))
+                .withName(copier)
+                .withEntrypoint(List.of("sleep", COPY_CONTAINER_LIFETIME_SECONDS))
+                .withNamedVolume(source, COPY_SOURCE, true)
+                .withNamedVolume(target, COPY_TARGET)
+                .withLogRotation()
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
+                        "mysql", system.getId(), system.getCompartmentId(), system.getRegion()))
+                .build();
+        try {
+            lifecycleManager.createAndStart(spec);
+        } catch (RuntimeException e) {
+            lifecycleManager.removeIfExists(copier);
+            throw e;
+        }
+        return copier;
+    }
+
+    /** Copies the data in {@code copier} and returns its size in bytes. */
+    private long copy(String copier) {
+        ExecResult result = lifecycleManager.exec(copier, List.of(), List.of("sh", "-c", COPY), COPY_TIMEOUT);
+        if (!result.succeeded()) {
+            throw new IllegalStateException("Could not copy the data (exit " + result.exitCode() + "): "
+                    + result.stderr().strip());
+        }
+        return Long.parseLong(result.stdout().strip()) * 1024;
     }
 
     /**

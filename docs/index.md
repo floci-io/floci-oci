@@ -42,7 +42,7 @@ It implements real OCI wire protocols so the official OCI SDKs, the OCI CLI, Ter
 | Compute | `/20160918/instances…`, `/20160918/volumes…`, `/20160918/blockVolumeReplicas…` | Instances on Docker with SSH, user data and the metadata service, power actions, attachments, boot volumes, block volumes and their replicas, images, shapes |
 | Container Instances | `/20210415/…` | Container instances running on Docker, containers, logs, start/stop/restart, volumes, image pull secrets, shapes, work requests |
 | Database with PostgreSQL | `/20220915/…` | DB systems, start/stop/restart, password reset, connection details, shapes, default and custom configurations, backups and restore, instances and replicas, Kerberos and insight settings, work requests, real PostgreSQL sidecar |
-| MySQL HeatWave | `/20190415/…` | DB systems, start/stop/restart, shapes, versions, default and custom configurations, work requests, real MySQL sidecar |
+| MySQL HeatWave | `/20190415/…` | DB systems, start/stop/restart, manual backups and restore, shapes, versions, default and custom configurations, work requests, real MySQL sidecar |
 | OCI Cache | `/20220315/…` | Redis and Valkey clusters, nodes, work requests, real Valkey or Redis sidecar |
 | Autonomous Database | `/20160918/autonomousDatabases…` | Autonomous Databases, start/stop/restart, wallet generation, work requests (Autonomous Database Free sidecar, or mock mode) |
 | Autonomous Recovery Service | `/20210216/…` | Recovery Service subnets, work requests |

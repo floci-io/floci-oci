@@ -588,6 +588,24 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * Freezes every process of a running container, so its files stop changing until {@link #unpause}.
+     *
+     * @throws NotFoundException when the container does not exist
+     */
+    public void pause(String containerId) {
+        dockerClient.pauseContainerCmd(containerId).exec();
+    }
+
+    /**
+     * Lets a paused container run again.
+     *
+     * @throws NotFoundException when the container does not exist
+     */
+    public void unpause(String containerId) {
+        dockerClient.unpauseContainerCmd(containerId).exec();
+    }
+
+    /**
      * A container's stdout and stderr, interleaved as Docker kept them, truncated at about
      * {@code limitBytes}. Empty when the container does not exist; whatever arrived so far when
      * {@code timeout} passes or the thread is interrupted.

@@ -15,6 +15,7 @@ import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.PartitionRunner;
 import io.floci.oci.core.common.RequestContextPropagation;
+import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.ServiceDescriptor;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
@@ -22,6 +23,7 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.mysql.model.StoredMysqlBackup;
 import io.floci.oci.services.mysql.model.StoredMysqlDbSystem;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -58,7 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * unless the service runs in mock mode. Shapes follow oci-go-sdk/mysql; the fields Terraform reads
  * back and the states it waits on follow terraform-provider-oci/internal/service/mysql.
  *
- * <p>Create, start, restart, a version change and delete run on one worker thread; a poller
+ * <p>Create, start, restart, a version change, backups and delete run on one worker thread; a poller
  * moves a starting system to ACTIVE once MySQL answers on TCP, or to FAILED when the container
  * exits or the ready timeout passes. Every outcome finishes the work request the CLI waits on.
  */
@@ -103,7 +105,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     private static final String DEFAULT_MAINTENANCE_WINDOW = "SUN 00:00";
     private static final String DEFAULT_BACKUP_WINDOW = "00:00";
     private static final int DEFAULT_BACKUP_RETENTION_DAYS = 7;
-    private static final DateTimeFormatter NAME_STAMP =
+    static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC);
 
     /** A system whose container is starting: who owns it, when it began, and where it ends up. */
@@ -120,6 +122,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     private final WorkRequestService workRequests;
     private final MysqlContainerManager containers;
     private final MysqlConfigurationsService configurations;
+    private final MysqlBackupsService backups;
     private final OciContext ociContext;
     private final NetworkReferences networkReferences;
     private final Clock clock;
@@ -133,12 +136,12 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
     @Inject
     public MysqlService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
                         WorkRequestService workRequests, MysqlContainerManager containers,
-                        MysqlConfigurationsService configurations, OciContext ociContext,
+                        MysqlConfigurationsService configurations, MysqlBackupsService backups, OciContext ociContext,
                         Instance<NetworkReferences> networkReferences, Instance<OciEvents> events,
                         RequestContextPropagation requestContexts) {
         this(storageFactory.create("mysql", "mysql-dbsystems.json",
                         new TypeReference<Map<String, StoredMysqlDbSystem>>() {}),
-                config, serviceRegistry, workRequests, containers, configurations, ociContext,
+                config, serviceRegistry, workRequests, containers, configurations, backups, ociContext,
                 NetworkReferences.of(networkReferences), Clock.systemUTC(), null, OciEvents.of(events),
                 requestContexts::runAs);
     }
@@ -151,15 +154,15 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
      */
     MysqlService(StorageBackend<String, StoredMysqlDbSystem> systems, EmulatorConfig config,
                  ServiceRegistry serviceRegistry, WorkRequestService workRequests, MysqlContainerManager containers,
-                 MysqlConfigurationsService configurations, OciContext ociContext,
+                 MysqlConfigurationsService configurations, MysqlBackupsService backups, OciContext ociContext,
                  NetworkReferences networkReferences, Clock clock, Executor lifecycle) {
-        this(systems, config, serviceRegistry, workRequests, containers, configurations, ociContext,
+        this(systems, config, serviceRegistry, workRequests, containers, configurations, backups, ociContext,
                 networkReferences, clock, lifecycle, OciEvents.NONE, (tenancy, region, task) -> task.run());
     }
 
     MysqlService(StorageBackend<String, StoredMysqlDbSystem> systems, EmulatorConfig config,
                  ServiceRegistry serviceRegistry, WorkRequestService workRequests, MysqlContainerManager containers,
-                 MysqlConfigurationsService configurations, OciContext ociContext,
+                 MysqlConfigurationsService configurations, MysqlBackupsService backups, OciContext ociContext,
                  NetworkReferences networkReferences, Clock clock, Executor lifecycle, OciEvents events,
                  PartitionRunner partitions) {
         this.events = new MysqlEvents(events);
@@ -170,6 +173,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         this.workRequests = workRequests;
         this.containers = containers;
         this.configurations = configurations;
+        this.backups = backups;
         this.ociContext = ociContext;
         this.networkReferences = networkReferences;
         this.clock = clock;
@@ -183,7 +187,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         serviceRegistry.register(ServiceDescriptor.builder("mysql")
                 .enabled(config.services().mysql().enabled())
                 .storageKey("mysql")
-                .resourceClasses(MysqlController.class, MysqlCatalogController.class)
+                .resourceClasses(MysqlController.class, MysqlCatalogController.class, MysqlBackupsController.class)
                 .build());
         if (realMode() && config.services().mysql().enabled()) {
             readinessPoller.scheduleWithFixedDelay(this::pollReadinessSafely,
@@ -204,6 +208,18 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                     stopQuietly(system);
                 }
             }
+            if ("memory".equals(new ServiceConfigAccess(config).storageMode("mysql"))) {
+                removeBackupVolumes();
+            }
+        }
+    }
+
+    /** Every backup's data, for a reset, or for a shutdown that takes the backups' records with it. */
+    private void removeBackupVolumes() {
+        for (StoredMysqlBackup backup : backups.allBackups()) {
+            if (backup.getVolumeName() != null) {
+                removeBackupQuietly(backup);
+            }
         }
     }
 
@@ -221,8 +237,10 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                     purgeQuietly(system);
                 }
             }
+            removeBackupVolumes();
         }
         systems.clear();
+        backups.clear();
     }
 
     @Override
@@ -253,14 +271,18 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
     }
 
-    private Created create(Map<String, Object> details) {
+    /** Holds the service lock, so the backup it restores is not deleted before the restore is queued. */
+    private synchronized Created create(Map<String, Object> details) {
         String compartmentId = MysqlRequests.requireString(details, "compartmentId");
         MysqlCatalog.Shape shape = MysqlCatalog.requireShape(MysqlRequests.requireString(details, "shapeName"));
         String subnetId = MysqlRequests.requireString(details, "subnetId");
         List<String> nsgIds = MysqlRequests.stringList(details, "nsgIds");
         networkReferences.requireSubnet(subnetId);
         networkReferences.requireNsgs(nsgIds);
-        String version = MysqlCatalog.resolveVersion(MysqlRequests.string(details, "mysqlVersion"));
+        StoredMysqlBackup restored = sourceBackup(MysqlRequests.map(details, "source"));
+        String requestedVersion = MysqlRequests.string(details, "mysqlVersion");
+        String version = restored != null && requestedVersion == null ? restored.getMysqlVersion()
+                : MysqlCatalog.resolveVersion(requestedVersion);
         boolean highlyAvailable = Boolean.TRUE.equals(MysqlRequests.bool(details, "isHighlyAvailable"));
         String configurationId = MysqlRequests.string(details, "configurationId");
         if (configurationId != null) {
@@ -269,10 +291,15 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
             configurationId = MysqlCatalog.defaultConfigurationId(
                     MysqlCatalog.defaultConfigurationName(shape.name(), highlyAvailable), ociContext.realm());
         }
-        requireSource(MysqlRequests.map(details, "source"));
-        String adminUsername = MysqlRequests.string(details, "adminUsername");
-        String adminPassword = MysqlRequests.string(details, "adminPassword");
-        if (realMode() && (adminUsername == null || adminPassword == null)) {
+        int storage = positive(details, "dataStorageSizeInGBs",
+                restored != null ? restored.getDataStorageSizeInGBs() : DEFAULT_STORAGE_GBS);
+        if (restored != null) {
+            requireRestorable(restored, shape, version, storage);
+        }
+        String adminUsername = restored != null ? (String) restored.getDbSystemSnapshot().get("adminUsername")
+                : MysqlRequests.string(details, "adminUsername");
+        String adminPassword = restored != null ? null : MysqlRequests.string(details, "adminPassword");
+        if (realMode() && restored == null && (adminUsername == null || adminPassword == null)) {
             throw OciException.missingParameter("Missing required parameter: "
                     + (adminUsername == null ? "adminUsername" : "adminPassword"));
         }
@@ -293,7 +320,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         system.setShapeName(shape.name());
         system.setMysqlVersion(version);
         system.setConfigurationId(configurationId);
-        int storage = positive(details, "dataStorageSizeInGBs", DEFAULT_STORAGE_GBS);
+        system.setSource(restored != null ? Map.of("sourceType", "BACKUP", "backupId", restored.getId()) : null);
         system.setDataStorageSizeInGBs(storage);
         system.setDataStorage(dataStorage(storage, MysqlRequests.map(details, "dataStorage"), null));
         system.setHostnameLabel(MysqlRequests.string(details, "hostnameLabel"));
@@ -333,7 +360,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         // Stored before the start is queued: the worker looks the system up by its partition.
         systems.put(system.getId(), system);
         events.begin("createdbsystem", system);
-        launchStart(system, adminPassword, "ACTIVE");
+        launchStart(system, adminPassword, restored, "ACTIVE");
         LOG.infov("createDbSystem {0} ({1}), MySQL {2}", system.getId(), system.getDisplayName(), version);
         return new Created(system, workRequestId);
     }
@@ -578,6 +605,154 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         });
     }
 
+    // ── Backups ────────────────────────────────────────────────────────────────
+
+    /**
+     * Backs up an ACTIVE or INACTIVE system. It is UPDATING while its data is copied, then goes back to the
+     * state it was in. The backup's work request is also the operation the system is running meanwhile, so a
+     * delete cancels it as it does any other.
+     */
+    public synchronized MysqlBackupsService.Created createBackup(Map<String, Object> details) {
+        StoredMysqlDbSystem system = mutable(MysqlRequests.requireString(details, "dbSystemId"), null,
+                "ACTIVE", "INACTIVE");
+        MysqlBackupsService.Created created = backups.create(system, details);
+        if (!realMode()) {
+            return created;
+        }
+        system.setWorkRequestId(created.workRequestId());
+        system.setLifecycleState("UPDATING");
+        touch(system);
+        systems.put(system.getId(), system);
+        StoredMysqlBackup backup = created.backup();
+        lifecycle.execute(() -> takeBackup(system, backup));
+        return created;
+    }
+
+    private void takeBackup(StoredMysqlDbSystem system, StoredMysqlBackup backup) {
+        String tenancyId = system.getTenancyId();
+        String region = system.getRegion();
+        String workRequestId = backup.getWorkRequestId();
+        long bytes = 0;
+        String failure = "The DB system was deleted before the backup was taken";
+        boolean running = "ACTIVE".equals(backup.getSourceState());
+        boolean paused = false;
+        boolean wanted;
+        synchronized (this) {
+            wanted = owned(tenancyId, region, system.getId(), workRequestId).isPresent();
+        }
+        if (wanted) {
+            try {
+                bytes = containers.backup(system, backup.getVolumeName(), running);
+                failure = null;
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Backup {0} of DB system {1} failed", backup.getId(), system.getId());
+                failure = "The data could not be copied: " + e.getMessage();
+            }
+            paused = running && containers.isPaused(system);
+        }
+        synchronized (this) {
+            Optional<StoredMysqlDbSystem> current = owned(tenancyId, region, system.getId(), workRequestId);
+            if (current.isPresent()) {
+                endBackupOf(current.get(), backup);
+                if (paused) {
+                    LOG.warnv("DB system {0} is still paused after its backup; restarting it", system.getId());
+                    restart(current.get());
+                }
+            } else if (findIn(tenancyId, region, system.getId()).isEmpty()) {
+                purgeQuietly(system);
+            } else if (failure == null) {
+                failure = "The DB system was deleted while the backup was being taken";
+            }
+            finishBackup(backup, bytes, failure);
+        }
+    }
+
+    /** Puts the system back in the state its backup found it in. */
+    private void endBackupOf(StoredMysqlDbSystem system, StoredMysqlBackup backup) {
+        system.setWorkRequestId(null);
+        system.setLifecycleState(backup.getSourceState());
+        touch(system);
+        saveIn(system);
+    }
+
+    private void finishBackup(StoredMysqlBackup backup, long bytes, String failure) {
+        partitions.runAs(backup.getTenancyId(), backup.getRegion(), () -> {
+            if (!backups.finishCreate(backup.getId(), bytes, failure)) {
+                removeBackupQuietly(backup);
+            }
+        });
+    }
+
+    /** Deletes a backup. Its data goes once the restores queued before the delete have read it. */
+    public synchronized String deleteBackup(String backupId, String ifMatch) {
+        String workRequestId = backups.delete(backupId, ifMatch);
+        if (realMode()) {
+            queueBackupRemoval(backups.getBackup(backupId));
+        }
+        return workRequestId;
+    }
+
+    private void queueBackupRemoval(StoredMysqlBackup backup) {
+        lifecycle.execute(() -> {
+            String failure = null;
+            try {
+                if (backup.getVolumeName() != null) {
+                    containers.removeBackup(backup.getVolumeName());
+                }
+            } catch (RuntimeException e) {
+                failure = "The backup's data could not be removed: " + e.getMessage();
+            }
+            String error = failure;
+            partitions.runAs(backup.getTenancyId(), backup.getRegion(),
+                    () -> backups.finishDelete(backup.getId(), error));
+        });
+    }
+
+    /**
+     * After a restart of the emulator, fails the backups it interrupted, since half a copy is no use, and
+     * finishes the work requests of the ones it had only just settled. A system that was being backed up goes
+     * back to the state it was in.
+     */
+    private void settleInterruptedBackups() {
+        for (StoredMysqlBackup backup : backups.allBackups()) {
+            switch (backup.getLifecycleState()) {
+                case "CREATING" -> {
+                    owned(backup.getTenancyId(), backup.getRegion(), backup.getDbSystemId(), backup.getWorkRequestId())
+                            .ifPresent(system -> endBackupOf(system, backup));
+                    lifecycle.execute(() -> finishBackup(backup, 0, INTERRUPTED));
+                }
+                case "ACTIVE", "FAILED", "DELETED" -> {
+                    if (backup.getWorkRequestId() != null) {
+                        partitions.runAs(backup.getTenancyId(), backup.getRegion(),
+                                () -> backups.finishWorkRequest(backup));
+                    }
+                }
+                default -> LOG.debugv("Backup {0} is {1}", backup.getId(), backup.getLifecycleState());
+            }
+        }
+    }
+
+    /** Finishes the deletions a restart interrupted, once no container of an interrupted restore is left. */
+    private void resumeBackupDeletions() {
+        backups.allBackups().stream().filter(backup -> "DELETING".equals(backup.getLifecycleState()))
+                .forEach(this::queueBackupRemoval);
+    }
+
+    /** Removes the data of a backup that a reset forgot while a restore was reading it. */
+    private synchronized void removeIfForgotten(StoredMysqlBackup backup) {
+        if (!backups.holds(backup.getVolumeName())) {
+            removeBackupQuietly(backup);
+        }
+    }
+
+    private void removeBackupQuietly(StoredMysqlBackup backup) {
+        try {
+            containers.removeBackup(backup.getVolumeName());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not remove the data of backup {0}: {1}", backup.getId(), e.getMessage());
+        }
+    }
+
     // ── Runtime actions ────────────────────────────────────────────────────────
     //
     // Every mutation holds the service lock from its state check until its step is queued, so a
@@ -748,7 +923,22 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
      * password means the data volume is expected to exist already.
      */
     private void launchStart(StoredMysqlDbSystem system, String adminPassword, String targetState) {
+        launchStart(system, adminPassword, null, targetState);
+    }
+
+    /** Like the other, filling the data volume from {@code backup} first unless it is null. */
+    private void launchStart(StoredMysqlDbSystem system, String adminPassword, StoredMysqlBackup backup,
+                             String targetState) {
         runAsync(system, current -> {
+            if (backup != null) {
+                try {
+                    containers.restore(current, backup.getVolumeName());
+                } catch (RuntimeException e) {
+                    return () -> fail(current, "The backup could not be restored: " + e.getMessage());
+                } finally {
+                    removeIfForgotten(backup);
+                }
+            }
             try {
                 containers.stop(current);
                 containers.start(current, adminPassword);
@@ -877,6 +1067,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
      * system comes back ACTIVE as it was.
      */
     void restartPersistedSystems() {
+        settleInterruptedBackups();
         for (StoredMysqlDbSystem system : allSystems()) {
             if (system.getWorkRequestId() != null) {
                 switch (system.getLifecycleState()) {
@@ -892,11 +1083,17 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                 }
             }
             if (Set.of("ACTIVE", "UPDATING").contains(system.getLifecycleState())) {
-                system.setLifecycleState("UPDATING");
-                saveIn(system);
-                launchStart(system, null, "ACTIVE");
+                restart(system);
             }
         }
+        resumeBackupDeletions();
+    }
+
+    /** Brings back the container of a system on the data it has, for no operation of a client. */
+    private void restart(StoredMysqlDbSystem system) {
+        system.setLifecycleState("UPDATING");
+        saveIn(system);
+        launchStart(system, null, "ACTIVE");
     }
 
     private void stopQuietly(StoredMysqlDbSystem system) {
@@ -937,15 +1134,38 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
 
     // ── Request details ────────────────────────────────────────────────────────
 
-    /** Only a fresh DB system is emulated: a source other than NONE is rejected. */
-    private static void requireSource(Map<String, Object> source) {
+    /** The backup a create restores, or null for an empty DB system. The other sources are rejected. */
+    private StoredMysqlBackup sourceBackup(Map<String, Object> source) {
         if (source == null) {
-            return;
+            return null;
         }
         String sourceType = MysqlRequests.requireString(source, "sourceType");
-        if (!"NONE".equals(sourceType)) {
-            throw OciException.invalidParameter("Unsupported source.sourceType: " + sourceType
-                    + "; floci-oci only creates empty DB systems");
+        return switch (sourceType) {
+            case "NONE" -> null;
+            case "BACKUP" -> backups.requireRestorable(MysqlRequests.requireString(source, "backupId"));
+            default -> throw OciException.invalidParameter("Unsupported source.sourceType: " + sourceType
+                    + "; floci-oci creates DB systems from NONE or BACKUP");
+        };
+    }
+
+    private static void requireRestorable(StoredMysqlBackup backup, MysqlCatalog.Shape shape, String version,
+                                          int storage) {
+        if (MysqlCatalog.FREE_SHAPE.equals(shape.name())) {
+            throw OciException.invalidParameter("Backup " + backup.getId() + " is of a " + backup.getShapeName()
+                    + " DB system and cannot be restored to an Always Free one");
+        }
+        if (MysqlCatalog.isOlder(version, backup.getMysqlVersion())) {
+            throw OciException.invalidParameter("Backup " + backup.getId() + " is of MySQL "
+                    + backup.getMysqlVersion() + " and cannot be restored to the older " + version);
+        }
+        if (MysqlCatalog.skipsLongTermSupport(backup.getMysqlVersion(), version)) {
+            throw OciException.invalidParameter("Backup " + backup.getId() + " is of MySQL "
+                    + backup.getMysqlVersion() + " and cannot be restored to " + version
+                    + " without an upgrade to a long-term-support version in between");
+        }
+        if (storage < backup.getDataStorageSizeInGBs()) {
+            throw OciException.invalidParameter("dataStorageSizeInGBs must be at least "
+                    + backup.getDataStorageSizeInGBs() + ", the storage of backup " + backup.getId());
         }
     }
 

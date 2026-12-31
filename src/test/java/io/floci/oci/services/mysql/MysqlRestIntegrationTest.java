@@ -275,4 +275,75 @@ class MysqlRestIntegrationTest {
             .when().get("/20190415/dbSystems")
             .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
     }
+
+    @Test
+    void aBackupIsCreatedListedUpdatedMovedRestoredAndDeleted() {
+        String system = create("it-backup").path("id");
+        Response created = given().contentType("application/json")
+                .body(Map.of("dbSystemId", system, "displayName", "it-nightly", "backupType", "FULL"))
+            .when().post("/20190415/backups")
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .header("etag", notNullValue())
+                .header("opc-work-request-id", notNullValue())
+                .body("id", startsWith("ocid1.mysqlbackup.oc1.iad."))
+                .body("lifecycleState", equalTo("ACTIVE"))
+                .body("lifecycleDetails", notNullValue())
+                .body("backupType", equalTo("FULL"))
+                .body("creationType", equalTo("MANUAL"))
+                .body("dbSystemId", equalTo(system))
+                .body("dbSystemSnapshot.subnetId", equalTo(network.subnetId()))
+                .body("$", not(hasKey("volumeName")))
+                .extract().response();
+        String backup = created.path("id");
+        String path = "/20190415/backups/" + backup;
+        given().when().get("/20190415/workRequests/" + created.header("opc-work-request-id"))
+            .then().statusCode(200)
+                .body("operationType", equalTo("CREATE_BACKUP"))
+                .body("resources[0].entityUri", equalTo(path));
+
+        given().queryParam("compartmentId", compartment).queryParam("dbSystemId", system)
+            .when().get("/20190415/backups")
+            .then().statusCode(200)
+                .body("size()", equalTo(1))
+                .body("[0].id", equalTo(backup))
+                .body("[0].dbSystemSnapshotSummary.displayName", equalTo("it-backup"))
+                .body("[0]", not(hasKey("dbSystemSnapshot")));
+        given().contentType("application/json").header("if-match", created.header("etag"))
+                .body(Map.of("description", "before the release"))
+            .when().put(path)
+            .then().statusCode(200)
+                .header("etag", not(equalTo(created.header("etag"))))
+                .body("description", equalTo("before the release"));
+
+        Map<String, Object> restore = createDetails("it-restored");
+        restore.remove("adminUsername");
+        restore.remove("adminPassword");
+        restore.put("source", Map.of("sourceType", "BACKUP", "backupId", backup));
+        given().contentType("application/json").body(restore)
+            .when().post("/20190415/dbSystems")
+            .then().statusCode(200)
+                .body("source.sourceType", equalTo("BACKUP"))
+                .body("source.backupId", equalTo(backup));
+
+        given().contentType("application/json").body(Map.of("compartmentId", compartment))
+            .when().post(path + "/actions/changeCompartment")
+            .then().statusCode(202).header("opc-work-request-id", notNullValue());
+        given().when().delete(path)
+            .then().statusCode(202).header("opc-work-request-id", notNullValue());
+        given().when().get(path)
+            .then().statusCode(200).body("lifecycleState", equalTo("DELETED"));
+    }
+
+    @Test
+    void backupErrorsHaveTheOciShape() {
+        given().when().get("/20190415/backups/ocid1.mysqlbackup.oc1.iad.missing")
+            .then().statusCode(404)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().when().get("/20190415/backups")
+            .then().statusCode(400)
+                .header("opc-request-id", notNullValue())
+                .body("code", equalTo("MissingParameter"));
+    }
 }

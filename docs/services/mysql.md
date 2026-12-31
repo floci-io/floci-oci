@@ -1,7 +1,7 @@
 # MySQL HeatWave
 
 OCI MySQL HeatWave DB systems, API version `20190415` (SDK package `mysql`, clients
-`DbSystemClient`, `MysqlaasClient` and `WorkRequestsClient`, CLI `oci mysql`). Each DB system is
+`DbSystemClient`, `DbBackupsClient`, `MysqlaasClient` and `WorkRequestsClient`, CLI `oci mysql`). Each DB system is
 backed by a real MySQL container, so the endpoint `GetDbSystem` returns is one an application can
 connect to with the admin user it was created with. Real OCI serves the API on
 `mysql.{region}.ocp.{domain}`; floci-oci serves it on port 4599 with the other services.
@@ -12,6 +12,7 @@ connect to with the admin user it was created with. Real OCI serves the API on
 |---|---|
 | DB systems | `CreateDbSystem`, `GetDbSystem`, `ListDbSystems`, `UpdateDbSystem`, `DeleteDbSystem` |
 | Runtime | `StartDbSystem`, `StopDbSystem`, `RestartDbSystem` |
+| Backups | `CreateBackup`, `GetBackup`, `ListBackups`, `UpdateBackup`, `DeleteBackup`, `ChangeBackupCompartment`; restore through `CreateDbSystem` with `source.sourceType` `BACKUP` |
 | Catalog | `ListShapes`, `ListVersions` |
 | Configurations | `CreateConfiguration`, `GetConfiguration`, `ListConfigurations`, `UpdateConfiguration`, `DeleteConfiguration` |
 | Work requests | `GetWorkRequest`, `ListWorkRequests`, `ListWorkRequestErrors`, `ListWorkRequestLogs`, `CancelWorkRequest` |
@@ -50,6 +51,32 @@ connect to with the admin user it was created with. Real OCI serves the API on
 - **Mock mode** (`FLOCI_OCI_SERVICES_MYSQL_MOCK=true`) starts nothing: DB systems become
   `ACTIVE` at once, with an endpoint nothing listens on, and the admin credentials are optional.
 
+## Backups
+
+- **Create.** An `ACTIVE` or `INACTIVE` DB system can be backed up. Its data volume is copied to a volume
+  of its own (`floci-oci-mysql-backup-<id>`), and the DB system is `UPDATING` until the copy is done, then
+  goes back to the state it was in. A running server is paused for the copy, not stopped: clients
+  wait, usually for a second or two, and keep their connections. The backup is what InnoDB recovers to at that
+  moment; other storage engines, such as MyISAM, have no such guarantee.
+- **Restore.** `CreateDbSystem` with `source` `{"sourceType": "BACKUP", "backupId": "..."}` starts the new DB
+  system on a copy of that data. As in
+  [Oracle's guide](https://docs.oracle.com/en-us/iaas/mysql-database/doc/restoring-from-backup.html), it keeps
+  the administrator credentials, the version and the storage size of the original. `adminUsername` and
+  `adminPassword` are not needed and are ignored. A higher `mysqlVersion` and a larger
+  `dataStorageSizeInGBs` are accepted. An older version, one that
+  [skips 8.4](https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html) (8.0 to 9), a smaller size, or an
+  Always Free shape is `400 InvalidParameter`, and so is a backup taken in mock mode, which has no data.
+- **Delete** removes the copy, whatever `prune-volumes-on-delete` says, and the backup stays readable as `DELETED`. Deleting the DB system
+  keeps its backups. In `memory` storage mode they end with the emulator.
+- **Defaults** are the documented ones: `INCREMENTAL`, 365 days of retention (1 to 365), soft delete
+  `ENABLED`, a display name of `mysqlbackup<timestamp>`. Every backup holds all the data whatever its type,
+  so deleting one never affects another, and `backupSizeInGBs` is the size of the whole copy.
+- **Not acted on.** Retention and soft delete are stored, but no backup expires. The backup policy
+  and `deletionPolicy.finalBackup` take no backup.
+- A DB system deleted while it is being backed up leaves the backup `FAILED`, and so does a restart of floci-oci.
+- An Always Free DB system cannot be backed up manually (`400 InvalidParameter`; the code is inferred).
+- **Mock mode** records the backup as `ACTIVE` at once. It holds no data.
+
 ## Wire notes
 
 - Every list returns a bare JSON array (`[]DbSystemSummary`, `[]ShapeSummary`,
@@ -66,7 +93,9 @@ connect to with the admin user it was created with. Real OCI serves the API on
   Update, delete, start, stop and restart answer `202` with only `opc-work-request-id`. The SDKs
   record no status codes; these follow the other floci-oci services with work requests.
 - `adminUsername` and `adminPassword` never appear in a response, as in the SDK model.
-- `source` is always `{"sourceType": "NONE"}`.
+- `source` is `{"sourceType": "NONE"}`, or the backup the DB system was created from.
+- `CreateBackup` answers `200` with the Backup, `etag` and `opc-work-request-id`; `UpdateBackup` answers `200` with
+  the Backup and has no work request, as in the SDK.
 - `subnetId` and `nsgIds` must exist in Networking, otherwise
   `400 RelatedResourceNotAuthorizedOrNotFound`. Nothing is attached to a real network.
 
@@ -120,9 +149,10 @@ These defaults are floci-oci's own; no Oracle source in the reference corpus sta
 
 ## Not emulated
 
-Backups and restore, HeatWave clusters, read replicas, channels, blue-green deployments,
-maintenance events and DB system status reports. Creating a DB system from a source other than
-`NONE` answers `400 InvalidParameter`. `isHighlyAvailable` is recorded; there is one server either
+Automatic and final backups, copying a backup to another region, validating, preparing and exporting one,
+point-in-time recovery, HeatWave clusters, read replicas, channels, blue-green deployments, maintenance
+events and DB system status reports. Creating a DB system from a source other than `NONE` or `BACKUP`
+answers `400 InvalidParameter`. `isHighlyAvailable` is recorded; there is one server either
 way.
 
 ## Quickstart
@@ -141,4 +171,9 @@ oci mysql db-system create $E --compartment-id "$TENANCY" --shape-name MySQL.2 \
 # Where to connect
 oci mysql db-system get $E --db-system-id <dbSystemId> --query 'data.endpoints[0]'
 mysql -h 127.0.0.1 -P <port> -u admin_user -p
+
+# Back it up, then create a second DB system from the backup
+oci mysql backup create $E --db-system-id <dbSystemId> --wait-for-state SUCCEEDED
+oci mysql db-system create $E --compartment-id "$TENANCY" --shape-name MySQL.2 --subnet-id <subnetId> \
+  --source '{"sourceType": "BACKUP", "backupId": "<backupId>"}' --wait-for-state SUCCEEDED
 ```

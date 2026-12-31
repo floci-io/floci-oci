@@ -26,6 +26,7 @@ public class StoredMysqlDbSystem {
     private String shapeName;
     private String mysqlVersion;
     private String configurationId;
+    private Map<String, Object> source;
     private Map<String, Object> backupPolicy;
     private Integer dataStorageSizeInGBs;
     private Map<String, Object> dataStorage;
@@ -75,8 +76,7 @@ public class StoredMysqlDbSystem {
         wire.put("shapeName", shapeName);
         wire.put("mysqlVersion", mysqlVersion);
         wire.put("backupPolicy", backupPolicy);
-        // Only a fresh DB system is emulated; Terraform reads a missing source as NONE as well.
-        wire.put("source", Map.of("sourceType", "NONE"));
+        wire.put("source", source != null ? source : Map.of("sourceType", "NONE"));
         wire.put("configurationId", configurationId);
         wire.put("dataStorageSizeInGBs", dataStorageSizeInGBs);
         wire.put("dataStorage", dataStorage);
@@ -131,6 +131,41 @@ public class StoredMysqlDbSystem {
         wire.put("freeformTags", freeformTags != null ? freeformTags : Map.of());
         wire.put("definedTags", definedTags != null ? definedTags : Map.of());
         wire.put("systemTags", Map.of());
+        return wire;
+    }
+
+    /** The DbSystemSnapshot a backup keeps: the system as it is when the backup is taken. */
+    public Map<String, Object> toSnapshotWire() {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("id", id);
+        wire.put("displayName", displayName);
+        putIfPresent(wire, "description", description);
+        wire.put("compartmentId", compartmentId);
+        wire.put("subnetId", subnetId);
+        wire.put("nsgIds", nsgIds != null ? nsgIds : List.of());
+        wire.put("isHighlyAvailable", Boolean.TRUE.equals(highlyAvailable));
+        putIfPresent(wire, "availabilityDomain", availabilityDomain);
+        wire.put("faultDomain", faultDomain);
+        wire.put("shapeName", shapeName);
+        wire.put("mysqlVersion", mysqlVersion);
+        putIfPresent(wire, "adminUsername", adminUsername);
+        wire.put("backupPolicy", backupPolicy);
+        wire.put("configurationId", configurationId);
+        wire.put("dataStorageSizeInGBs", dataStorageSizeInGBs);
+        wire.put("dataStorage", dataStorage);
+        putIfPresent(wire, "hostnameLabel", hostnameLabel);
+        putIfPresent(wire, "ipAddress", ipAddress);
+        wire.put("port", port);
+        wire.put("portX", portX);
+        wire.put("endpoints", endpoints());
+        wire.put("maintenance", maintenance);
+        wire.put("deletionPolicy", deletionPolicy);
+        wire.put("crashRecovery", crashRecovery);
+        wire.put("databaseManagement", databaseManagement);
+        wire.put("secureConnections", secureConnections);
+        wire.put("freeformTags", freeformTags != null ? freeformTags : Map.of());
+        wire.put("definedTags", definedTags != null ? definedTags : Map.of());
+        wire.put("region", region);
         return wire;
     }
 
@@ -258,6 +293,14 @@ public class StoredMysqlDbSystem {
 
     public void setConfigurationId(String configurationId) {
         this.configurationId = configurationId;
+    }
+
+    public Map<String, Object> getSource() {
+        return source;
+    }
+
+    public void setSource(Map<String, Object> source) {
+        this.source = source;
     }
 
     public Map<String, Object> getBackupPolicy() {

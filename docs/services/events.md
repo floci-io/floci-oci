@@ -65,7 +65,7 @@ A rule receives events from its own compartment and every child compartment.
 | Vaults | `com.oraclecloud.keymanagementservice.createvault`, `changevaultcompartment`, `schedulevaultdeletion` and `cancelvaultdeletion`, each with `.begin` and `.end` | Always |
 | Keys | `com.oraclecloud.keymanagementservice.createkey`, `createkeyversion`, `enablekey`, `disablekey`, `schedulekeydeletion` and `cancelkeydeletion`, each with `.begin` and `.end` | Always |
 | PostgreSQL | `com.oraclecloud.postgresql.createdbsystem`, `updatedbsystem`, `deletedbsystem`, `createbackup` and `deletebackup`, each with `.begin` and `.end` | Always |
-| MySQL HeatWave | `com.oraclecloud.mysqlaas.createdbsystem`, `updatedbsystem`, `upgradedbsystem`, `startdbsystem`, `stopdbsystem`, `restartdbsystem` and `deletedbsystem`, each with `.begin` and `.end` | Always |
+| MySQL HeatWave | `com.oraclecloud.mysqlaas.createdbsystem`, `updatedbsystem`, `upgradedbsystem`, `startdbsystem`, `stopdbsystem`, `restartdbsystem`, `deletedbsystem`, `createbackup` and `deletebackup`, each with `.begin` and `.end`, and `updatebackup` | Always |
 | Autonomous Database | `com.oraclecloud.databaseservice.autonomous.database.instance.create`, and `updateautonomousdatabase`, `startautonomousdatabase`, `stopautonomousdatabase`, `restartautonomousdatabase`, `deleteautonomousdatabase`, `changeautonomousdatabasename`, `updateautonomousdatabaseacl` and `updateautonomousdatabaseopenmode`, each with `.begin` and `.end`, and `autonomousdatabaseautoscaleenabled`, `autonomousdatabaseautoscaledisabled` and `generateautonomousdatabasewallet` | Always |
 | NoSQL Database | `com.oraclecloud.nosql.createtable`, `altertable`, `droptable`, `changecompartment`, `createindex` and `dropindex`, each with `.begin` and `.end` | Always |
 
@@ -114,7 +114,8 @@ and `lastModifiedTimestamp` of Oracle's examples are left out. Oracle lists no e
 vault or a key, or for secrets.
 
 A database's `.end` event follows once its container answers, and an operation whose work request fails
-or is canceled has none. Every PostgreSQL operation on a DB system other than create and delete sends
+or is canceled has none, except that a failed MySQL backup ends with `createbackup.end` and the `lifecycleState`
+`FAILED`, as Oracle documents. Moving a MySQL backup has no event. Every PostgreSQL operation on a DB system other than create and delete sends
 `updatedbsystem`, and a new MySQL version sends `upgradedbsystem` instead of `updatedbsystem` (inferred).
 An Autonomous Database update that changes the name, access control list, open mode or auto scaling sends
 their events next to its own (inferred), and its `additionalDetails` hold `cpuCoreCount`,
