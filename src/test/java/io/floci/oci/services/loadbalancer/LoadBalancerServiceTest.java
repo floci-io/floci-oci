@@ -5,10 +5,13 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.NetworkReferences;
 import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
+import io.floci.oci.core.tls.CertificateGenerator.GeneratedCertificate;
 import io.floci.oci.core.workrequest.WorkRequestService;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
+import io.floci.oci.services.loadbalancer.model.StoredCertificate;
 import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import io.floci.oci.testing.MutableClock;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -73,8 +76,17 @@ class LoadBalancerServiceTest {
         }
     };
 
+    private static GeneratedCertificate authority;
+    private static GeneratedCertificate server;
+
     private LoadBalancerService service;
     private WorkRequestService workRequests;
+
+    @BeforeAll
+    static void issueCertificates() {
+        authority = LoadBalancerTestCertificates.authority("lb-ca");
+        server = LoadBalancerTestCertificates.issue("lb-server", authority);
+    }
 
     @BeforeEach
     void setUp() {
@@ -325,7 +337,7 @@ class LoadBalancerServiceTest {
     @Test
     void unemulatedEmbeddedResourcesAreNotImplemented() {
         Map<String, Object> details = createDetails();
-        details.put("certificates", Map.of("cert", Map.of("certificateName", "cert")));
+        details.put("hostnames", Map.of("web", Map.of("name", "web", "hostname", "www.example.com")));
 
         OciException e = assertThrows(OciException.class, () -> service.createLoadBalancer(details));
         assertEquals(501, e.getHttpStatus());
@@ -472,5 +484,174 @@ class LoadBalancerServiceTest {
         }
         assertFalse(service.getBackend(id, "hashed", "10.0.0.8:80").isBackup());
         assertEquals("ROUND_ROBIN", service.getBackendSet(id, "robin").getPolicy());
+    }
+
+    /** A load balancer with backend set {@code bs} and certificate {@code cert}, which has a CA certificate. */
+    private String createLoadBalancerWithCertificate() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("bs"), null);
+        service.createCertificate(id, LoadBalancerTestCertificates.bundle("cert", server,
+                authority.certificatePem()), null);
+        return id;
+    }
+
+    private static Map<String, Object> sslListener(Map<String, Object> ssl) {
+        Map<String, Object> details = listenerDetails("https", "bs", 443);
+        details.put("sslConfiguration", ssl);
+        return details;
+    }
+
+    private Map<String, Object> sslConfiguration(String id) {
+        return service.getLoadBalancer(id).getListeners().get("https").getSslConfiguration();
+    }
+
+    private void assertRefused(int status, String code, Executable change) {
+        OciException e = assertThrows(OciException.class, change);
+        assertEquals(code, e.getCode(), e.getMessage());
+        assertEquals(status, e.getHttpStatus());
+    }
+
+    @Test
+    void certificatesNeverReadBackTheirPrivateKey() {
+        String id = createLoadBalancerWithCertificate();
+
+        StoredCertificate certificate = service.listCertificates(id).getFirst();
+        assertEquals(Map.of("certificateName", "cert", "publicCertificate", server.certificatePem(),
+                "caCertificate", authority.certificatePem()), certificate.toWire());
+        assertEquals(Map.of("cert", certificate.toWire()), service.getLoadBalancer(id).toWire().get("certificates"));
+    }
+
+    /** The acceptance test of the OCI Terraform provider creates a certificate that has only a name. */
+    @Test
+    void aCertificateNeedsOnlyAName() {
+        String id = createLoadBalancer();
+
+        service.createCertificate(id, Map.of("certificateName", "only_a-name1"), null);
+
+        assertEquals("only_a-name1", service.listCertificates(id).getFirst().getCertificateName());
+        assertRefused(400, "MissingParameter", () -> service.createCertificate(id, Map.of(), null));
+        assertRefused(400, "InvalidParameter",
+                () -> service.createCertificate(id, Map.of("certificateName", "with space"), null));
+        assertRefused(409, "Conflict",
+                () -> service.createCertificate(id, Map.of("certificateName", "only_a-name1"), null));
+    }
+
+    @Test
+    void aCertificateThatCannotBeUsedIsRefused() {
+        String id = createLoadBalancer();
+        Map<String, Object> otherKey = LoadBalancerTestCertificates.bundle("cert", server, null);
+        otherKey.put("privateKey", LoadBalancerTestCertificates.issue("other", authority).privateKeyPem());
+        Map<String, Object> badCertificate = LoadBalancerTestCertificates.bundle("cert", server, null);
+        badCertificate.put("publicCertificate", "not a certificate");
+        Map<String, Object> badCa = LoadBalancerTestCertificates.bundle("cert", server, "not a certificate");
+        Map<String, Object> wrongPassphrase = LoadBalancerTestCertificates.bundle("cert", server, null);
+        wrongPassphrase.put("privateKey", LoadBalancerTestCertificates.encrypted(server, "right"));
+        wrongPassphrase.put("passphrase", "wrong");
+
+        for (Map<String, Object> details : List.of(otherKey, badCertificate, badCa, wrongPassphrase)) {
+            assertRefused(400, "InvalidParameter", () -> service.createCertificate(id, details, null));
+        }
+        assertEquals(List.of(), service.listCertificates(id));
+
+        wrongPassphrase.put("passphrase", "right");
+        service.createCertificate(id, wrongPassphrase, null);
+        assertTrue(service.listCertificates(id).getFirst().getPrivateKey().startsWith("-----BEGIN PRIVATE KEY-----"));
+    }
+
+    @Test
+    void aCertificateInUseCannotBeDeleted() {
+        String id = createLoadBalancerWithCertificate();
+        service.createListener(id, sslListener(Map.of("certificateName", "cert")), null);
+
+        assertRefused(409, "Conflict", () -> service.deleteCertificate(id, "cert", null));
+        assertEquals(1, service.listCertificates(id).size());
+
+        service.updateListener(id, "https", listenerDetails("https", "bs", 80), null);
+        assertNull(sslConfiguration(id), "an update without sslConfiguration turns SSL off");
+        String workRequestId = service.deleteCertificate(id, "cert", null);
+        assertEquals("DeleteCertificate", service.getWorkRequest(workRequestId).get("type"));
+        assertEquals(List.of(), service.listCertificates(id));
+        assertRefused(404, "NotAuthorizedOrNotFound", () -> service.deleteCertificate(id, "cert", null));
+    }
+
+    @Test
+    void anSslConfigurationReadsBackWithItsDefaults() {
+        String id = createLoadBalancerWithCertificate();
+
+        service.createListener(id, sslListener(Map.of("certificateName", "cert")), null);
+        assertEquals(Map.of("certificateName", "cert", "protocols", List.of("TLSv1.2"),
+                "cipherSuiteName", "oci-default-ssl-cipher-suite-v1", "verifyPeerCertificate", false,
+                "verifyDepth", 5), sslConfiguration(id));
+
+        Map<String, Object> full = Map.of("certificateName", "cert", "protocols", List.of("TLSv1.3", "TLSv1.2"),
+                "cipherSuiteName", "oci-tls-12-13-ssl-cipher-suite-v3", "verifyPeerCertificate", true,
+                "verifyDepth", 2, "serverOrderPreference", "ENABLED", "hasSessionResumption", true);
+        service.updateListener(id, "https", sslListener(full), null);
+        assertEquals(full, sslConfiguration(id));
+    }
+
+    @Test
+    void anSslConfigurationThatCannotBeServedIsRefused() {
+        String id = createLoadBalancerWithCertificate();
+        service.createCertificate(id, Map.of("certificateName", "public", "publicCertificate",
+                server.certificatePem()), null);
+        service.createCertificate(id, LoadBalancerTestCertificates.bundle("no-ca", server, null), null);
+
+        assertRefused(400, "MissingParameter", () -> service.createListener(id, sslListener(Map.of()), null));
+        List<Map<String, Object>> invalid = List.of(
+                Map.of("certificateName", "missing"),
+                Map.of("certificateName", "public"),
+                Map.of("certificateName", "no-ca", "verifyPeerCertificate", true),
+                Map.of("certificateName", "cert", "protocols", List.of("SSLv3")),
+                Map.of("certificateName", "cert", "protocols", "TLSv1.2"),
+                Map.of("certificateName", "cert", "cipherSuiteName", "oci-customized-ssl-cipher-suite"),
+                Map.of("certificateName", "cert", "serverOrderPreference", "SOMETIMES"),
+                Map.of("certificateName", "cert", "verifyDepth", -1),
+                Map.of("certificateName", "cert", "protocols", List.of("TLSv1.3"),
+                        "cipherSuiteName", "oci-wider-compatible-ssl-cipher-suite-v1"));
+        for (Map<String, Object> ssl : invalid) {
+            assertRefused(400, "InvalidParameter", () -> service.createListener(id, sslListener(ssl), null));
+        }
+        for (String field : List.of("certificateIds", "trustedCertificateAuthorityIds")) {
+            assertRefused(501, "MethodNotImplemented", () -> service.createListener(id, sslListener(
+                    Map.of("certificateName", "cert", field, List.of("ocid1.certificate.oc1.iad.x"))), null));
+        }
+        assertEquals(Map.of(), service.getLoadBalancer(id).getListeners());
+    }
+
+    @Test
+    void certificatesAreCreatedWithTheLoadBalancerThatUsesThem() {
+        Map<String, Object> details = createDetails();
+        details.put("certificates", Map.of("cert", LoadBalancerTestCertificates.bundle("cert", server, null)));
+        details.put("backendSets", Map.of("bs", backendSetDetails("bs")));
+        details.put("listeners", Map.of("https", sslListener(Map.of("certificateName", "cert"))));
+
+        String id = (String) service.getWorkRequest(service.createLoadBalancer(details)).get("loadBalancerId");
+
+        assertEquals("cert", sslConfiguration(id).get("certificateName"));
+        assertEquals(1, service.listCertificates(id).size());
+    }
+
+    @Test
+    void anHttpListenerWithSslTakesASecureCookie() {
+        String id = createLoadBalancerWithCertificate();
+        Map<String, Object> secure = backendSetDetails("bs");
+        secure.put("lbCookieSessionPersistenceConfiguration", Map.of("isSecure", true));
+        service.updateBackendSet(id, "bs", secure, null);
+
+        service.createListener(id, sslListener(Map.of("certificateName", "cert")), null);
+
+        service.updateBackendSet(id, "bs", secure, null);
+        assertRefused(400, "InvalidParameter",
+                () -> service.updateListener(id, "https", listenerDetails("https", "bs", 80), null));
+    }
+
+    @Test
+    void sslToABackendSetIsNotImplemented() {
+        String id = createLoadBalancerWithCertificate();
+        Map<String, Object> details = backendSetDetails("ssl");
+        details.put("sslConfiguration", Map.of("certificateName", "cert"));
+
+        assertRefused(501, "MethodNotImplemented", () -> service.createBackendSet(id, details, null));
     }
 }

@@ -6,6 +6,7 @@ import io.floci.oci.core.common.OciPage;
 import io.floci.oci.services.identity.CompartmentValidator;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
 import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
+import io.floci.oci.services.loadbalancer.model.StoredCertificate;
 import io.floci.oci.services.loadbalancer.model.StoredLoadBalancer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -37,7 +38,7 @@ import java.util.Map;
 public class LoadBalancerController {
 
     private static final String WORK_REQUEST_ID = "opc-work-request-id";
-    private static final String NOT_EMULATED = "certificates|hostnames|pathRouteSets|routingPolicies|ruleSets|sslCipherSuites";
+    private static final String NOT_EMULATED = "hostnames|pathRouteSets|routingPolicies|ruleSets|sslCipherSuites";
 
     private final LoadBalancerService service;
     private final CompartmentValidator compartments;
@@ -251,6 +252,28 @@ public class LoadBalancerController {
     public Response listListenerRules(@PathParam("loadBalancerId") String loadBalancerId,
                                       @PathParam("listenerName") String listenerName) {
         return Response.ok(service.listListenerRules(loadBalancerId, listenerName)).build();
+    }
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/certificates")
+    public Response listCertificates(@PathParam("loadBalancerId") String loadBalancerId) {
+        return versioned(service.withEtag(loadBalancerId, () -> service.listCertificates(loadBalancerId).stream()
+                .map(StoredCertificate::toWire).toList()));
+    }
+
+    @POST
+    @Path("/loadBalancers/{loadBalancerId}/certificates")
+    public Response createCertificate(@PathParam("loadBalancerId") String loadBalancerId,
+                                      @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.createCertificate(loadBalancerId, body(body), ifMatch));
+    }
+
+    @DELETE
+    @Path("/loadBalancers/{loadBalancerId}/certificates/{certificateName}")
+    public Response deleteCertificate(@PathParam("loadBalancerId") String loadBalancerId,
+                                      @PathParam("certificateName") String certificateName,
+                                      @HeaderParam("if-match") String ifMatch) {
+        return accepted(service.deleteCertificate(loadBalancerId, certificateName, ifMatch));
     }
 
     // ── Health ─────────────────────────────────────────────────────────────────

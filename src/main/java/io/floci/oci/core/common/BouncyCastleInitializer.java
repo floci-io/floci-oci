@@ -5,6 +5,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.jboss.logging.Logger;
 
+import java.security.Provider;
 import java.security.Security;
 
 /**
@@ -31,5 +32,15 @@ public class BouncyCastleInitializer {
     }
 
     public BouncyCastleInitializer() {
+    }
+
+    /**
+     * The provider for encryption and decryption. A native image accepts only the registered instance, which was
+     * verified when the image was built. In Quarkus tests the registered one can come from another class loader and
+     * does not recognise this one's keys, so a new one is used.
+     */
+    public static Provider provider() {
+        return Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) instanceof BouncyCastleProvider registered
+                ? registered : new BouncyCastleProvider();
     }
 }

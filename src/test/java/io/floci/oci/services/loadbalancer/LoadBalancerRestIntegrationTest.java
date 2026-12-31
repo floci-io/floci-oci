@@ -1,5 +1,6 @@
 package io.floci.oci.services.loadbalancer;
 
+import io.floci.oci.core.tls.CertificateGenerator.GeneratedCertificate;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
 import io.quarkus.test.junit.QuarkusTest;
@@ -271,7 +272,7 @@ class LoadBalancerRestIntegrationTest {
     void unemulatedSubResourcesAnswerNotImplemented() {
         String id = create("it-501");
 
-        given().when().get(API + "/loadBalancers/" + id + "/certificates")
+        given().when().get(API + "/loadBalancers/" + id + "/sslCipherSuites")
             .then()
                 .statusCode(501)
                 .header("opc-request-id", notNullValue())
@@ -281,6 +282,45 @@ class LoadBalancerRestIntegrationTest {
             .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
         given().when().delete(API + "/loadBalancers/" + id + "/hostnames/example")
             .then().statusCode(501);
+    }
+
+    @Test
+    void certificatesAreListedAndUsedByAListener() {
+        String id = create("it-certificate");
+        createBackendSet(id, "bs");
+        GeneratedCertificate authority = LoadBalancerTestCertificates.authority("it-ca");
+        GeneratedCertificate server = LoadBalancerTestCertificates.issue("it-server", authority);
+        mutate("POST", "/loadBalancers/" + id + "/certificates",
+                LoadBalancerTestCertificates.bundle("cert", server, authority.certificatePem()));
+        mutate("POST", "/loadBalancers/" + id + "/listeners", Map.of("name", "https", "defaultBackendSetName", "bs",
+                "port", 443, "protocol", "HTTP", "sslConfiguration", Map.of("certificateName", "cert")));
+
+        Response certificates = given().when().get(API + "/loadBalancers/" + id + "/certificates")
+            .then()
+                .statusCode(200)
+                .header("etag", notNullValue())
+                .body("$", hasSize(1))
+                .body("[0].certificateName", equalTo("cert"))
+                .body("[0].publicCertificate", equalTo(server.certificatePem()))
+                .body("[0].caCertificate", equalTo(authority.certificatePem()))
+                .extract().response();
+        Response loadBalancer = given().when().get(API + "/loadBalancers/" + id)
+            .then()
+                .statusCode(200)
+                .body("certificates.cert.publicCertificate", equalTo(server.certificatePem()))
+                .body("listeners.https.sslConfiguration.certificateName", equalTo("cert"))
+                .body("listeners.https.sslConfiguration.protocols", contains("TLSv1.2"))
+                .extract().response();
+        assertFalse(certificates.asString().contains("rivateKey"), "the private key is never returned");
+        assertFalse(loadBalancer.asString().contains("rivateKey"), "the private key is never returned");
+
+        given().when().delete(API + "/loadBalancers/" + id + "/certificates/cert")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+        given().when().delete(API + "/loadBalancers/" + id + "/listeners/https").then().statusCode(204);
+        given().when().delete(API + "/loadBalancers/" + id + "/certificates/cert")
+            .then().statusCode(204).header("opc-work-request-id", notNullValue());
+        given().when().get(API + "/loadBalancers/" + id + "/certificates")
+            .then().statusCode(200).body("$", empty());
     }
 
     @Test
