@@ -81,6 +81,7 @@ nav:
     - Notifications: services/notifications.md
     - Monitoring: services/monitoring.md
     - Logging: services/logging.md
+    - Connector Hub: services/connector-hub.md
     - NoSQL Database: services/nosql.md
     - Container Engine (OKE): services/containerengine.md
     - Container Registry (OCIR): services/artifacts.md

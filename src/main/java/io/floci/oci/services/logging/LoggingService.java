@@ -34,8 +34,11 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 import java.util.stream.Stream;
 
 /**
@@ -379,7 +382,7 @@ public class LoggingService implements CompartmentUsage, ServiceLogs {
         if (!(b.get("logEntryBatches") instanceof List<?> batches) || batches.isEmpty()) {
             throw OciException.missingParameter("logEntryBatches is required");
         }
-        String ingested = Instant.now().toString();
+        String ingested = nextIngestedTime(logId);
         List<Map<String, Object>> accepted = new ArrayList<>();
         for (Object rawBatch : batches) {
             Map<String, Object> batch = cast(rawBatch);
@@ -434,8 +437,8 @@ public class LoggingService implements CompartmentUsage, ServiceLogs {
             return;
         }
         // Copy on write: search reads the stored list without this lock, so it is replaced, never changed.
-        List<Map<String, Object>> rows = new ArrayList<>(
-                entries.get(logId).map(StoredLogEntries::getEntries).orElse(List.of()));
+        Optional<StoredLogEntries> before = entries.get(logId);
+        List<Map<String, Object>> rows = new ArrayList<>(before.map(StoredLogEntries::getEntries).orElse(List.of()));
         long last = rows.isEmpty() ? Long.MIN_VALUE : datetime(rows.getLast());
         boolean inOrder = true;
         for (Map<String, Object> row : accepted) {
@@ -455,7 +458,19 @@ public class LoggingService implements CompartmentUsage, ServiceLogs {
         StoredLogEntries stored = new StoredLogEntries();
         stored.setLogId(logId);
         stored.setEntries(rows);
+        stored.setLastIngested(accepted.isEmpty() ? before.map(StoredLogEntries::getLastIngested).orElse(null)
+                : ingestedTime(accepted.getLast()));
         entries.put(logId, stored);
+    }
+
+    /**
+     * The time to store new entries of a log with, always later than the one of its last entries: a connector takes
+     * it as its place in the log, so two calls cannot share it when the clock has not moved.
+     */
+    private String nextIngestedTime(String logId) {
+        Instant now = Instant.now();
+        return entries.get(logId).map(StoredLogEntries::getLastIngested).map(Instant::parse)
+                .filter(last -> !now.isAfter(last)).map(last -> last.plusNanos(1)).orElse(now).toString();
     }
 
     private static long datetime(Map<String, Object> row) {
@@ -475,8 +490,8 @@ public class LoggingService implements CompartmentUsage, ServiceLogs {
             return;
         }
         try {
-            String ingested = Instant.now().toString();
             for (StoredLoggingResource log : serviceLogs(service, category, resource)) {
+                String ingested = nextIngestedTime(log.getId());
                 append(log, written.stream()
                         .map(e -> row(log, UUID.randomUUID().toString(), e.type(), e.source(), e.subject(), e.time(),
                                 ingested, e.data()))
@@ -513,6 +528,71 @@ public class LoggingService implements CompartmentUsage, ServiceLogs {
             }
         }
         return data;
+    }
+
+    // ── Connector source ───────────────────────────────────────────────────────
+
+    /** An entry as {@link #search} sees it, the log it is in, and when it was stored in epoch nanoseconds. */
+    public record Ingested(String logId, long at, Map<String, Object> row) {
+    }
+
+    /**
+     * The entries of the logs of a connector's {@code LogSource} stored after {@code after}, each log's oldest first.
+     * The time an entry was stored orders them, not its own {@code time}, which a client may set to the past.
+     *
+     * @param after gives the epoch nanoseconds to read a log from, by the log's OCID
+     * @param limit how many entries to read of each log; the last call to store entries is read whole all the same
+     */
+    public List<Ingested> ingestedAfter(String compartmentId, String logGroupId, String logId,
+                                        ToLongFunction<String> after, int limit) {
+        if (logId != null) {
+            resource("log", logId);
+        }
+        if (logGroupId != null) {
+            getLogGroup(logGroupId);
+        }
+        List<Ingested> ingested = new ArrayList<>();
+        for (StoredLoggingResource log : resources.scan(k -> true)) {
+            if (!"log".equals(log.getKind()) || !compartmentId.equals(log.getCompartmentId())
+                    || (logGroupId != null && !logGroupId.equals(log.getLogGroupId()))
+                    || (logId != null && !logId.equals(log.getId()))) {
+                continue;
+            }
+            StoredLogEntries stored = entries.get(log.getId()).orElse(null);
+            long from = after.applyAsLong(log.getId());
+            if (stored == null || (stored.getLastIngested() != null && nanos(stored.getLastIngested()) <= from)) {
+                continue;
+            }
+            List<Ingested> unread = stored.getEntries().stream()
+                    .map(row -> new Ingested(log.getId(), nanos(ingestedTime(row)), row))
+                    .filter(entry -> entry.at() > from)
+                    .sorted(Comparator.comparingLong(Ingested::at))
+                    .toList();
+            int end = Math.min(limit, unread.size());
+            while (end > 0 && end < unread.size() && unread.get(end).at() == unread.get(end - 1).at()) {
+                end++;
+            }
+            ingested.addAll(unread.subList(0, end));
+        }
+        return ingested;
+    }
+
+    /**
+     * Compiles the condition of a connector's log filter, which takes the row of an {@link Ingested} entry.
+     *
+     * @throws OciException {@code 400 InvalidParameter} when it is not a valid expression
+     */
+    public static Predicate<Map<String, Object>> condition(String text) {
+        return LogQuery.condition(text);
+    }
+
+    private static String ingestedTime(Map<String, Object> row) {
+        return (String) cast(cast(row.get("logContent")).get("oracle")).get("ingestedtime");
+    }
+
+    private static long nanos(String time) {
+        Instant instant = Instant.parse(time);
+        return Math.addExact(Math.multiplyExact(instant.getEpochSecond(), 1_000_000_000L), instant.getNano());
     }
 
     // ── Search ─────────────────────────────────────────────────────────────────

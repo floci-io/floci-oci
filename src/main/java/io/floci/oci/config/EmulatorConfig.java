@@ -221,6 +221,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         IntegrationServiceConfig integration();
 
+        ConnectorHubServiceConfig connectorhub();
+
         EventsServiceConfig events();
 
         NotificationsServiceConfig notifications();
@@ -519,6 +521,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         interface IntegrationServiceConfig {
             @WithDefault("true")
             boolean enabled();
+        }
+
+        interface ConnectorHubServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+
+            /** How often connectors look for new data in their sources. */
+            @WithDefault("1")
+            long pollIntervalSeconds();
+
+            /** How long a batch waits for more data when its target sets no batch time. */
+            @WithDefault("5")
+            long defaultBatchTimeSeconds();
         }
 
         interface RedisServiceConfig {

@@ -6,6 +6,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.logging.model.StoredLogEntries;
 import io.floci.oci.services.logging.model.StoredLoggingResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ class LoggingServiceTest {
     private static final String TENANCY = "ocid1.tenancy.oc1..logtest";
     private static final String COMPARTMENT = "ocid1.compartment.oc1..logtest";
 
+    private final InMemoryStorage<String, StoredLogEntries> stored = new InMemoryStorage<>();
     private LoggingService service;
     private WorkRequestService workRequests;
 
@@ -37,7 +39,7 @@ class LoggingServiceTest {
         lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
         lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
-        service = new LoggingService(new InMemoryStorage<>(), new InMemoryStorage<>(), workRequests, config, null,
+        service = new LoggingService(new InMemoryStorage<>(), stored, workRequests, config, null,
                 null, CoreJackson.jsonMapper());
     }
 
@@ -81,6 +83,45 @@ class LoggingServiceTest {
     private List<Map<String, Object>> search(String query) {
         return service.search(Map.of("timeStart", Instant.now().minus(1, ChronoUnit.HOURS).toString(),
                 "timeEnd", Instant.now().plus(1, ChronoUnit.MINUTES).toString(), "searchQuery", query));
+    }
+
+    private List<String> ingestedAfter(String logId, long after, int limit) {
+        return service.ingestedAfter(COMPARTMENT, null, logId, id -> after, limit).stream()
+                .map(entry -> String.valueOf(data(entry.row()))).toList();
+    }
+
+    private static Object data(Map<String, Object> row) {
+        return ((Map<?, ?>) row.get("logContent")).get("data");
+    }
+
+    /** The clock is behind the last entries, which is what a second call at the same instant sees too. */
+    @Test
+    void entriesAreAlwaysStoredLaterThanTheOnesBefore() {
+        String logId = log(group("app"), "app");
+        put(logId, Instant.now(), "a");
+        Instant ahead = Instant.now().plus(1, ChronoUnit.HOURS);
+        StoredLogEntries first = stored.get(logId).orElseThrow();
+        first.setLastIngested(ahead.toString());
+        stored.put(logId, first);
+
+        put(logId, Instant.now(), "b");
+        put(logId, Instant.now(), "c");
+
+        long delivered = ahead.getEpochSecond() * 1_000_000_000L + ahead.getNano();
+        assertEquals(List.of("b", "c"), ingestedAfter(logId, delivered, 10));
+        assertEquals(List.of("c"), ingestedAfter(logId, delivered + 1, 10));
+    }
+
+    @Test
+    void aConnectorReadEndsWithAWholeCall() {
+        String logId = log(group("app"), "app");
+        put(logId, Instant.now(), "a", "b");
+        put(logId, Instant.now(), "c", "d");
+        put(logId, Instant.now(), "e");
+
+        assertEquals(List.of("a", "b"), ingestedAfter(logId, 0, 2));
+        assertEquals(List.of("a", "b", "c", "d"), ingestedAfter(logId, 0, 3));
+        assertEquals(List.of("a", "b", "c", "d", "e"), ingestedAfter(logId, 0, 5));
     }
 
     @Test

@@ -230,4 +230,8 @@ floci-oci:
       enabled: true
     integration:
       enabled: true
+    connectorhub:
+      enabled: true
+      poll-interval-seconds: 1       # how often connectors look for new data in their sources
+      default-batch-time-seconds: 5  # how long a batch waits for more data when its target sets no batch time
 

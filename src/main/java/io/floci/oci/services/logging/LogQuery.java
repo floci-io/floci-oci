@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -67,6 +68,14 @@ final class LogQuery {
         }
         Parser parser = new Parser(tokenize(text), text);
         return parser.query();
+    }
+
+    /** A {@code where} expression on its own, as the log filter of a connector has it. */
+    static Predicate<Map<String, Object>> condition(String text) {
+        Parser parser = new Parser(tokenize(text), text);
+        Expr condition = parser.expr();
+        parser.requireEnd();
+        return row -> truthy(condition.eval(row));
     }
 
     // ── Tokens ─────────────────────────────────────────────────────────────────
@@ -497,10 +506,14 @@ final class LogQuery {
             while (accept("|")) {
                 pipes.add(pipe());
             }
+            requireEnd();
+            return new Parsed(scopes, pipes);
+        }
+
+        private void requireEnd() {
             if (peek().kind() != Kind.END) {
                 throw invalid("unexpected '" + peek().text() + "'", text);
             }
-            return new Parsed(scopes, pipes);
         }
 
         private Pipe pipe() {

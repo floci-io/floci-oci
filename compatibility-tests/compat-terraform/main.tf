@@ -774,6 +774,30 @@ output "integration_listed_url" {
   value = one(data.oci_integration_integration_instances.tf_integrations.integration_instances).instance_url
 }
 
+# ── Connector Hub ───────────────────────────────────────────────────────────
+
+resource "oci_sch_service_connector" "tf_connector" {
+  compartment_id = var.tenancy_ocid
+  display_name   = "tf-compat-connector"
+  source {
+    kind      = "streaming"
+    stream_id = oci_streaming_stream.tf_stream.id
+    cursor {
+      kind = "TRIM_HORIZON"
+    }
+  }
+  target {
+    kind                      = "objectStorage"
+    bucket                    = oci_objectstorage_bucket.tf_bucket.name
+    object_name_prefix        = "stream"
+    batch_rollover_time_in_ms = 60000
+  }
+}
+
+output "connector_state" {
+  value = oci_sch_service_connector.tf_connector.state
+}
+
 # ── Container Registry (OCIR) ───────────────────────────────────────────────
 
 resource "oci_artifacts_container_configuration" "tf_container_configuration" {
