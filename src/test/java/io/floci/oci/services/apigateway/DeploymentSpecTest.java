@@ -85,30 +85,22 @@ class DeploymentSpecTest {
                         "dynamicAuthentication", Map.of("selectionSource", Map.of())),
                 "routes", List.of(Map.of("path", "/a",
                         "backend", Map.of("type", "HTTP_BACKEND", "url", "http://example"),
-                        "requestPolicies", Map.of("headerTransformations", Map.of(),
+                        "requestPolicies", Map.of("responseCacheLookup", Map.of("type", "SIMPLE_LOOKUP_POLICY"),
                                 "authorization", Map.of("type", "AUTHENTICATION_ONLY"))))));
 
         assertEquals(List.of("requestPolicies.dynamicAuthentication",
-                "routes[0].requestPolicies.headerTransformations"), spec.unenforcedPolicies());
+                "routes[0].requestPolicies.responseCacheLookup"), spec.unenforcedPolicies());
         assertEquals(JWT_POLICY, spec.authentication());
         assertEquals("AUTHENTICATION_ONLY", spec.routes().getFirst().authorization().get("type"));
     }
 
     @Test
-    void anOauth2FailurePolicyAndHeaderFiltersAreListedAsUnenforced() {
+    void anOauth2FailurePolicyIsListedAsUnenforced() {
         Map<String, Object> oauth2 = Map.of("type", "TOKEN_AUTHENTICATION",
                 "validationPolicy", Map.of("type", "REMOTE_JWKS", "uri", "https://issuer.example/jwks"),
                 "validationFailurePolicy", Map.of("type", "OAUTH2"));
         assertEquals(List.of("requestPolicies.authentication.validationFailurePolicy"),
                 DeploymentSpec.parse(Map.of("requestPolicies", Map.of("authentication", oauth2))).unenforcedPolicies());
-
-        Map<String, Object> modify = Map.of("type", "CUSTOM_AUTHENTICATION", "functionId", "ocid1.fnfunc.oc1..x",
-                "validationFailurePolicy", Map.of("type", "MODIFY_RESPONSE", "responseCode", "418",
-                        "responseHeaderTransformations", Map.of("setHeaders", Map.of("items", List.of()),
-                                "filterHeaders", Map.of("type", "BLOCK"))));
-        assertEquals(List.of("requestPolicies.authentication.validationFailurePolicy"
-                        + ".responseHeaderTransformations.filterHeaders"),
-                DeploymentSpec.parse(Map.of("requestPolicies", Map.of("authentication", modify))).unenforcedPolicies());
     }
 
     private static String code(Map<String, Object> authentication) {
@@ -166,6 +158,26 @@ class DeploymentSpecTest {
         assertEquals("InvalidParameter", assertThrows(OciException.class, () -> DeploymentSpec.parse(Map.of(
                 "routes", List.of(Map.of("path", "/a", "backend", Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200),
                         "requestPolicies", Map.of("authorization", Map.of("type", "EVERYONE"))))))).getCode());
+    }
+
+    @Test
+    void anInvalidPolicyFailsTheRequestThatSetsItButNotTheStoredDeployment() {
+        Map<String, Object> backend = Map.of("type", "STOCK_RESPONSE_BACKEND", "status", 200);
+        Map<String, Object> validations = Map.of("headerValidations", Map.of("headers", List.of(Map.of("name", "X-A",
+                "required", true))));
+        Map<String, Object> specification = Map.of(
+                "requestPolicies", Map.of("rateLimiting", Map.of("rateKey", "CLIENT_IP", "rateInRequestsPerSecond", 0)),
+                "routes", List.of(
+                        Map.of("path", "/invalid", "backend", backend, "requestPolicies",
+                                Map.of("headerValidations", Map.of("headers", List.of(Map.of("required", true))))),
+                        Map.of("path", "/valid", "backend", backend, "requestPolicies", validations)));
+
+        assertThrows(OciException.class, () -> DeploymentSpec.parse(specification));
+
+        DeploymentSpec stored = DeploymentSpec.stored(specification);
+        assertNull(stored.rateLimit());
+        assertSame(RoutePolicies.NONE, stored.routes().getFirst().policies());
+        assertNotEquals(RoutePolicies.NONE, stored.routes().getLast().policies());
     }
 
     @Test

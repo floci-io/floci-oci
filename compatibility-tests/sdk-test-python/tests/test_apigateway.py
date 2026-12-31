@@ -1,5 +1,6 @@
 """API Gateway gateways, deployments and the data plane, validated through the real oci Python SDK."""
 
+import urllib.error
 import urllib.request
 
 import oci
@@ -21,6 +22,30 @@ def deployments(sdk_config):
 @pytest.fixture(scope="module")
 def work_requests(sdk_config):
     return oci.apigateway.WorkRequestsClient(sdk_config, service_endpoint=ENDPOINT)
+
+
+def guarded_route():
+    """A route that needs a header and renames one of its answer's."""
+    models = oci.apigateway.models
+    return models.ApiSpecificationRoute(
+        path="/guarded",
+        methods=["GET"],
+        backend=models.StockResponseBackend(
+            status=200, body="in", headers=[models.HeaderFieldSpecification(name="X-Old", value="1")]
+        ),
+        request_policies=models.ApiSpecificationRouteRequestPolicies(
+            header_validations=models.HeaderValidationRequestPolicy(
+                headers=[models.HeaderValidationItem(name="X-Username", required=True)]
+            )
+        ),
+        response_policies=models.ApiSpecificationRouteResponsePolicies(
+            header_transformations=models.HeaderTransformationPolicy(
+                rename_headers=models.RenameHeaderPolicy(
+                    items=[models.RenameHeaderPolicyItem(_from="X-Old", to="X-New")]
+                )
+            )
+        ),
+    )
 
 
 def test_gateway_and_deployment_lifecycle(gateways, deployments, work_requests, network):
@@ -50,7 +75,8 @@ def test_gateway_and_deployment_lifecycle(gateways, deployments, work_requests, 
                     path="/hello",
                     methods=["GET"],
                     backend=oci.apigateway.models.StockResponseBackend(status=200, body="hello from python"),
-                )
+                ),
+                guarded_route(),
             ]
         )
         deployment = deployments.create_deployment(
@@ -78,6 +104,15 @@ def test_gateway_and_deployment_lifecycle(gateways, deployments, work_requests, 
         with urllib.request.urlopen(request, timeout=10) as answer:
             assert answer.status == 200
             assert answer.read().decode("utf-8") == "hello from python"
+
+        guarded = urllib.request.Request(ENDPOINT + "/py/guarded", headers={"Host": gateway.hostname})
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(guarded, timeout=10)
+        assert refused.value.code == 400
+        guarded.add_header("X-Username", "ana")
+        with urllib.request.urlopen(guarded, timeout=10) as answer:
+            assert answer.headers["X-New"] == "1"
+            assert answer.headers["X-Old"] is None
     finally:
         if deployment is not None:
             deployments.delete_deployment(deployment.id)

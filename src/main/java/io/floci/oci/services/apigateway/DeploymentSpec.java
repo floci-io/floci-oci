@@ -1,6 +1,7 @@
 package io.floci.oci.services.apigateway;
 
 import io.floci.oci.core.common.OciException;
+import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -11,12 +12,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * A typed view of a deployment's ApiSpecification (oci-go-sdk/apigateway ApiSpecification): the
- * routes the data plane matches and the CORS policies it enforces. The specification itself is
- * stored and returned as sent; this view only checks what routing and authentication need (see
- * {@link AuthPolicyChecks}) and lists the policies floci-oci keeps without enforcing.
+ * routes the data plane matches and the policies it enforces. The specification itself is
+ * stored and returned as sent; this view only checks what the data plane needs (see
+ * {@link AuthPolicyChecks} and {@link RoutePolicies}) and lists the policies floci-oci keeps without enforcing.
  *
  * <p>Route paths follow the RFC 6570 subset the API Gateway docs describe: literal segments,
  * {@code {name}} for one segment and {@code {name*}} as the last segment for the rest of the path.
@@ -24,6 +26,8 @@ import java.util.Set;
  * parameter beats a wildcard (inferred).
  */
 final class DeploymentSpec {
+
+    private static final Logger LOG = Logger.getLogger(DeploymentSpec.class);
 
     static final String HTTP_BACKEND = "HTTP_BACKEND";
     static final String ORACLE_FUNCTIONS_BACKEND = "ORACLE_FUNCTIONS_BACKEND";
@@ -47,7 +51,7 @@ final class DeploymentSpec {
      * @param authorization the route's {@code requestPolicies.authorization}, or null
      */
     record Route(int index, String path, List<Segment> segments, Set<String> methods, Map<String, Object> backend,
-                 Map<String, Object> cors, Map<String, Object> authorization) {
+                 Map<String, Object> cors, Map<String, Object> authorization, RoutePolicies policies) {
 
         boolean allows(String method) {
             return methods.contains("ANY") || methods.contains(method.toUpperCase(Locale.ROOT));
@@ -56,6 +60,10 @@ final class DeploymentSpec {
         String backendType() {
             return (String) backend.get("type");
         }
+    }
+
+    /** The deployment's {@code rateLimiting}: for each client address, or for all of them together. */
+    record RateLimit(boolean perClient, int perSecond) {
     }
 
     /** The route a request matched and the path parameters it captured. */
@@ -77,20 +85,24 @@ final class DeploymentSpec {
     };
 
     /** The deployment-wide request policies floci-oci enforces. */
-    private static final Set<String> ENFORCED_REQUEST_POLICIES = Set.of("cors", "authentication");
+    private static final Set<String> ENFORCED_REQUEST_POLICIES = Set.of("cors", "authentication", "rateLimiting");
     /** The route request policies floci-oci enforces. */
-    private static final Set<String> ENFORCED_ROUTE_POLICIES = Set.of("cors", "authorization");
+    private static final Set<String> ENFORCED_ROUTE_POLICIES = Set.of("cors", "authorization",
+            "headerValidations", "queryParameterValidations", "bodyValidation", "headerTransformations",
+            "queryParameterTransformations");
 
     private final List<Route> routes;
     private final Map<String, Object> cors;
     private final Map<String, Object> authentication;
+    private final RateLimit rateLimit;
     private final List<String> unenforcedPolicies;
 
     private DeploymentSpec(List<Route> routes, Map<String, Object> cors, Map<String, Object> authentication,
-                           List<String> unenforcedPolicies) {
+                           RateLimit rateLimit, List<String> unenforcedPolicies) {
         this.routes = routes;
         this.cors = cors;
         this.authentication = authentication;
+        this.rateLimit = rateLimit;
         this.unenforcedPolicies = unenforcedPolicies;
     }
 
@@ -100,6 +112,18 @@ final class DeploymentSpec {
      * oci-go-sdk marks mandatory is a 400.
      */
     static DeploymentSpec parse(Map<String, Object> specification) {
+        return parse(specification, false);
+    }
+
+    /**
+     * The view of a specification that is already stored. An earlier release kept rate limits, validations and
+     * transformations without checking them, so an invalid one is not enforced instead of failing every request.
+     */
+    static DeploymentSpec stored(Map<String, Object> specification) {
+        return parse(specification, true);
+    }
+
+    private static DeploymentSpec parse(Map<String, Object> specification, boolean stored) {
         if (specification == null) {
             throw OciException.missingParameter("Missing required parameter: specification");
         }
@@ -108,10 +132,13 @@ final class DeploymentSpec {
                 "specification.requestPolicies");
         Map<String, Object> cors = null;
         Map<String, Object> authentication = null;
+        RateLimit rateLimit = null;
         if (requestPolicies != null) {
             cors = cors(requestPolicies.get("cors"), "specification.requestPolicies.cors");
             authentication = AuthPolicyChecks.authentication(requestPolicies.get("authentication"),
                     "specification.requestPolicies.authentication", unenforced);
+            rateLimit = enforceable(() -> rateLimit(requestPolicies.get("rateLimiting"),
+                    "specification.requestPolicies.rateLimiting"), null, stored);
             requestPolicies.forEach((name, value) -> {
                 if (!ENFORCED_REQUEST_POLICIES.contains(name) && value != null) {
                     unenforced.add("requestPolicies." + name);
@@ -126,10 +153,10 @@ final class DeploymentSpec {
         if (raw != null) {
             for (int i = 0; i < raw.size(); i++) {
                 routes.add(route(i, ApiGatewayRequests.object(raw.get(i), "specification.routes[" + i + "]"),
-                        unenforced));
+                        unenforced, stored));
             }
         }
-        return new DeploymentSpec(List.copyOf(routes), cors, authentication, List.copyOf(unenforced));
+        return new DeploymentSpec(List.copyOf(routes), cors, authentication, rateLimit, List.copyOf(unenforced));
     }
 
     List<Route> routes() {
@@ -144,6 +171,11 @@ final class DeploymentSpec {
     /** The deployment's {@code requestPolicies.authentication}, or null. */
     Map<String, Object> authentication() {
         return authentication;
+    }
+
+    /** The deployment's {@code requestPolicies.rateLimiting}, or null. */
+    RateLimit rateLimit() {
+        return rateLimit;
     }
 
     /** The policies the specification sets that floci-oci stores without enforcing, by their path. */
@@ -209,7 +241,7 @@ final class DeploymentSpec {
         return segments;
     }
 
-    private static Route route(int index, Map<String, Object> route, Set<String> unenforced) {
+    private static Route route(int index, Map<String, Object> route, Set<String> unenforced, boolean stored) {
         String name = "specification.routes[" + index + "]";
         Object path = route.get("path");
         if (!(path instanceof String routePath) || routePath.isBlank()) {
@@ -252,13 +284,29 @@ final class DeploymentSpec {
                 }
             });
         }
-        if (hasEntries(route.get("responsePolicies"))) {
-            unenforced.add("routes[" + index + "].responsePolicies");
+        Map<String, Object> responsePolicies = ApiGatewayRequests.object(route.get("responsePolicies"),
+                name + ".responsePolicies");
+        if (responsePolicies != null && responsePolicies.get("responseCacheStore") != null) {
+            unenforced.add("routes[" + index + "].responsePolicies.responseCacheStore");
         }
         if (hasEntries(route.get("loggingPolicies"))) {
             unenforced.add("routes[" + index + "].loggingPolicies");
         }
-        return new Route(index, routePath, segments, Set.copyOf(methods), backend, cors, authorization);
+        return new Route(index, routePath, segments, Set.copyOf(methods), backend, cors, authorization,
+                enforceable(() -> RoutePolicies.parse(requestPolicies, responsePolicies, name), RoutePolicies.NONE,
+                        stored));
+    }
+
+    private static <T> T enforceable(Supplier<T> policy, T none, boolean stored) {
+        try {
+            return policy.get();
+        } catch (OciException e) {
+            if (!stored) {
+                throw e;
+            }
+            LOG.warnv("API Gateway does not enforce an invalid stored policy: {0}", e.getMessage());
+            return none;
+        }
     }
 
     private static List<Segment> pattern(String path, String name) {
@@ -326,6 +374,23 @@ final class DeploymentSpec {
             throw OciException.missingParameter("Missing required parameter: " + name + ".allowedOrigins");
         }
         return cors;
+    }
+
+    private static RateLimit rateLimit(Object value, String name) {
+        Map<String, Object> policy = ApiGatewayRequests.object(value, name);
+        if (policy == null) {
+            return null;
+        }
+        String key = ApiGatewayRequests.string(policy, "rateKey");
+        if (key == null || policy.get("rateInRequestsPerSecond") == null) {
+            throw OciException.missingParameter("Missing required parameter: " + name
+                    + (key == null ? ".rateKey" : ".rateInRequestsPerSecond"));
+        }
+        ApiGatewayRequests.requireEnum(key, Set.of("CLIENT_IP", "TOTAL"), name + ".rateKey");
+        if (!(policy.get("rateInRequestsPerSecond") instanceof Integer perSecond) || perSecond < 1) {
+            throw OciException.invalidParameter(name + ".rateInRequestsPerSecond must be a positive integer");
+        }
+        return new RateLimit("CLIENT_IP".equals(key), perSecond);
     }
 
     private static boolean hasEntries(Object value) {

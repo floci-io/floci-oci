@@ -212,20 +212,12 @@ final class AuthPolicyChecks {
         if (failure == null) {
             return;
         }
-        String unenforcedName = "requestPolicies.authentication.validationFailurePolicy";
         if (!MODIFY_RESPONSE.equals(requireType(failure, policyName, FAILURE_POLICY_TYPES))) {
-            unenforced.add(unenforcedName);
+            unenforced.add("requestPolicies.authentication.validationFailurePolicy");
             return;
         }
-        Map<String, Object> headers = ApiGatewayRequests.object(failure.get("responseHeaderTransformations"),
+        Transformation.responseHeaders(failure.get("responseHeaderTransformations"),
                 policyName + ".responseHeaderTransformations");
-        if (headers != null) {
-            for (String transformation : List.of("renameHeaders", "filterHeaders")) {
-                if (headers.get(transformation) != null) {
-                    unenforced.add(unenforcedName + ".responseHeaderTransformations." + transformation);
-                }
-            }
-        }
     }
 
     private static String requireType(Map<String, Object> policy, String name, Set<String> allowed) {

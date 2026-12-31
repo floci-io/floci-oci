@@ -34,6 +34,15 @@ final class ApiGatewayRequests {
         return text.isBlank() ? null : text;
     }
 
+    /** The boolean {@code key} of {@code body}, false when it is not set. */
+    static boolean flag(Map<String, Object> body, String key, String name) {
+        Object value = body.get(key);
+        if (value != null && !(value instanceof Boolean)) {
+            throw OciException.invalidParameter(name + "." + key + " must be a boolean");
+        }
+        return Boolean.TRUE.equals(value);
+    }
+
     static String requireString(Map<String, Object> body, String key) {
         String value = string(body, key);
         if (value == null) {

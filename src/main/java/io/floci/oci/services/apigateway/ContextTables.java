@@ -3,10 +3,13 @@ package io.floci.oci.services.apigateway;
 import jakarta.ws.rs.core.HttpHeaders;
 
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,14 +59,58 @@ record ContextTables(Map<String, String> path, String rawQuery, HttpHeaders head
      * the empty string when the table does not hold it, as the docs say.
      */
     String substitute(String template) {
+        return substitute(template, UnaryOperator.identity(), UnaryOperator.identity());
+    }
+
+    /**
+     * Like {@link #substitute(String)}, as one value of a query string: path and query values are already encoded as
+     * they arrived, but a path may hold the {@code &} and {@code +} that mean something else in a query. The text
+     * around them and every other value are not encoded.
+     */
+    String substituteEncoded(String template) {
+        return substitute(template, ContextTables::encode, path -> path.replace("&", "%26").replace("+", "%2B"));
+    }
+
+    private String substitute(String template, UnaryOperator<String> plainText, UnaryOperator<String> pathText) {
         Matcher m = VARIABLE.matcher(template);
         StringBuilder result = new StringBuilder();
+        int end = 0;
         while (m.find()) {
+            result.append(plainText.apply(template.substring(end, m.start())));
             List<String> found = values(m.group(1), m.group(2));
-            m.appendReplacement(result, Matcher.quoteReplacement(found.isEmpty() ? "" : found.getFirst()));
+            String value = found.isEmpty() ? "" : found.getFirst();
+            result.append(switch (m.group(1)) {
+                case "request.query" -> value;
+                case "request.path" -> pathText.apply(value);
+                default -> plainText.apply(value);
+            });
+            end = m.end();
         }
-        m.appendTail(result);
-        return result.toString();
+        return result.append(plainText.apply(template.substring(end))).toString();
+    }
+
+    /** The query string by decoded parameter name, with the values as they arrived; null for one without {@code =}. */
+    Map<String, List<String>> queryParameters() {
+        Map<String, List<String>> parameters = new LinkedHashMap<>();
+        if (rawQuery != null && !rawQuery.isEmpty()) {
+            for (String pair : rawQuery.split("&")) {
+                int equals = pair.indexOf('=');
+                parameters.computeIfAbsent(decode(equals < 0 ? pair : pair.substring(0, equals)),
+                        name -> new ArrayList<>()).add(equals < 0 ? null : pair.substring(equals + 1));
+            }
+        }
+        return parameters;
+    }
+
+    /** The query string with {@code transformation} applied, or null when nothing is left of it. */
+    String transformedQuery(Transformation transformation) {
+        if (transformation.isEmpty()) {
+            return rawQuery;
+        }
+        List<String> pairs = new ArrayList<>();
+        transformation.apply(queryParameters(), this::substituteEncoded).forEach((name, values) -> values.forEach(
+                value -> pairs.add(value == null ? encode(name) : encode(name) + "=" + value)));
+        return pairs.isEmpty() ? null : String.join("&", pairs);
     }
 
     /**
@@ -98,6 +145,10 @@ record ContextTables(Map<String, String> path, String rawQuery, HttpHeaders head
             }
         }
         return found;
+    }
+
+    private static String encode(String text) {
+        return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static String decode(String text) {
