@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -28,6 +29,7 @@ public record StoredVolumeAttachment(String id, String instanceId, String volume
                 lifecycleState, timeCreated, workRequestId);
     }
 
+    @JsonIgnore
     public boolean isLive() {
         return "ATTACHING".equals(lifecycleState) || "ATTACHED".equals(lifecycleState)
                 || "DETACHING".equals(lifecycleState);

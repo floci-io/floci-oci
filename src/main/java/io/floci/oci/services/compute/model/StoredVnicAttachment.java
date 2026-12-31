@@ -1,5 +1,6 @@
 package io.floci.oci.services.compute.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -21,6 +22,7 @@ public record StoredVnicAttachment(String id, String instanceId, String compartm
                 displayName, nicIndex, lifecycleState, timeCreated);
     }
 
+    @JsonIgnore
     public boolean isLive() {
         return "ATTACHING".equals(lifecycleState) || "ATTACHED".equals(lifecycleState);
     }
