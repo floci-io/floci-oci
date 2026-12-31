@@ -332,6 +332,71 @@ class ObjectStorageRestIntegrationTest {
         assertContentHeaders("/n/" + NS + "/b/" + bucket + "/o/report.pdf");
     }
 
+    private static final Map<String, String> OVERRIDES = Map.of(
+            "httpResponseContentDisposition", "attachment; filename=\"other name.pdf\"",
+            "httpResponseCacheControl", "no-store",
+            "httpResponseContentType", "application/pdf",
+            "httpResponseContentLanguage", "es",
+            "httpResponseContentEncoding", "identity",
+            "httpResponseExpires", "Thu, 01 Dec 2033 16:00:00 GMT");
+
+    private static final Map<String, String> OVERRIDDEN_HEADERS = Map.of(
+            "Content-Disposition", "attachment; filename=\"other name.pdf\"",
+            "Cache-Control", "no-store",
+            "Content-Type", "application/pdf",
+            "Content-Language", "es",
+            "Content-Encoding", "identity",
+            "Expires", "Thu, 01 Dec 2033 16:00:00 GMT");
+
+    @Test
+    void getObject_responseHeaderOverrides_replaceTheHeadersOfThatResponse() {
+        String bucket = uniqueBucket("it-overrides");
+        createBucket(bucket);
+        String accessUri = given()
+                .contentType("application/json")
+                .body(Map.of("name", "share", "accessType", "ObjectRead",
+                        "timeExpires", "2999-01-01T00:00:00Z", "objectName", "report.pdf"))
+            .when().post("/n/" + NS + "/b/" + bucket + "/p")
+            .then().statusCode(200).extract().path("accessUri");
+        String object = "/n/" + NS + "/b/" + bucket + "/o/report.pdf";
+        given().contentType("text/plain").headers(CONTENT_HEADERS).body("pdf")
+            .when().put(object)
+            .then().statusCode(200);
+
+        for (String path : List.of(object, accessUri)) {
+            Response response = given().queryParams(OVERRIDES).when().get(path);
+            response.then().statusCode(200).headers(OVERRIDDEN_HEADERS).body(equalTo("pdf"));
+            for (String header : OVERRIDDEN_HEADERS.keySet()) {
+                assertEquals(1, response.headers().getValues(header).size(), header);
+            }
+            given().queryParams(OVERRIDES).header("Range", "bytes=0-0").when().get(path)
+                .then().statusCode(206).headers(OVERRIDDEN_HEADERS).body(equalTo("p"));
+            given().queryParam("httpResponseCacheControl", "no-store").queryParam("httpResponseContentLanguage", "")
+                .when().get(path)
+                .then().statusCode(200).header("Cache-Control", "no-store")
+                .header("Content-Language", "pt-BR").header("Expires", nullValue());
+        }
+        assertContentHeaders(object);
+    }
+
+    @Test
+    void getObject_overrideThatCannotBeAHeader_isRefused() {
+        String bucket = uniqueBucket("it-overrides-bad");
+        createBucket(bucket);
+        String object = "/n/" + NS + "/b/" + bucket + "/o/a.txt";
+        given().contentType("text/plain").body("a").when().put(object).then().statusCode(200);
+
+        for (Map<String, String> bad : List.of(Map.of("httpResponseContentDisposition", "a\r\nX-Other: b"),
+                Map.of("httpResponseContentType", "nonsense"),
+                Map.of("httpResponseContentType", "application/pdf\r"),
+                Map.of("httpResponseContentType", "application/pdf\u0000"),
+                Map.of("httpResponseContentType", "application/pdf\u007f"))) {
+            given().queryParams(bad).when().get(object)
+                .then().statusCode(400).body("code", equalTo("InvalidParameter"))
+                .header("opc-request-id", notNullValue());
+        }
+    }
+
     @Test
     void getObject_range_isSatisfiedRefusedOrMalformed() {
         String bucket = uniqueBucket("it-range");

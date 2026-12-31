@@ -23,6 +23,7 @@ import io.floci.oci.services.objectstorage.model.StoredPar;
 import io.floci.oci.services.objectstorage.model.StoredReplicationPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BeanParam;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HEAD;
@@ -215,12 +216,13 @@ public class ObjectStorageController {
                               @QueryParam("versionId") String versionId,
                               @HeaderParam("Range") String range,
                               @HeaderParam("if-match") String ifMatch,
-                              @HeaderParam("if-none-match") String ifNoneMatch) {
+                              @HeaderParam("if-none-match") String ifNoneMatch,
+                              @BeanParam ResponseHeaderOverrides overrides) {
         StoredOsObject o = service.getObject(namespaceName, bucketName, objectName, versionId);
         if (ifMatch != null) {
             Etags.checkIfMatch(ifMatch, o.getEtag());
         }
-        return objectResponse(o, range, true);
+        return overrides.applyTo(objectResponse(o, range, true));
     }
 
     @HEAD
