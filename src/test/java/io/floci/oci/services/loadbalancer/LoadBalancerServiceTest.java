@@ -17,10 +17,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -653,5 +655,119 @@ class LoadBalancerServiceTest {
         details.put("sslConfiguration", Map.of("certificateName", "cert"));
 
         assertRefused(501, "MethodNotImplemented", () -> service.createBackendSet(id, details, null));
+    }
+
+    // ── Rule sets ──────────────────────────────────────────────────────────────
+
+    private static Map<String, Object> ruleSet(String name, Object... rules) {
+        return Map.of("name", name, "items", List.of(rules));
+    }
+
+    private static Map<String, Object> addHeader(String header) {
+        return Map.of("action", "ADD_HTTP_REQUEST_HEADER", "header", header, "value", "x");
+    }
+
+    private static Map<String, Object> redirect(String path) {
+        return Map.of("action", "REDIRECT", "redirectUri", Map.of("protocol", "HTTPS"), "conditions",
+                List.of(Map.of("attributeName", "PATH", "attributeValue", path, "operator", "EXACT_MATCH")));
+    }
+
+    private static Map<String, Object> methods(String... methods) {
+        return Map.of("action", "CONTROL_ACCESS_USING_HTTP_METHODS", "allowedMethods", List.of(methods));
+    }
+
+    private static Map<String, Object> withRuleSets(String protocol, String... names) {
+        return Map.of("name", "l", "defaultBackendSetName", "bs", "port", 80, "protocol", protocol,
+                "ruleSetNames", List.of(names));
+    }
+
+    @Test
+    void aRuleSetComesWithTheLoadBalancerThatUsesIt() {
+        Map<String, Object> details = createDetails();
+        details.put("backendSets", Map.of("bs", backendSetDetails("bs")));
+        details.put("ruleSets", Map.of("rs", Map.of("items", List.of(methods("GET")))));
+        details.put("listeners", Map.of("l", withRuleSets("HTTP", "rs")));
+
+        String id = (String) service.getWorkRequest(service.createLoadBalancer(details)).get("loadBalancerId");
+
+        assertEquals(List.of(Map.of("ruleSetName", "rs", "rule", Map.of("action", "CONTROL_ACCESS_USING_HTTP_METHODS",
+                "allowedMethods", List.of("GET"), "statusCode", 405))), service.listListenerRules(id, "l"));
+    }
+
+    @Test
+    void aListenerHasToFitItsRuleSets() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("bs"), null);
+        service.createRuleSet(id, ruleSet("get", methods("GET"), redirect("/a")), null);
+        service.createRuleSet(id, ruleSet("post", methods("POST")), null);
+        service.createRuleSet(id, ruleSet("path", redirect("/a")), null);
+
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id, withRuleSets("HTTP", "none"), null));
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id, withRuleSets("TCP", "get"), null));
+        assertRefused(400, "InvalidParameter",
+                () -> service.createListener(id, withRuleSets("HTTP", "get", "get"), null));
+        assertRefused(400, "InvalidParameter",
+                () -> service.createListener(id, withRuleSets("HTTP", "get", "post"), null));
+        assertRefused(400, "InvalidParameter",
+                () -> service.createListener(id, withRuleSets("HTTP", "get", "path"), null));
+
+        service.updateRuleSet(id, "path", Map.of("items", List.of(redirect("/b"))), null);
+        service.createListener(id, withRuleSets("HTTP", "get", "path"), null);
+        assertRefused(400, "InvalidParameter",
+                () -> service.updateRuleSet(id, "path", Map.of("items", List.of(redirect("/a"))), null));
+        assertEquals(List.of("get", "path"), service.getLoadBalancer(id).getListeners().get("l").getRuleSetNames());
+    }
+
+    @Test
+    void aRuleSetHasUpTo20RulesAndALoadBalancer50() {
+        String id = createLoadBalancer();
+        Object[] twenty = IntStream.range(0, 20).mapToObj(i -> addHeader("h" + i)).toArray();
+        assertRefused(400, "LimitExceeded", () -> service.createRuleSet(id, Map.of("name", "a", "items",
+                Collections.nCopies(21, addHeader("h"))), null));
+        service.createRuleSet(id, ruleSet("a", twenty), null);
+        service.createRuleSet(id, ruleSet("b", twenty), null);
+
+        assertRefused(400, "LimitExceeded", () -> service.createRuleSet(id, ruleSet("c", twenty), null));
+        assertRefused(409, "Conflict", () -> service.createRuleSet(id, ruleSet("a"), null));
+        assertEquals(2, service.listRuleSets(id).size());
+    }
+
+    @Test
+    void invalidRulesAreRefused() {
+        String id = createLoadBalancer();
+        Map<String, Object> ip = Map.of("attributeName", "SOURCE_IP_ADDRESS", "attributeValue", "10.0.0.0/8");
+        Map<String, Object> path = Map.of("attributeName", "PATH", "attributeValue", "/", "operator", "EXACT_MATCH");
+        List<Map<String, Object>> invalid = List.of(
+                Map.of("action", "DENY"),
+                Map.of("action", "ADD_HTTP_REQUEST_HEADER", "header", "a b", "value", "x"),
+                Map.of("action", "ADD_HTTP_REQUEST_HEADER", "header", "a", "value", "$x"),
+                Map.of("action", "ADD_HTTP_RESPONSE_HEADER", "header", "a", "value", "{host}"),
+                Map.of("action", "ADD_HTTP_RESPONSE_HEADER", "header", "a", "value", "x\r\nb: y"),
+                Map.of("action", "EXTEND_HTTP_REQUEST_HEADER_VALUE", "header", "a"),
+                Map.of("action", "ALLOW", "conditions", List.of(ip, ip)),
+                Map.of("action", "ALLOW", "conditions", List.of(path)),
+                Map.of("action", "ALLOW", "conditions", List.of(Map.of("attributeName", "SOURCE_IP_ADDRESS",
+                        "attributeValue", "10.0.0.1"))),
+                Map.of("action", "ALLOW", "conditions", List.of(Map.of("attributeName", "SOURCE_IP_ADDRESS",
+                        "attributeValue", "10.0.0.0/33"))),
+                methods("GET", "FETCH"),
+                Map.of("action", "REDIRECT", "conditions", List.of(ip), "redirectUri", Map.of()),
+                Map.of("action", "REDIRECT", "conditions", List.of(path), "redirectUri", Map.of(), "responseCode", 200),
+                Map.of("action", "REDIRECT", "conditions", List.of(path), "redirectUri", Map.of("host", "{HOST}")),
+                Map.of("action", "REDIRECT", "conditions", List.of(path), "redirectUri", Map.of("path", "new")),
+                Map.of("action", "REDIRECT", "conditions", List.of(path), "redirectUri", Map.of("query", "?a={b")),
+                Map.of("action", "REDIRECT", "conditions", List.of(path), "redirectUri", Map.of("protocol", "ftp")),
+                Map.of("action", "HTTP_HEADER", "httpLargeHeaderSizeInKB", 12),
+                Map.of("action", "IP_BASED_MAX_CONNECTIONS"),
+                Map.of("action", "IP_BASED_MAX_CONNECTIONS", "defaultMaxConnections", 0));
+        for (Map<String, Object> rule : invalid) {
+            assertRefused(400, "InvalidParameter", () -> service.createRuleSet(id, ruleSet("rs", rule), null));
+        }
+        for (String attribute : List.of("SOURCE_VCN_ID", "SOURCE_VCN_IP_ADDRESS")) {
+            assertRefused(501, "MethodNotImplemented", () -> service.createRuleSet(id, ruleSet("rs", Map.of("action",
+                    "ALLOW", "conditions", List.of(Map.of("attributeName", attribute, "attributeValue", "x")))), null));
+        }
+        assertRefused(400, "MissingParameter", () -> service.createRuleSet(id, Map.of("name", "rs"), null));
+        assertEquals(List.of(), service.listRuleSets(id));
     }
 }

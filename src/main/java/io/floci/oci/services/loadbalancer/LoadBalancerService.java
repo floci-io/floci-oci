@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
  * backends, and to the {@link LoadBalancerHealthChecker}, whose results the health operations
  * report. In mock mode nothing listens and health reads UNKNOWN.
  *
- * <p>Hostnames, path route sets, rule sets, routing policies and custom SSL cipher suites are not
+ * <p>Hostnames, path route sets, routing policies and custom SSL cipher suites are not
  * emulated, and neither is TLS to backend sets: requests that need them answer 501
  * MethodNotImplemented.
  */
@@ -78,7 +78,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     private static final Set<String> SORT_ORDERS = Set.of("ASC", "DESC");
     /** Embedded maps of CreateLoadBalancerDetails whose resources floci-oci does not emulate. */
     private static final List<String> UNSUPPORTED_EMBEDDED = List.of("hostnames", "sslCipherSuites",
-            "pathRouteSets", "ruleSets");
+            "pathRouteSets");
 
     /** HealthChecker defaults for the fields HealthCheckerDetails leaves optional. */
     static final int DEFAULT_HEALTH_PORT = 0;
@@ -267,12 +267,20 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                         "certificates." + entry.getKey())));
             }
         }
+        Map<String, Object> ruleSets = map(details, "ruleSets");
+        if (ruleSets != null) {
+            for (Map.Entry<String, Object> entry : ruleSets.entrySet()) {
+                lb.getRuleSets().put(entry.getKey(), LoadBalancerRuleSets.items(asMap(entry.getValue(),
+                        "ruleSets." + entry.getKey()), "ruleSets." + entry.getKey() + "."));
+            }
+        }
         Map<String, Object> listeners = map(details, "listeners");
         if (listeners != null) {
             for (Map.Entry<String, Object> entry : listeners.entrySet()) {
                 addListener(lb, listener(lb, entry.getKey(), asMap(entry.getValue(), "listeners." + entry.getKey())));
             }
         }
+        LoadBalancerRuleSets.requireFits(lb);
         networkReferences.requireSubnets(subnetIds);
         networkReferences.requireNsgs(nsgIds);
 
@@ -530,6 +538,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 throw OciException.conflict("Listener " + name + " already exists in load balancer " + loadBalancerId);
             }
             addListener(lb, listener(lb, name, details));
+            LoadBalancerRuleSets.requireFits(lb);
         });
     }
 
@@ -540,6 +549,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
             StoredListener updated = listener(lb, listenerName, details);
             lb.getListeners().remove(listenerName);
             addListener(lb, updated);
+            LoadBalancerRuleSets.requireFits(lb);
         });
     }
 
@@ -550,11 +560,80 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         });
     }
 
-    /** ListListenerRules: rule sets are not emulated, so a listener never has rules. */
+    /** ListListenerRules: the rules of the listener's rule sets, each with the name of its set. */
     public synchronized List<Map<String, Object>> listListenerRules(String loadBalancerId, String listenerName) {
-        listener(active(loadBalancerId), listenerName);
-        return List.of();
+        StoredLoadBalancer lb = active(loadBalancerId);
+        List<Map<String, Object>> rules = new ArrayList<>();
+        for (String name : listener(lb, listenerName).getRuleSetNames()) {
+            for (Map<String, Object> rule : lb.getRuleSets().get(name)) {
+                Map<String, Object> summary = new LinkedHashMap<>();
+                summary.put("rule", rule);
+                summary.put("ruleSetName", name);
+                rules.add(summary);
+            }
+        }
+        return rules;
     }
+
+    // ── Rule sets ──────────────────────────────────────────────────────────────
+
+    public synchronized List<Map<String, Object>> listRuleSets(String loadBalancerId) {
+        return active(loadBalancerId).getRuleSets().entrySet().stream()
+                .map(entry -> StoredLoadBalancer.ruleSetWire(entry.getKey(), entry.getValue())).toList();
+    }
+
+    public synchronized Map<String, Object> getRuleSet(String loadBalancerId, String ruleSetName) {
+        return StoredLoadBalancer.ruleSetWire(ruleSetName, ruleSet(active(loadBalancerId), ruleSetName));
+    }
+
+    public String createRuleSet(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String name = requireString(details, "name");
+        List<Map<String, Object>> items = LoadBalancerRuleSets.items(details, "");
+        return mutate(loadBalancerId, ifMatch, "CreateRuleSet", lb -> {
+            if (lb.getRuleSets().putIfAbsent(name, items) != null) {
+                throw OciException.conflict("Rule set " + name + " already exists in load balancer " + loadBalancerId);
+            }
+            LoadBalancerRuleSets.requireFits(lb);
+        });
+    }
+
+    /** Replaces the rules, for every listener that uses the rule set. */
+    public String updateRuleSet(String loadBalancerId, String ruleSetName, Map<String, Object> details,
+                                String ifMatch) {
+        List<Map<String, Object>> items = LoadBalancerRuleSets.items(details, "");
+        return mutate(loadBalancerId, ifMatch, "UpdateRuleSet", lb -> {
+            ruleSet(lb, ruleSetName);
+            lb.getRuleSets().put(ruleSetName, items);
+            LoadBalancerRuleSets.requireFits(lb);
+        });
+    }
+
+    /** The error for a rule set in use is inferred. */
+    public String deleteRuleSet(String loadBalancerId, String ruleSetName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteRuleSet", lb -> {
+            ruleSet(lb, ruleSetName);
+            List<String> users = lb.getListeners().values().stream()
+                    .filter(listener -> listener.getRuleSetNames().contains(ruleSetName))
+                    .map(StoredListener::getName)
+                    .toList();
+            if (!users.isEmpty()) {
+                throw OciException.conflict("Rule set " + ruleSetName + " is used by listeners " + users
+                        + "; delete or update them first");
+            }
+            lb.getRuleSets().remove(ruleSetName);
+        });
+    }
+
+    private static List<Map<String, Object>> ruleSet(StoredLoadBalancer lb, String name) {
+        List<Map<String, Object>> items = lb.getRuleSets().get(name);
+        if (items == null) {
+            throw OciException.notAuthorizedOrNotFound("Rule set " + name + " not found in load balancer "
+                    + lb.getId());
+        }
+        return items;
+    }
+
+    // ── Certificates ───────────────────────────────────────────────────────────
 
     public synchronized List<StoredCertificate> listCertificates(String loadBalancerId) {
         return active(loadBalancerId).getCertificates().values().stream().map(StoredCertificate::new).toList();
@@ -1051,11 +1130,8 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         String protocol = requireString(details, "protocol");
         LoadBalancerCatalog.requireProtocol(protocol);
         Map<String, Object> ssl = map(details, "sslConfiguration");
-        for (String field : List.of("hostnameNames", "ruleSetNames")) {
-            Object names = details.get(field);
-            if (names instanceof Collection<?> items && !items.isEmpty()) {
-                throw OciException.notImplemented("Listener " + field + " are not emulated by floci-oci");
-            }
+        if (details.get("hostnameNames") instanceof Collection<?> items && !items.isEmpty()) {
+            throw OciException.notImplemented("Listener hostnameNames are not emulated by floci-oci");
         }
         for (String field : List.of("pathRouteSetName", "routingPolicyName")) {
             if (string(details, field) != null) {
@@ -1074,11 +1150,40 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         listener.setConnectionConfiguration(connection == null ? null : new LinkedHashMap<>(connection));
         listener.setSslConfiguration(ssl == null ? null
                 : LoadBalancerSsl.listenerConfiguration(name, ssl, lb.getCertificates()));
+        listener.setRuleSetNames(ruleSetNames(lb, listener, details.get("ruleSetNames")));
         requireCookieFits(listener, lb.getBackendSets().get(defaultBackendSetName));
         return listener;
     }
 
-    private static void requirePort(int port, String field) {
+    /** "Rule sets apply only to HTTP listeners." The error codes are inferred. */
+    private static List<String> ruleSetNames(StoredLoadBalancer lb, StoredListener listener, Object names) {
+        List<String> ruleSetNames = new ArrayList<>();
+        if (names == null) {
+            return ruleSetNames;
+        }
+        if (!(names instanceof Collection<?> items)) {
+            throw OciException.invalidParameter("Invalid ruleSetNames: expected a list");
+        }
+        for (Object item : items) {
+            String name = String.valueOf(item);
+            if (!lb.getRuleSets().containsKey(name)) {
+                throw OciException.invalidParameter("Listener " + listener.getName() + ": rule set " + name
+                        + " does not exist in this load balancer");
+            }
+            if (ruleSetNames.contains(name)) {
+                throw OciException.invalidParameter("Listener " + listener.getName() + ": rule set " + name
+                        + " is listed twice");
+            }
+            ruleSetNames.add(name);
+        }
+        if (!ruleSetNames.isEmpty() && "TCP".equals(listener.getProtocol())) {
+            throw OciException.invalidParameter("Listener " + listener.getName() + ": rule sets apply only to HTTP "
+                    + "listeners");
+        }
+        return ruleSetNames;
+    }
+
+    static void requirePort(int port, String field) {
         if (port < 1 || port > 65535) {
             throw OciException.invalidParameter(field + " must be between 1 and 65535");
         }
@@ -1109,7 +1214,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> asMap(Object value, String key) {
+    static Map<String, Object> asMap(Object value, String key) {
         if (value instanceof Map<?, ?> map) {
             return (Map<String, Object>) map;
         }

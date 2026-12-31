@@ -111,6 +111,36 @@ def test_load_balancer_lifecycle(load_balancer, network):
             load_balancer_id,
         )
 
+        models = oci.load_balancer.models
+        load_balancer.create_rule_set(
+            load_balancer_id,
+            models.CreateRuleSetDetails(
+                name="to_https",
+                items=[
+                    models.RedirectRule(
+                        conditions=[models.PathMatchCondition(attribute_value="/", operator="PREFIX_MATCH")],
+                        redirect_uri=models.RedirectUri(protocol="HTTPS", port=8443),
+                        response_code=301,
+                    ),
+                    models.RemoveHttpResponseHeaderRule(header="Server"),
+                ],
+            ),
+        )
+        load_balancer.create_listener(
+            models.CreateListenerDetails(
+                name="http", default_backend_set_name="web", port=80, protocol="HTTP", rule_set_names=["to_https"]
+            ),
+            load_balancer_id,
+        )
+        rules = load_balancer.list_listener_rules(load_balancer_id, "http").data
+        assert [(rule.rule_set_name, rule.rule.action) for rule in rules] == [
+            ("to_https", "REDIRECT"), ("to_https", "REMOVE_HTTP_RESPONSE_HEADER")]
+        redirect = load_balancer.get_rule_set(load_balancer_id, "to_https").data.items[0]
+        assert (redirect.response_code, redirect.redirect_uri.port) == (301, 8443)
+        with pytest.raises(oci.exceptions.ServiceError) as in_use:
+            load_balancer.delete_rule_set(load_balancer_id, "to_https")
+        assert in_use.value.status == 409
+
         lb = load_balancer.get_load_balancer(load_balancer_id).data
         assert lb.lifecycle_state == "ACTIVE"
         assert lb.listeners["tcp"].port == 443

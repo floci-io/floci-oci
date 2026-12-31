@@ -82,6 +82,11 @@ final class LoadBalancerTunnel {
         return over.get();
     }
 
+    /** Whether the client's connection became a WebSocket, after which it reports no close of its own. */
+    boolean isJoined() {
+        return clientSocket != null;
+    }
+
     /** The connection the handshake goes out on; closed at once when the tunnel is over already. */
     void backend(HttpConnection connection) {
         backend = connection;

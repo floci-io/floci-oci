@@ -38,7 +38,7 @@ import java.util.Map;
 public class LoadBalancerController {
 
     private static final String WORK_REQUEST_ID = "opc-work-request-id";
-    private static final String NOT_EMULATED = "hostnames|pathRouteSets|routingPolicies|ruleSets|sslCipherSuites";
+    private static final String NOT_EMULATED = "hostnames|pathRouteSets|routingPolicies|sslCipherSuites";
 
     private final LoadBalancerService service;
     private final CompartmentValidator compartments;
@@ -274,6 +274,44 @@ public class LoadBalancerController {
                                       @PathParam("certificateName") String certificateName,
                                       @HeaderParam("if-match") String ifMatch) {
         return accepted(service.deleteCertificate(loadBalancerId, certificateName, ifMatch));
+    }
+
+    // ── Rule sets ──────────────────────────────────────────────────────────────
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/ruleSets")
+    public Response listRuleSets(@PathParam("loadBalancerId") String loadBalancerId) {
+        return versioned(service.withEtag(loadBalancerId, () -> service.listRuleSets(loadBalancerId)));
+    }
+
+    @POST
+    @Path("/loadBalancers/{loadBalancerId}/ruleSets")
+    public Response createRuleSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                  @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.createRuleSet(loadBalancerId, body(body), ifMatch));
+    }
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/ruleSets/{ruleSetName}")
+    public Response getRuleSet(@PathParam("loadBalancerId") String loadBalancerId,
+                               @PathParam("ruleSetName") String ruleSetName) {
+        return versioned(service.withEtag(loadBalancerId, () -> service.getRuleSet(loadBalancerId, ruleSetName)));
+    }
+
+    @PUT
+    @Path("/loadBalancers/{loadBalancerId}/ruleSets/{ruleSetName}")
+    public Response updateRuleSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                  @PathParam("ruleSetName") String ruleSetName,
+                                  @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.updateRuleSet(loadBalancerId, ruleSetName, body(body), ifMatch));
+    }
+
+    @DELETE
+    @Path("/loadBalancers/{loadBalancerId}/ruleSets/{ruleSetName}")
+    public Response deleteRuleSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                  @PathParam("ruleSetName") String ruleSetName,
+                                  @HeaderParam("if-match") String ifMatch) {
+        return accepted(service.deleteRuleSet(loadBalancerId, ruleSetName, ifMatch));
     }
 
     // ── Health ─────────────────────────────────────────────────────────────────

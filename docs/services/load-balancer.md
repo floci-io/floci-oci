@@ -1,7 +1,7 @@
 # Load Balancer
 
 OCI Load Balancer, API version `20170115`. Load balancers, backend sets, health checkers,
-backends, listeners and certificates are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
+backends, listeners, rule sets and certificates are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
 expect, and **listeners carry traffic**: each one binds a host port of its own, forwards HTTP or
 TCP to its backends by the backend set's policy, with TLS terminated by a certificate of the load
 balancer when it has an `sslConfiguration`, and health checks run so the health operations
@@ -20,12 +20,13 @@ Load Balancer client at the emulator endpoint as you do for Networking.
 | Health checkers | GetHealthChecker, UpdateHealthChecker |
 | Backends | CreateBackend, GetBackend, ListBackends, UpdateBackend, DeleteBackend |
 | Listeners | CreateListener, UpdateListener, DeleteListener, ListListenerRules |
+| Rule sets | CreateRuleSet, GetRuleSet, ListRuleSets, UpdateRuleSet, DeleteRuleSet |
 | Certificates | CreateCertificate, ListCertificates, DeleteCertificate |
 | Health | GetLoadBalancerHealth, GetBackendSetHealth, GetBackendHealth, ListLoadBalancerHealths |
 | Catalogs | ListShapes, ListPolicies, ListProtocols |
 | Work requests | GetWorkRequest, ListWorkRequests |
 
-Not emulated: hostnames, path route sets, rule sets, routing policies and custom SSL cipher
+Not emulated: hostnames, path route sets, routing policies and custom SSL cipher
 suites. Their paths answer `501 MethodNotImplemented`, and their embedded maps on a load
 balancer are always `{}`. TLS to the backends is not emulated either: an `sslConfiguration` on a
 backend set is a `501`.
@@ -111,6 +112,50 @@ backend set is a `501`.
   per connection. Link-local addresses such as `169.254.169.254` are refused.
 - **Mock mode**: `FLOCI_OCI_SERVICES_LOADBALANCER_MOCK=true` binds no port and runs no check;
   health reads `UNKNOWN`. That is the default in the test suite.
+
+## Rule sets
+
+A rule set changes what the HTTP and HTTP2 listeners that name it in `ruleSetNames` do with a request. A change
+applies to the next request. This one sends every client to HTTPS (`$E` is the endpoint of the
+[quickstart](#quickstart)):
+
+```bash
+oci lb rule-set create $E --load-balancer-id <loadBalancerId> --name to-https --wait-for-state SUCCEEDED --items '[{
+  "action": "REDIRECT", "responseCode": 301,
+  "conditions": [{"attributeName": "PATH", "attributeValue": "/", "operator": "PREFIX_MATCH"}],
+  "redirectUri": {"protocol": "HTTPS", "port": 14081}}]'
+oci lb listener update $E --load-balancer-id <loadBalancerId> --listener-name http \
+  --default-backend-set-name web --port 80 --protocol HTTP --rule-set-names '["to-https"]' \
+  --wait-for-state SUCCEEDED --force
+
+curl -i http://localhost:14080/   # location: https://localhost:14081/
+```
+
+The `port` of a redirect is sent as it is, so name the host port of the other listener and not `443`.
+
+| Action | What it does |
+|---|---|
+| `ALLOW` | Clients outside the `SOURCE_IP_ADDRESS` blocks of these rules get `403`. The client is the one that connects, not what `X-Forwarded-For` says. `::1` also matches the blocks of `127.0.0.1` |
+| `CONTROL_ACCESS_USING_HTTP_METHODS` | Other methods get `statusCode`, by default `405` with an `Allow` header |
+| `REDIRECT` | Redirects a path with `responseCode`, by default `302`. All the tokens (`{protocol}`, `{host}`, `{port}`, `{path}`, `{query}`) and `\` escapes work. A part that is not set stays as the client sent it, and an empty `path` or `query` is left out |
+| `ADD_HTTP_REQUEST_HEADER`, `EXTEND_HTTP_REQUEST_HEADER_VALUE`, `REMOVE_HTTP_REQUEST_HEADER` | Change the headers backends get |
+| `ADD_HTTP_RESPONSE_HEADER`, `EXTEND_HTTP_RESPONSE_HEADER_VALUE`, `REMOVE_HTTP_RESPONSE_HEADER` | Change the headers of a backend's response |
+| `HTTP_HEADER` | `httpLargeHeaderSizeInKB` allows a request four header buffers of that size (8 KB in all without the rule). A change of it rebinds the listener's host port. `areInvalidCharactersAllowed: false` drops request headers whose name has anything but letters, digits, `-` and `_` |
+| `IP_BASED_MAX_CONNECTIONS` | A client address with that many connections open gets `503` on another one. The limit counts when a connection opens, so a lower one leaves those already open alone |
+
+- **Order**: access control, then methods, then redirects, then headers. Header rules run in the order of
+  `ruleSetNames` and of the rules in each set.
+- **Terraform** sends every field a rule leaves out as `0`, `""` or `false` when it updates a rule set. A zero is taken
+  as not set, but an empty `path` or `query` leaves that part out of a redirect, so set both, for example to
+  `"{path}"` and `"?{query}"`.
+- **Header names** with `_` and `-` are the same header. An extend rule leaves a header with several values, or
+  one that is not there, as it is.
+- `Host`, the `X-Forwarded-*` headers, `X-Real-IP` and the request ID come from the load balancer, and
+  [a rule set does not change them](https://docs.oracle.com/en-us/iaas/Content/Balance/Reference/httpheaders.htm).
+  A rule for `Content-Length` or a hop-by-hop header has no effect.
+- **Limits**: 20 rules in a rule set and 50 in a load balancer (`400 LimitExceeded`). The rule sets of one listener
+  can have one `CONTROL_ACCESS_USING_HTTP_METHODS` rule, one `HTTP_HEADER` rule and one redirect per path.
+- `SOURCE_VCN_ID` and `SOURCE_VCN_IP_ADDRESS` conditions are a `501`: clients do not reach floci-oci from a VCN.
 
 ## TLS listeners
 
@@ -231,6 +276,11 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   second bundle under the same name being a `409`. An `sslConfiguration` without `verifyPeerCertificate` reads back
   `false`, and without `verifyDepth` 5, the default of the Terraform provider. The `caCertificate` is not
   added to the chain clients get.
+- Rule sets: every error code, the `403` of access control, the `503` over a connection limit, the order of the kinds
+  of rules, and which of several matching redirects wins: an exact match, then the longest
+  `FORCE_LONGEST_PREFIX_MATCH`, then the first other one. A `responseCode` that is not set is not read back, or the
+  Terraform provider would plan a change at every run. The answers the load balancer gives itself do not
+  get the response header rules.
 - Work request ids are the shared `ocid1.coreservicesworkrequest` OCIDs.
 - Data plane: the host port per listener, the 60 s and 300 s idle timeouts, a backend's first
   health check deciding its status at once, traffic reaching a backend before its first check,
@@ -251,7 +301,7 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
 ## Notes & limitations
 
 - Not in the data plane: TLS to the backends (backend sets reject `sslConfiguration`),
-  `backendMaxConnections` and `maxConnections`, GRPC, rule sets, and the backend TCP proxy protocol.
+  `backendMaxConnections` and `maxConnections`, GRPC, and the backend TCP proxy protocol.
 - A WebSocket client must wait for the `101` before it sends data, as RFC 6455 section 4.1 requires:
   what it sends earlier is dropped.
 - `ipMode` and `ipv6SubnetCidr` are accepted but have no effect. Reserved IPs are not emulated: `reservedIps` on create or update is a `501`.
