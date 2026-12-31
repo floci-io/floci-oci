@@ -10,8 +10,16 @@ import io.floci.oci.services.queue.model.StoredQueue.StoredMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.lenient;
@@ -248,5 +256,73 @@ class QueueServiceTest {
                 null, null, null, null).queueId();
 
         assertTrue(queueId.startsWith("ocid1.queue.oc4.ltn."), queueId);
+    }
+
+    @Test
+    void concurrentCallsOnOneQueueDeliverEveryMessageOnce() throws Exception {
+        int workers = 8;
+        int perWorker = 200;
+        String queueId = createQueue(60, null);
+        Set<Long> deleted = ConcurrentHashMap.newKeySet();
+        CyclicBarrier start = new CyclicBarrier(workers);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(workers)) {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int worker = 0; worker < workers; worker++) {
+                calls.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < perWorker; i++) {
+                        service.putMessages(queueId, List.of(Map.of("content", "message " + i)));
+                        for (StoredMessage message : service.getMessages(queueId, 60, 0, 1, null)) {
+                            service.deleteMessage(queueId, message.getReceipt());
+                            assertTrue(deleted.add(message.getId()), "delivered twice: " + message.getId());
+                        }
+                        service.getStats(queueId);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> call : calls) {
+                call.get(30, TimeUnit.SECONDS);
+            }
+        }
+
+        // Every put is followed by a get of the same worker, so nothing is left to deliver.
+        assertEquals(workers * perWorker, deleted.size());
+        assertEquals(List.of(), service.getMessages(queueId, 60, 0, 1, null));
+        assertEquals(0, service.getStats(queueId).inFlightMessages());
+    }
+
+    @Test
+    void deletedQueueStaysDeletedWhenMessagesArriveAtTheSameTime() throws Exception {
+        int writers = 4;
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(writers)) {
+            for (int round = 0; round < 300; round++) {
+                String queueId = createQueue(60, null);
+                CyclicBarrier start = new CyclicBarrier(writers + 1);
+                List<Future<?>> calls = new ArrayList<>();
+                for (int writer = 0; writer < writers; writer++) {
+                    calls.add(pool.submit(() -> {
+                        start.await();
+                        try {
+                            for (int i = 0; i < 100; i++) {
+                                service.putMessages(queueId, List.of(Map.of("content", "message")));
+                            }
+                        } catch (OciException deleted) {
+                            assertEquals(404, deleted.getHttpStatus());
+                        }
+                        return null;
+                    }));
+                }
+                start.await();
+                service.deleteQueue(queueId, null);
+                for (Future<?> call : calls) {
+                    call.get(30, TimeUnit.SECONDS);
+                }
+
+                assertTrue(queues.get(queueId).isEmpty(), "stored again in round " + round);
+            }
+        }
     }
 }

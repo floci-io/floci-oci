@@ -78,16 +78,19 @@ public class QueueService implements CompartmentUsage {
     }
 
     // ── Control plane (work-request based) ─────────────────────────────────────
+    //
+    // Every method that writes a queue holds the lock of this service, as the data plane does.
+    // Otherwise a call on the messages that runs at the same time stores a deleted queue again.
 
     public record WorkRequestOutcome(String workRequestId, String queueId) {
     }
 
-    public WorkRequestOutcome createQueue(String displayName, String compartmentId,
-                                          Integer retentionInSeconds, Integer visibilityInSeconds,
-                                          Integer timeoutInSeconds, Integer deadLetterQueueDeliveryCount,
-                                          Integer channelConsumptionLimit,
-                                          Map<String, String> freeformTags,
-                                          Map<String, Map<String, Object>> definedTags) {
+    public synchronized WorkRequestOutcome createQueue(String displayName, String compartmentId,
+                                                       Integer retentionInSeconds, Integer visibilityInSeconds,
+                                                       Integer timeoutInSeconds, Integer deadLetterQueueDeliveryCount,
+                                                       Integer channelConsumptionLimit,
+                                                       Map<String, String> freeformTags,
+                                                       Map<String, Map<String, Object>> definedTags) {
         if (displayName == null || displayName.isBlank()) {
             throw OciException.missingParameter("displayName is required");
         }
@@ -134,13 +137,13 @@ public class QueueService implements CompartmentUsage {
                 .toList();
     }
 
-    public WorkRequestOutcome updateQueue(String queueId, String displayName,
-                                          Integer visibilityInSeconds, Integer timeoutInSeconds,
-                                          Integer deadLetterQueueDeliveryCount,
-                                          Integer channelConsumptionLimit,
-                                          Map<String, String> freeformTags,
-                                          Map<String, Map<String, Object>> definedTags,
-                                          String ifMatch) {
+    public synchronized WorkRequestOutcome updateQueue(String queueId, String displayName,
+                                                       Integer visibilityInSeconds, Integer timeoutInSeconds,
+                                                       Integer deadLetterQueueDeliveryCount,
+                                                       Integer channelConsumptionLimit,
+                                                       Map<String, String> freeformTags,
+                                                       Map<String, Map<String, Object>> definedTags,
+                                                       String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         if (displayName != null) {
@@ -173,7 +176,7 @@ public class QueueService implements CompartmentUsage {
         return new WorkRequestOutcome(wr, queueId);
     }
 
-    public WorkRequestOutcome deleteQueue(String queueId, String ifMatch) {
+    public synchronized WorkRequestOutcome deleteQueue(String queueId, String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         queues.delete(queueId);
@@ -183,7 +186,7 @@ public class QueueService implements CompartmentUsage {
         return new WorkRequestOutcome(wr, queueId);
     }
 
-    public WorkRequestOutcome changeCompartment(String queueId, String compartmentId, String ifMatch) {
+    public synchronized WorkRequestOutcome changeCompartment(String queueId, String compartmentId, String ifMatch) {
         StoredQueue q = getQueue(queueId);
         Etags.checkIfMatch(ifMatch, q.getEtag());
         if (compartmentId == null || compartmentId.isBlank()) {
@@ -199,7 +202,7 @@ public class QueueService implements CompartmentUsage {
         return new WorkRequestOutcome(wr, queueId);
     }
 
-    public WorkRequestOutcome purgeQueue(String queueId, String purgeType, List<String> channelIds) {
+    public synchronized WorkRequestOutcome purgeQueue(String queueId, String purgeType, List<String> channelIds) {
         StoredQueue q = getQueue(queueId);
         String type = purgeType != null ? purgeType : "NORMAL";
         boolean purgeNormal = "NORMAL".equals(type) || "BOTH".equals(type);
@@ -222,11 +225,15 @@ public class QueueService implements CompartmentUsage {
     }
 
     // ── Data plane ─────────────────────────────────────────────────────────────
+    //
+    // The messages of a queue are plain lists, so every method that reads or changes them holds
+    // the lock of this service. getMessages takes it for each attempt only: a long poll that
+    // waits must not keep other calls out.
 
     public record PutResult(long id, String expireAfter) {
     }
 
-    public List<PutResult> putMessages(String queueId, List<Map<String, Object>> entries) {
+    public synchronized List<PutResult> putMessages(String queueId, List<Map<String, Object>> entries) {
         StoredQueue q = getQueue(queueId);
         if (entries == null || entries.isEmpty()) {
             throw OciException.invalidParameter("messages must contain at least one entry");
@@ -322,7 +329,7 @@ public class QueueService implements CompartmentUsage {
         return delivered;
     }
 
-    public void deleteMessage(String queueId, String receipt) {
+    public synchronized void deleteMessage(String queueId, String receipt) {
         StoredQueue q = getQueue(queueId);
         boolean removed = q.getMessages().removeIf(m -> receipt.equals(m.getReceipt()));
         if (!removed) {
@@ -334,7 +341,7 @@ public class QueueService implements CompartmentUsage {
     public record BatchEntryError(Integer errorCode, String errorMessage) {
     }
 
-    public List<BatchEntryError> deleteMessages(String queueId, List<String> receipts) {
+    public synchronized List<BatchEntryError> deleteMessages(String queueId, List<String> receipts) {
         StoredQueue q = getQueue(queueId);
         List<BatchEntryError> results = new ArrayList<>();
         for (String receipt : receipts) {
@@ -346,7 +353,7 @@ public class QueueService implements CompartmentUsage {
         return results;
     }
 
-    public StoredMessage updateMessage(String queueId, String receipt, int visibilityInSeconds) {
+    public synchronized StoredMessage updateMessage(String queueId, String receipt, int visibilityInSeconds) {
         StoredQueue q = getQueue(queueId);
         StoredMessage m = q.getMessages().stream()
                 .filter(msg -> receipt.equals(msg.getReceipt()))
@@ -362,7 +369,7 @@ public class QueueService implements CompartmentUsage {
                              long dlqVisible, long dlqInFlight, long dlqSizeInBytes) {
     }
 
-    public QueueStats getStats(String queueId) {
+    public synchronized QueueStats getStats(String queueId) {
         StoredQueue q = getQueue(queueId);
         expireAndDeadLetter(q);
         Instant now = Instant.now();
@@ -374,7 +381,7 @@ public class QueueService implements CompartmentUsage {
         return new QueueStats(visible, inFlight, size, q.getDlqMessages().size(), 0, dlqSize);
     }
 
-    public List<String> listChannels(String queueId) {
+    public synchronized List<String> listChannels(String queueId) {
         StoredQueue q = getQueue(queueId);
         Set<String> channels = new LinkedHashSet<>();
         for (StoredMessage m : q.getMessages()) {
