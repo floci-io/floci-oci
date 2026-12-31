@@ -59,13 +59,18 @@ final class LoadBalancerPeerVerifier implements X509TrustManager {
         }
     }
 
-    /** How many issuers lead from the client's certificate to a self-signed one. */
+    /**
+     * How many issuers lead from the client's certificate to the last trusted one. Above a trusted certificate only
+     * trusted issuers count, so a root the client sends along does not change the depth.
+     */
     private int depth(X509Certificate[] chain) {
-        List<X509Certificate> issuers = new ArrayList<>(List.of(delegate.getAcceptedIssuers()));
-        issuers.addAll(List.of(chain));
+        List<X509Certificate> trusted = List.of(delegate.getAcceptedIssuers());
+        List<X509Certificate> known = new ArrayList<>(trusted);
+        known.addAll(List.of(chain));
         int depth = 0;
         X509Certificate current = chain[0];
-        while (depth < issuers.size() && !signed(current, current)) {
+        while (depth < known.size() && !signed(current, current)) {
+            List<X509Certificate> issuers = trusted.contains(current) ? trusted : known;
             X509Certificate issuer = null;
             for (X509Certificate candidate : issuers) {
                 if (signed(candidate, current)) {

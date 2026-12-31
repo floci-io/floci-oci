@@ -52,6 +52,15 @@ class LoadBalancerPeerVerifierTest {
     }
 
     @Test
+    void aRootSentAboveTheTrustedIntermediateDoesNotCount() throws Exception {
+        String client = LoadBalancerTestCertificates.issue("client", intermediate).certificatePem();
+
+        verify(intermediate.certificatePem(), 1, client + intermediate.certificatePem());
+        verify(intermediate.certificatePem(), 1,
+                client + intermediate.certificatePem() + root.certificatePem());
+    }
+
+    @Test
     void aTrustedSelfSignedCertificateHasDepthZero() throws Exception {
         verify(root.certificatePem(), 0, root.certificatePem());
     }
