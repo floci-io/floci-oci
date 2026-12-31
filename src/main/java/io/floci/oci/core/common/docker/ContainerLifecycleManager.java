@@ -692,14 +692,14 @@ public class ContainerLifecycleManager {
     /**
      * Runs a command inside a running container and returns its exit code and output. Used to
      * drive in-container CLIs (for example {@code psql}) without opening a network connection
-     * from the emulator to the sidecar. Gives up after {@code timeout} with exit code -1, and
-     * keeps exit code -1 if the calling thread is interrupted while waiting.
+     * from the emulator to the sidecar. Gives up after {@code timeout} (rounded up to whole
+     * seconds when positive, matching {@link ContainerExec}'s second resolution) with exit code -1,
+     * and keeps exit code -1 if the calling thread is interrupted while waiting.
      */
     public ExecResult exec(String containerId, List<String> env, List<String> command, Duration timeout) {
-        int timeoutSeconds = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, timeout.toSeconds()));
         try {
             ContainerExec.Result result = ContainerExec.run(dockerClient, containerId,
-                    command.toArray(new String[0]), env != null ? env : List.of(), timeoutSeconds);
+                    command.toArray(new String[0]), env != null ? env : List.of(), timeoutSeconds(timeout));
             return new ExecResult((int) result.exitCode(), result.stdout(), result.stderr());
         } catch (IllegalStateException e) {
             if (e.getCause() instanceof InterruptedException) {
@@ -707,6 +707,17 @@ public class ContainerLifecycleManager {
             }
             throw e;
         }
+    }
+
+    static int timeoutSeconds(Duration timeout) {
+        if (timeout.compareTo(Duration.ZERO) <= 0) {
+            return 0;
+        }
+        long seconds = timeout.getSeconds();
+        if (timeout.getNano() > 0 && seconds < Integer.MAX_VALUE) {
+            seconds++;
+        }
+        return (int) Math.min(Integer.MAX_VALUE, seconds);
     }
 
     /** The outcome of {@link #exec}: {@code exitCode} is -1 when the command did not finish. */
