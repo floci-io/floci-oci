@@ -1,6 +1,7 @@
 package io.floci.oci.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
@@ -10,6 +11,8 @@ import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.oci.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,7 +21,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -108,5 +115,29 @@ class ContainerLifecycleManagerContainerOpsTest {
         when(cmd.exec(any())).thenThrow(new NotFoundException("No such container"));
 
         assertEquals("", manager.logs("gone", 1024, Duration.ofSeconds(1)));
+    }
+
+    @Test
+    void aLogLineSplitOverFramesIsReadWhole() {
+        LogContainerCmd cmd = mock(LogContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.logContainerCmd("web")).thenReturn(cmd);
+        when(cmd.exec(any())).thenAnswer(call -> {
+            ResultCallback<Frame> callback = call.getArgument(0);
+            callback.onNext(frame(StreamType.STDERR, "one\ntw"));
+            callback.onNext(frame(StreamType.STDOUT, "other\n"));
+            callback.onNext(frame(StreamType.STDERR, "o\nlast"));
+            callback.onComplete();
+            return callback;
+        });
+        List<String> lines = new ArrayList<>();
+
+        assertTrue(manager.readLogLines("web", Instant.ofEpochSecond(7), Duration.ofSeconds(1), lines::add));
+
+        assertEquals(List.of("one", "other", "two", "last"), lines);
+        verify(cmd).withSince(7);
+    }
+
+    private static Frame frame(StreamType stream, String text) {
+        return new Frame(stream, text.getBytes(StandardCharsets.UTF_8));
     }
 }

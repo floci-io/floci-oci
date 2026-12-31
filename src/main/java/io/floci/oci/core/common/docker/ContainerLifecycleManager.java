@@ -22,6 +22,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
+import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -41,6 +42,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +52,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Manages Docker container lifecycle operations including create, start, stop, and remove.
@@ -609,6 +613,64 @@ public class ContainerLifecycleManager {
             Thread.currentThread().interrupt();
         }
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Passes each line of a container's stdout and stderr since the second of {@code since} to {@code line}, on a
+     * thread of the Docker client. Nothing is kept, so the size of the log does not matter.
+     *
+     * @return whether the whole log was read before {@code timeout}
+     */
+    public boolean readLogLines(String containerId, Instant since, Duration timeout, Consumer<String> line) {
+        try (LogLines lines = new LogLines(line)) {
+            dockerClient.logContainerCmd(containerId)
+                    .withStdOut(true)
+                    .withStdErr(true)
+                    .withSince((int) since.getEpochSecond())
+                    .exec(lines);
+            return lines.awaitCompletion(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (NotFoundException e) {
+            return true;
+        } catch (IOException e) {
+            LOG.debugv("Could not close the log of container {0}: {1}", containerId, e.getMessage());
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** Joins the frames of each stream into lines: Docker splits a long line over several frames. */
+    private static final class LogLines extends ResultCallback.Adapter<Frame> {
+
+        private final Map<StreamType, ByteArrayOutputStream> unfinished = new EnumMap<>(StreamType.class);
+        private final Consumer<String> line;
+
+        private LogLines(Consumer<String> line) {
+            this.line = line;
+        }
+
+        @Override
+        public void onNext(Frame frame) {
+            ByteArrayOutputStream current =
+                    unfinished.computeIfAbsent(frame.getStreamType(), stream -> new ByteArrayOutputStream());
+            for (byte b : frame.getPayload()) {
+                if (b == '\n') {
+                    line.accept(current.toString(StandardCharsets.UTF_8));
+                    current.reset();
+                } else {
+                    current.write(b);
+                }
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            unfinished.values().stream()
+                    .filter(rest -> rest.size() > 0)
+                    .forEach(rest -> line.accept(rest.toString(StandardCharsets.UTF_8)));
+            super.onComplete();
+        }
     }
 
     /** The {@code KEY=value} environment an existing container was created with. */

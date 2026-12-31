@@ -9,6 +9,7 @@ import io.floci.oci.core.common.OciContext;
 import io.floci.oci.core.common.OciException;
 import io.floci.oci.core.common.Ocids;
 import io.floci.oci.core.common.ServiceDescriptor;
+import io.floci.oci.core.common.ServiceLogs;
 import io.floci.oci.core.common.ServiceRegistry;
 import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
@@ -34,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
@@ -45,7 +47,7 @@ import java.util.stream.Stream;
  * the new resource's OCID from the work request's resources.
  */
 @ApplicationScoped
-public class LoggingService implements CompartmentUsage {
+public class LoggingService implements CompartmentUsage, ServiceLogs {
 
     private static final Logger LOG = Logger.getLogger(LoggingService.class);
 
@@ -392,29 +394,41 @@ public class LoggingService implements CompartmentUsage {
                 String data = requireString(entry, "data");
                 String id = requireString(entry, "id");
                 Instant at = entry.get("time") instanceof String t ? time(t, "time") : defaultTime;
-                Map<String, Object> oracle = new LinkedHashMap<>();
-                oracle.put("compartmentid", log.getCompartmentId());
-                oracle.put("ingestedtime", ingested);
-                oracle.put("loggroupid", log.getLogGroupId());
-                oracle.put("logid", logId);
-                oracle.put("tenantid", ociContext.tenancyId());
-                Map<String, Object> envelope = new LinkedHashMap<>();
-                envelope.put("data", payload(data));
-                envelope.put("id", id);
-                envelope.put("oracle", oracle);
-                envelope.put("source", source);
-                envelope.put("specversion", "1.0");
-                if (str(batch, "subject") != null) {
-                    envelope.put("subject", str(batch, "subject"));
-                }
-                envelope.put("time", at.toString());
-                envelope.put("type", type);
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("datetime", at.toEpochMilli());
-                row.put("logContent", envelope);
-                accepted.add(row);
+                accepted.add(row(log, id, type, source, str(batch, "subject"), at, ingested, payload(data)));
             }
         }
+        append(log, accepted);
+    }
+
+    /** An entry in Oracle's logging format, with the time it is sorted and searched by. */
+    private Map<String, Object> row(StoredLoggingResource log, String id, String type, String source, String subject,
+                                    Instant at, String ingested, Object data) {
+        Map<String, Object> oracle = new LinkedHashMap<>();
+        oracle.put("compartmentid", log.getCompartmentId());
+        oracle.put("ingestedtime", ingested);
+        oracle.put("loggroupid", log.getLogGroupId());
+        oracle.put("logid", log.getId());
+        oracle.put("tenantid", ociContext.tenancyId());
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("data", data);
+        envelope.put("id", id);
+        envelope.put("oracle", oracle);
+        envelope.put("source", source);
+        envelope.put("specversion", "1.0");
+        if (subject != null) {
+            envelope.put("subject", subject);
+        }
+        envelope.put("time", at.toString());
+        envelope.put("type", type);
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("datetime", at.toEpochMilli());
+        row.put("logContent", envelope);
+        return row;
+    }
+
+    /** Stores the entries of a log; a disabled log drops them. */
+    private void append(StoredLoggingResource log, List<Map<String, Object>> accepted) {
+        String logId = log.getId();
         if (!Boolean.TRUE.equals(log.getSpec().get("isEnabled"))) {
             LOG.debugv("Log {0} is disabled; dropped {1} entries", logId, accepted.size());
             return;
@@ -422,17 +436,64 @@ public class LoggingService implements CompartmentUsage {
         // Copy on write: search reads the stored list without this lock, so it is replaced, never changed.
         List<Map<String, Object>> rows = new ArrayList<>(
                 entries.get(logId).map(StoredLogEntries::getEntries).orElse(List.of()));
-        rows.addAll(accepted);
-        long cutoff = retentionCutoff(log);
-        rows.removeIf(e -> ((Number) e.get("datetime")).longValue() < cutoff);
-        rows.sort(Comparator.comparingLong(e -> ((Number) e.get("datetime")).longValue()));
-        if (rows.size() > MAX_ENTRIES_PER_LOG) {
-            rows.subList(0, rows.size() - MAX_ENTRIES_PER_LOG).clear();
+        long last = rows.isEmpty() ? Long.MIN_VALUE : datetime(rows.getLast());
+        boolean inOrder = true;
+        for (Map<String, Object> row : accepted) {
+            inOrder &= datetime(row) >= last;
+            last = datetime(row);
+            rows.add(row);
         }
+        if (!inOrder) {
+            rows.sort(Comparator.comparingLong(LoggingService::datetime));
+        }
+        long cutoff = retentionCutoff(log);
+        int dropped = Math.max(0, rows.size() - MAX_ENTRIES_PER_LOG);
+        while (dropped < rows.size() && datetime(rows.get(dropped)) < cutoff) {
+            dropped++;
+        }
+        rows.subList(0, dropped).clear();
         StoredLogEntries stored = new StoredLogEntries();
         stored.setLogId(logId);
         stored.setEntries(rows);
         entries.put(logId, stored);
+    }
+
+    private static long datetime(Map<String, Object> row) {
+        return ((Number) row.get("datetime")).longValue();
+    }
+
+    // ── Service logs ───────────────────────────────────────────────────────────
+
+    @Override
+    public boolean receives(String service, String category, String resource) {
+        return config.services().logging().enabled() && !serviceLogs(service, category, resource).isEmpty();
+    }
+
+    @Override
+    public synchronized void write(String service, String category, String resource, List<Entry> written) {
+        if (!config.services().logging().enabled()) {
+            return;
+        }
+        try {
+            String ingested = Instant.now().toString();
+            for (StoredLoggingResource log : serviceLogs(service, category, resource)) {
+                append(log, written.stream()
+                        .map(e -> row(log, UUID.randomUUID().toString(), e.type(), e.source(), e.subject(), e.time(),
+                                ingested, e.data()))
+                        .toList());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not write to the {0} log of {1} {2}", category, service, resource);
+        }
+    }
+
+    private List<StoredLoggingResource> serviceLogs(String service, String category, String resource) {
+        return resources.scan(k -> true).stream()
+                .filter(r -> "log".equals(r.getKind()) && "SERVICE".equals(r.getSpec().get("logType")))
+                .filter(r -> Boolean.TRUE.equals(r.getSpec().get("isEnabled")))
+                .filter(r -> service.equals(source(r).get("service")) && category.equals(source(r).get("category"))
+                        && resource.equals(source(r).get("resource")))
+                .toList();
     }
 
     /** Entries older than the log's {@code retentionDuration} (days, default 30) are gone. */

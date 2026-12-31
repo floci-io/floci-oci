@@ -116,6 +116,21 @@ public class OciContext {
         return config.effectiveBaseUrl();
     }
 
+    /** The {@code opc-request-id} of the request, or a new one outside a request. */
+    public String requestId() {
+        if (requestContext != null) {
+            try {
+                String requestId = requestContext.get().getRequestId();
+                if (requestId != null) {
+                    return requestId;
+                }
+            } catch (ContextNotActiveException ignored) {
+                // Outside request scope: background work gets an id of its own.
+            }
+        }
+        return OpcRequestIdFilter.newRequestId();
+    }
+
     /** The region segment of regional OCIDs, e.g. {@code iad}. */
     public String regionCode() {
         return Regions.code(region());

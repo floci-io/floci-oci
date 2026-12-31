@@ -80,6 +80,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
     private final UnaryOperator<String> pullableImage;
     private final NetworkReferences networkReferences;
     private final FunctionResourcePrincipals principals;
+    private final FunctionInvocationLog invocationLog;
     /**
      * One lock per function, serialising its UpdateFunction with its mirroring into fnserver so a mirror
      * records exactly the settings it sent, and one per application around creating its Fn app. Unrelated
@@ -97,9 +98,11 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                             OciContext ociContext, WorkRequestService workRequests,
                             Instance<ContainerImageResolver> imageResolvers,
                             Instance<NetworkReferences> networkReferences,
-                            FunctionResourcePrincipals principals, Instance<OciEvents> events) {
+                            FunctionResourcePrincipals principals, Instance<OciEvents> events,
+                            FunctionInvocationLog invocationLog) {
         this.config = config;
         this.events = new FunctionEvents(OciEvents.of(events));
+        this.invocationLog = invocationLog;
         this.principals = principals;
         this.networkReferences = NetworkReferences.of(networkReferences);
         this.pullableImage = image -> imageResolvers.isResolvable() ? imageResolvers.get().pullable(image) : image;
@@ -145,6 +148,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                      UnaryOperator<String> pullableImage, NetworkReferences networkReferences, OciEvents events) {
         this.events = new FunctionEvents(events);
         this.networkReferences = networkReferences;
+        this.invocationLog = FunctionInvocationLog.NONE;
         this.principals = new FunctionResourcePrincipals(new SecurityTokenAuthority());
         this.pullableImage = pullableImage;
         this.workRequests = workRequests;
@@ -546,6 +550,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
     public InvokeResult invoke(String functionId, byte[] payload, String contentType) {
         StoredFunction fn = getFunction(functionId);
         if (mock()) {
+            invocationLog.begin(getApplication(fn.getApplicationId()), fn).served();
             return new InvokeResult(mockBody(fn), "application/json");
         }
         HttpResponse<byte[]> response = callFnServer(fn, functionId,
@@ -572,6 +577,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
         }
         StoredFunction fn = getFunction(functionId);
         if (mock()) {
+            invocationLog.begin(getApplication(fn.getApplicationId()), fn).served();
             return new HttpResult(200, Map.of("Content-Type", List.of("application/json")), mockBody(fn));
         }
         Map<String, List<String>> encoded = new LinkedHashMap<>();
@@ -618,6 +624,27 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
      */
     private HttpResponse<byte[]> callFnServer(StoredFunction fn, String functionId, Map<String, List<String>> headers,
                                               byte[] payload) {
+        FunctionInvocationLog.Invocation invocation =
+                invocationLog.begin(getApplication(fn.getApplicationId()), fn);
+        try {
+            HttpResponse<byte[]> response = sendToFnServer(fn, functionId, headers, payload);
+            invocation.calledAs(response.headers().firstValue("Fn-Call-Id").orElse(null));
+            if (response.statusCode() >= 400) {
+                String body = new String(response.body(), StandardCharsets.UTF_8);
+                invocation.failed(response.statusCode(), body);
+                throw OciException.internalServerError("Function invocation failed ("
+                        + response.statusCode() + "): " + body);
+            }
+            invocation.served();
+            return response;
+        } catch (OciException e) {
+            invocation.failed(e.getHttpStatus(), e.getMessage());
+            throw e;
+        }
+    }
+
+    private HttpResponse<byte[]> sendToFnServer(StoredFunction fn, String functionId,
+                                                Map<String, List<String>> headers, byte[] payload) {
         fnServer.ensureStarted();
         waitForFnServerReady();
         try {
@@ -627,14 +654,7 @@ public class FunctionsService implements Resettable, CompartmentUsage, NetworkUs
                     .timeout(Duration.ofSeconds(fn.getTimeoutInSeconds() + 60L))
                     .POST(HttpRequest.BodyPublishers.ofByteArray(payload != null ? payload : new byte[0]));
             headers.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
-            HttpResponse<byte[]> response = fnServer.httpClient()
-                    .send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-            if (response.statusCode() >= 400) {
-                throw OciException.internalServerError("Function invocation failed ("
-                        + response.statusCode() + "): "
-                        + new String(response.body(), StandardCharsets.UTF_8));
-            }
-            return response;
+            return fnServer.httpClient().send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
         } catch (OciException e) {
             throw e;
         } catch (InterruptedException e) {

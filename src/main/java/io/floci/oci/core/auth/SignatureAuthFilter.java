@@ -4,6 +4,7 @@ import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.config.EmulatorConfig.SignatureVerificationMode;
 import io.floci.oci.core.common.OciErrorResponse;
 import io.floci.oci.core.common.Regions;
+import io.floci.oci.core.common.OpcRequestIdFilter;
 import io.floci.oci.core.common.RequestContext;
 import io.floci.oci.core.common.S3ErrorResponse;
 import io.floci.oci.core.tenancy.TenancyRegistry;
@@ -95,6 +96,7 @@ public class SignatureAuthFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
+        requestContext.setRequestId(OpcRequestIdFilter.requestIdOf(ctx));
         EmulatorConfig config = configProvider.get();
         // SigV4 credentials count only on the S3 Compatibility API, by its host or its internal root: a
         // native route keeps its OCI signature requirement whatever S3-looking header or query it carries.

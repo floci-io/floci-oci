@@ -73,6 +73,11 @@ oci os object get $E --namespace floci-local --bucket-name demo \
   `409 BucketNotEmpty`.
 - Retention rules are not implemented yet.
 
+## Access logs
+
+An enabled [service log](logging.md#service-logs) with service `objectstorage`, category `read` or
+`write` and the bucket's name as its resource receives an entry for each request to the bucket.
+
 ## Policy enforcement
 
 With [policy enforcement](identity.md#policy-enforcement) on, IAM `Deny` statements are evaluated for

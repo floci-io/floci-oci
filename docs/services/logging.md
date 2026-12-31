@@ -61,6 +61,45 @@ Each entry is stored in Oracle's [log format](https://docs.oracle.com/iaas/Conte
 - **Retention:** entries older than the log's `retentionDuration` are removed, and searches never
   return them, even from a log that has stopped receiving entries.
 
+## Service logs
+
+An enabled `SERVICE` log receives the entries of the resource its `configuration.source` names:
+
+| `service` | `category` | `resource` | Entries |
+|---|---|---|---|
+| `functions` | `invoke` | Application OCID | The start and end of each invocation, and each line the function prints |
+| `objectstorage` | `read` | Bucket name | Each `GET` and `HEAD` request to the bucket and its objects |
+| `objectstorage` | `write` | Bucket name | Each `PUT`, `POST` and `DELETE` request to them |
+
+The entries follow Oracle's [Details for Functions](https://docs.oracle.com/en-us/iaas/Content/Logging/Reference/details_for_functions.htm)
+and [Details for Object Storage](https://docs.oracle.com/en-us/iaas/Content/Logging/Reference/details_for_object_storage.htm).
+
+- **Functions:**
+  - The lines a function prints arrive about a second after its answer.
+  - `data.src` is `STDERR` for every printed line, because fnserver merges the two streams. The start
+    and end entries have no `src` and no `containerId`.
+  - What a function prints while its container starts, before the first call, is not logged.
+  - The application's `logging.lineFormat` `JSON` stores a line that is valid JSON as JSON, so
+    `data.message.<field>` queries reach it.
+  - In mock mode there are only the start and end entries.
+- **Object Storage:**
+  - Requests over the native API, the S3 Compatibility API and pre-authenticated requests are logged,
+    refused ones included. A request the signature check refuses is not.
+  - The creation of the bucket is not logged: on OCI a log is enabled for a bucket that exists.
+  - `data.principalId` is the user the request names, as in policy enforcement, also when signature
+    verification is off and nothing checks it.
+  - `data.requestResourcePath` leaves out the token of a pre-authenticated request.
+  - Oracle shows the `type` and `message` of GetObject and PutObject. The other types follow the same
+    pattern with the operation's name, and have a `message` only when the request fails.
+  - `compartmentName`, `credentials`, `principalName`, `retentionRuleName` and `tenantName` are left out.
+- A log whose source names another service is stored, and receives nothing.
+
+```bash
+oci logging log create $E --log-group-id "$GROUP" --display-name invocations --log-type SERVICE \
+  --is-enabled true --configuration "{\"source\": {\"sourceType\": \"OCISERVICE\",
+    \"service\": \"functions\", \"category\": \"invoke\", \"resource\": \"$APP\"}}"
+```
+
 ## Search
 
 SearchLogs takes `timeStart`, `timeEnd`, `searchQuery` and `isReturnFieldInfo`, and pages with
@@ -123,5 +162,4 @@ Not emulated:
 - `extend`, query parameters (`$name`, `query.from`), `time_format`, and joins across logs.
 - Unified agent configurations and `/v2/registry/services` (the service log catalog).
 - Archiving to Object Storage.
-- Service logs that floci-oci services write themselves: a SERVICE log records its
-  configuration but receives no entries.
+- Service logs of the other services, such as VCN flow logs, API Gateway and Load Balancer.
