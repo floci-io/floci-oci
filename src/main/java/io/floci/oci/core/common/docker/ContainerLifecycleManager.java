@@ -5,7 +5,6 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
-import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.UpdateContainerCmd;
@@ -23,9 +22,10 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
-import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.oci.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -692,43 +692,21 @@ public class ContainerLifecycleManager {
     /**
      * Runs a command inside a running container and returns its exit code and output. Used to
      * drive in-container CLIs (for example {@code psql}) without opening a network connection
-     * from the emulator to the sidecar. Gives up after {@code timeout} with exit code -1.
+     * from the emulator to the sidecar. Gives up after {@code timeout} with exit code -1, and
+     * keeps exit code -1 if the calling thread is interrupted while waiting.
      */
     public ExecResult exec(String containerId, List<String> env, List<String> command, Duration timeout) {
-        ExecCreateCmd createCmd = dockerClient.execCreateCmd(containerId)
-                .withAttachStdout(true)
-                .withAttachStderr(true)
-                .withCmd(command.toArray(new String[0]));
-        if (env != null && !env.isEmpty()) {
-            createCmd.withEnv(env);
-        }
-        String execId = createCmd.exec().getId();
-        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
-        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-        boolean finished;
+        int timeoutSeconds = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, timeout.toSeconds()));
         try {
-            finished = dockerClient.execStartCmd(execId)
-                    .exec(new ResultCallback.Adapter<Frame>() {
-                        @Override
-                        public void onNext(Frame frame) {
-                            ByteArrayOutputStream target =
-                                    frame.getStreamType() == StreamType.STDERR ? stderr : stdout;
-                            target.writeBytes(frame.getPayload());
-                        }
-                    })
-                    .awaitCompletion(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new ExecResult(-1, "", "interrupted while waiting for the command");
+            ContainerExec.Result result = ContainerExec.run(dockerClient, containerId,
+                    command.toArray(new String[0]), env != null ? env : List.of(), timeoutSeconds);
+            return new ExecResult((int) result.exitCode(), result.stdout(), result.stderr());
+        } catch (IllegalStateException e) {
+            if (e.getCause() instanceof InterruptedException) {
+                return new ExecResult(-1, "", "interrupted while waiting for the command");
+            }
+            throw e;
         }
-        if (!finished) {
-            return new ExecResult(-1, stdout.toString(StandardCharsets.UTF_8),
-                    stderr.toString(StandardCharsets.UTF_8)
-                            + "\ntimed out after " + timeout.toSeconds() + "s");
-        }
-        Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-        return new ExecResult(exitCode == null ? -1 : exitCode.intValue(),
-                stdout.toString(StandardCharsets.UTF_8), stderr.toString(StandardCharsets.UTF_8));
     }
 
     /** The outcome of {@link #exec}: {@code exitCode} is -1 when the command did not finish. */
@@ -758,20 +736,20 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * Unpacks the tar archive at {@code archive} into {@code directory} of a container.
-     *
-     * @throws IllegalStateException when the archive cannot be read
+     * Unpacks the tar archive at {@code archive} into {@code directory} of a container, retrying
+     * transient Docker transport failures by reopening {@code archive} on each attempt.
      */
     public void copyToContainer(String containerId, Path archive, String directory) {
-        try (InputStream tar = Files.newInputStream(archive)) {
-            dockerClient.copyArchiveToContainerCmd(containerId)
-                    .withTarInputStream(tar)
-                    .withRemotePath(directory)
-                    .exec();
-        } catch (IOException e) {
-            throw new IllegalStateException("Could not copy " + archive + " into " + containerId + ": "
-                    + e.getMessage(), e);
-        }
+        copyToContainer(containerId, archive, directory,
+                RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, RetryingTarCopier.DEFAULT_BACKOFF_MS);
+    }
+
+    void copyToContainer(String containerId, Path archive, String directory, int maxAttempts, long backoffMillis) {
+        RetryingTarCopier.copyStreamed(dockerClient, containerId, directory, archive.toString(), out -> {
+            try (InputStream tar = Files.newInputStream(archive)) {
+                tar.transferTo(out);
+            }
+        }, maxAttempts, backoffMillis);
     }
 
     /**

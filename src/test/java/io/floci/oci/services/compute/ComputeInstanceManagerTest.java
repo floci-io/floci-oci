@@ -1,5 +1,7 @@
 package io.floci.oci.services.compute;
 
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
@@ -18,7 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
-import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +46,7 @@ class ComputeInstanceManagerTest {
     private ContainerBuilder builder;
     private ContainerBuilder.Builder spec;
     private ContainerLifecycleManager lifecycle;
+    private CopyArchiveToContainerCmd copyCmd;
     private ImageCacheService images;
     private PortAllocator ports;
     private ComputeInstanceManager manager;
@@ -64,6 +67,8 @@ class ComputeInstanceManagerTest {
         lenient().when(builder.resolveImage(anyString())).thenAnswer(call -> call.getArgument(0));
         lenient().when(spec.build()).thenReturn(new ContainerSpec("oraclelinux:9"));
         lifecycle = mock(ContainerLifecycleManager.class, RETURNS_DEEP_STUBS);
+        copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        lenient().when(lifecycle.getDockerClient().copyArchiveToContainerCmd(anyString())).thenReturn(copyCmd);
         lenient().when(lifecycle.getDockerClient().infoCmd().exec().getNCPU()).thenReturn(8);
         lenient().when(lifecycle.exec(anyString(), anyList(), anyList(), any())).thenReturn(new ExecResult(0, "", ""));
         images = mock(ImageCacheService.class);
@@ -287,7 +292,9 @@ class ComputeInstanceManagerTest {
     void userDataRunsAsAScriptAndReportsItsExitCode() {
         when(lifecycle.exec(anyString(), anyList(), anyList(), any())).thenReturn(new ExecResult(3, "", "failed"));
         assertEquals(3, manager.runUserData(instance(), "#!/bin/sh\nexit 3\n".getBytes(StandardCharsets.UTF_8)));
-        verify(lifecycle).copyToContainer(eq(manager.containerName(instance())), any(Path.class), eq("/"));
+        verify(lifecycle.getDockerClient()).copyArchiveToContainerCmd(manager.containerName(instance()));
+        verify(copyCmd).withRemotePath("/");
+        verify(copyCmd).exec();
         verify(lifecycle).exec(eq(manager.containerName(instance())), eq(List.of()), anyList(), any());
     }
 
@@ -298,8 +305,12 @@ class ComputeInstanceManagerTest {
         System.arraycopy("#!/bin/sh\n# \u00ff".getBytes(StandardCharsets.ISO_8859_1), 0, script, 0, 13);
         script[20] = (byte) 0xc3;
 
-        try (TarArchiveInputStream tar = new TarArchiveInputStream(
-                new ByteArrayInputStream(ComputeInstanceManager.userDataArchive(script)))) {
+        manager.runUserData(instance(), script);
+
+        ArgumentCaptor<InputStream> tarStream = ArgumentCaptor.forClass(InputStream.class);
+        verify(copyCmd).withRemotePath("/");
+        verify(copyCmd).withTarInputStream(tarStream.capture());
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(tarStream.getValue())) {
             TarArchiveEntry entry = tar.getNextEntry();
             assertEquals("var/lib/floci/user-data", entry.getName());
             assertEquals(0700, entry.getMode() & 0777);
@@ -309,8 +320,7 @@ class ComputeInstanceManagerTest {
 
     @Test
     void userDataThatCannotBeCopiedIsNotRun() {
-        doThrow(new IllegalStateException("container gone")).when(lifecycle)
-                .copyToContainer(anyString(), any(Path.class), anyString());
+        doThrow(new NotFoundException("container gone")).when(copyCmd).exec();
         assertEquals(-1, manager.runUserData(instance(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8)));
         verify(lifecycle, never()).exec(anyString(), anyList(), anyList(), any());
     }

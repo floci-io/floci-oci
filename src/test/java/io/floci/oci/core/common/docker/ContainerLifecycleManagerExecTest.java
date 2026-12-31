@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -75,7 +76,22 @@ class ContainerLifecycleManagerExecTest {
 
         ExecResult result = manager.exec(CONTAINER, null, List.of("psql"), Duration.ofMillis(50));
 
-        assertEquals(new ExecResult(-1, "partial", "FATAL: connection refused\ntimed out after 0s"), result);
+        assertEquals(new ExecResult(-1, "partial", "FATAL: connection refused\nTimed out after 0s"), result);
+    }
+
+    @Test
+    void execReturnsMinusOneAndPreservesInterruptFlagWhenInterrupted() {
+        when(startCmd.exec(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Thread.currentThread().interrupt();
+        try {
+            ExecResult result = manager.exec(CONTAINER, List.of(), List.of("sleep", "60"), Duration.ofSeconds(5));
+
+            assertEquals(new ExecResult(-1, "", "interrupted while waiting for the command"), result);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private static Frame frame(StreamType stream, String text) {

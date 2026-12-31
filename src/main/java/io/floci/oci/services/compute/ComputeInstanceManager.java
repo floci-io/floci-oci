@@ -4,6 +4,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -16,15 +17,9 @@ import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.compute.model.StoredInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -273,36 +268,8 @@ public class ComputeInstanceManager {
     }
 
     private void copyUserData(StoredInstance instance, byte[] script) {
-        Path archive = null;
-        try {
-            archive = Files.createTempFile("floci-oci-user-data", ".tar");
-            Files.write(archive, userDataArchive(script));
-            lifecycle.copyToContainer(containerName(instance), archive, "/");
-        } catch (IOException e) {
-            throw new IllegalStateException(e.getMessage(), e);
-        } finally {
-            if (archive != null) {
-                try {
-                    Files.deleteIfExists(archive);
-                } catch (IOException e) {
-                    LOG.debugv("Could not delete {0}: {1}", archive, e.getMessage());
-                }
-            }
-        }
-    }
-
-    /** A tar archive holding {@code script} at {@link #USER_DATA_PATH}, owned by root, mode 700. */
-    static byte[] userDataArchive(byte[] script) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(script.length + 1024);
-        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
-            TarArchiveEntry entry = new TarArchiveEntry(USER_DATA_PATH.substring(1));
-            entry.setSize(script.length);
-            entry.setMode(0100700);
-            tar.putArchiveEntry(entry);
-            tar.write(script);
-            tar.closeArchiveEntry();
-        }
-        return out.toByteArray();
+        RetryingTarCopier.copyBytes(lifecycle.getDockerClient(), containerName(instance), "/",
+                USER_DATA_PATH.substring(1), script, 0700);
     }
 
     /** Stops the container; one that is gone or already stopped is fine. */
