@@ -430,7 +430,8 @@ public class ApiGatewayAuthenticator implements Resettable {
             } else {
                 response = ApiGatewayDataPlaneResource.errorBuilder(status, "Unauthorized");
             }
-            setHeaders(response, failure.get("responseHeaderTransformations"), withAuth);
+            response = Transformation.responseHeaders(failure.get("responseHeaderTransformations"),
+                    "responseHeaderTransformations").apply(response, withAuth);
         } else {
             response = ApiGatewayDataPlaneResource.errorBuilder(401, "Unauthorized");
         }
@@ -456,22 +457,6 @@ public class ApiGatewayAuthenticator implements Resettable {
         } catch (NumberFormatException e) {
             LOG.debugv("Validation failure policy responseCode {0} is not a status; answering 401", resolved);
             return 401;
-        }
-    }
-
-    private static void setHeaders(Response.ResponseBuilder response, Object transformations, ContextTables tables) {
-        if (!(transformations instanceof Map<?, ?> policy) || !(policy.get("setHeaders") instanceof Map<?, ?> set)
-                || !(set.get("items") instanceof List<?> items)) {
-            return;
-        }
-        for (Object item : items) {
-            if (item instanceof Map<?, ?> header && header.get("name") instanceof String name
-                    && header.get("values") instanceof List<?> values) {
-                response.header(name, null);
-                for (Object value : values) {
-                    response.header(name, tables.substitute(String.valueOf(value)));
-                }
-            }
         }
     }
 

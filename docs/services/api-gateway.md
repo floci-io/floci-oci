@@ -113,10 +113,31 @@ applies to a gateway hostname.
 
 **Authentication and route authorization** are enforced; see the next section.
 
+**Rate limits, request validation and transformations** are enforced; see
+[Request and response policies](#request-and-response-policies).
+
 **Every other policy is stored but not enforced**: dynamic authentication (`dynamicAuthentication`),
-the `OAUTH2` validation failure policy, rate limiting, usage plans, mutual TLS, header, query and
-body validations, header and query transformations, response caching and logging. A deployment
-that sets any of them logs one warning naming them.
+the `OAUTH2` validation failure policy, usage plans, mutual TLS, response caching and logging. A
+deployment that sets any of them logs one warning naming them.
+
+## Request and response policies
+
+They apply in this order: the rate limit, authentication and authorization, the validations, the
+request transformations, the backend, and the response transformations.
+
+| Policy | What floci-oci does |
+|---|---|
+| `rateLimiting` | Counts the requests that reach a route of the deployment, all together (`TOTAL`) or by client address (`CLIENT_IP`, an IPv6 one by its /64 prefix). One over `rateInRequestsPerSecond` is `429` with `Retry-After` ([docs](https://docs.oracle.com/en-us/iaas/Content/APIGateway/Tasks/apigatewaylimitingbackendaccess.htm)) |
+| `headerValidations`, `queryParameterValidations` | A request without a `required` header or query parameter is `400`. Names match without regard to case ([docs](https://docs.oracle.com/en-us/iaas/Content/APIGateway/Tasks/apigatewayaddingrequestvalidation.htm)) |
+| `bodyValidation` | With `required`, a request without a body is `400` and one whose `Content-Type` is not in `content` is `415`. `type/*` and `*/*` ranges work |
+| `headerTransformations` (request and response), `queryParameterTransformations` | Renames, then sets, then filters, so an `ALLOW` list must name the headers set or renamed too. Values take the `${...}` context variables of the original request ([docs](https://docs.oracle.com/en-us/iaas/Content/APIGateway/Tasks/apigatewaymodifyingresponsesrequests.htm)) |
+
+- `validationMode` `PERMISSIVE` logs the failure and lets the request through, and `DISABLED` checks nothing.
+- A policy that breaks the SDK model or a documented limit is `400` when the deployment is created or
+  updated: too many items, a name in two transformations, or one of Oracle's
+  [protected headers](https://docs.oracle.com/en-us/iaas/Content/APIGateway/Tasks/apigatewaymodifyingresponsesrequests-protectedrequestresponseheaders.htm).
+- A transformation that would make an invalid header is ignored.
+- A `Host` header set by a transformation does not reach an HTTP backend, which gets its own.
 
 ## Authentication and authorization
 
@@ -149,8 +170,7 @@ request without a token never reaches an authorizer function. A `MODIFY_RESPONSE
 `validationFailurePolicy` replaces the `401`: `responseCode` is a status or a context variable
 such as `request.auth[responseCode]` (the authorizer's `context` on an `"active": false` answer),
 `responseMessage` becomes a `text/plain` body with `${...}` context variables substituted, and
-`responseHeaderTransformations.setHeaders` adds headers. Its `renameHeaders` and `filterHeaders`
-are stored only. The field is `responseHeaderTransformations`, as in oci-go-sdk and the Python SDK;
+`responseHeaderTransformations` changes the headers. The field is `responseHeaderTransformations`, as in oci-go-sdk and the Python SDK;
 the docs' examples write `responseTransformations.headerTransformations`.
 
 A deployment without an authentication policy lets every request through, whatever its routes'
@@ -211,8 +231,15 @@ snapshotted Oracle documentation under `local/oracle`. They are floci-oci's best
   an authentication policy ignores route authorization policies; the MODIFY_RESPONSE body is
   `text/plain` and keeps the `WWW-Authenticate` header.
 
+- Policies: the rate limit holds one second of requests, is checked before authentication, and does
+  not count CORS preflights; the `400` and `415` of a failed validation, where Oracle documents "a 4xx
+  error code"; a renamed header replaces one that already has the new name; a protected header in a
+  transformation is refused when the deployment is created.
+
 ## Notes & limitations
 
+- An invalid rate limit, validation or transformation stored by an earlier release is not enforced, and
+  is logged as a warning.
 - Gateways have no TLS front end: the data plane is served on floci-oci's own port and scheme,
   and `certificateId` and `caBundles` are stored only.
 - `PUBLIC` and `PRIVATE` gateways behave the same; nothing checks that a public gateway sits in a
