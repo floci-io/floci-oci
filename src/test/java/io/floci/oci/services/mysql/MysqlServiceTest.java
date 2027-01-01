@@ -176,7 +176,13 @@ class MysqlServiceTest {
     }
 
     private StoredMysqlDbSystem activeRealSystem() {
-        MysqlService.Created created = real.createDbSystem(createDetails());
+        return activeRealSystem("8.4");
+    }
+
+    private StoredMysqlDbSystem activeRealSystem(String version) {
+        Map<String, Object> details = createDetails();
+        details.put("mysqlVersion", version);
+        MysqlService.Created created = real.createDbSystem(details);
         when(containers.probeReady(any())).thenReturn(true);
         real.pollReadiness();
         return real.getDbSystem(created.system().getId());
@@ -599,16 +605,12 @@ class MysqlServiceTest {
     /** MySQL 9 opens data of 8.4 only, and setting 8.4 on a stopped system does not upgrade its data. */
     @Test
     void anUpgradeFrom80To9NeedsAStartOn84InBetween() {
-        Map<String, Object> details = createDetails();
-        details.put("mysqlVersion", "8.0");
-        StoredMysqlDbSystem system = real.createDbSystem(details).system();
-        when(containers.probeReady(any())).thenReturn(true);
-        real.pollReadiness();
+        StoredMysqlDbSystem system = activeRealSystem("8.0");
 
-        assertUpgradeTo9Refused(system);
+        assertVersionRefused(system, "9.2.0");
         real.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
         real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
-        assertUpgradeTo9Refused(system);
+        assertVersionRefused(system, "9.2.0");
 
         real.startDbSystem(system.getId(), null);
         real.pollReadiness();
@@ -621,11 +623,7 @@ class MysqlServiceTest {
     /** One stored by an older floci-oci, which did not record the version of the data. */
     @Test
     void aStoppedSystemWithoutARecordedVersionKeepsTheOneItHadBeforeAnUpdate() {
-        Map<String, Object> details = createDetails();
-        details.put("mysqlVersion", "8.0");
-        StoredMysqlDbSystem system = real.createDbSystem(details).system();
-        when(containers.probeReady(any())).thenReturn(true);
-        real.pollReadiness();
+        StoredMysqlDbSystem system = activeRealSystem("8.0");
         real.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
         StoredMysqlDbSystem stored = systems.get(system.getId()).orElseThrow();
         stored.setDataVersion(null);
@@ -633,7 +631,7 @@ class MysqlServiceTest {
 
         real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
 
-        assertUpgradeTo9Refused(system);
+        assertVersionRefused(system, "9.2.0");
     }
 
     /** Mock mode has no data to upgrade, so setting 8.4 is enough. */
@@ -649,10 +647,31 @@ class MysqlServiceTest {
         assertEquals("9.2.0", mock.getDbSystem(system.getId()).getMysqlVersion());
     }
 
-    private void assertUpgradeTo9Refused(StoredMysqlDbSystem system) {
+    @Test
+    void anOlderVersionIsRefused() {
+        StoredMysqlDbSystem system = activeRealSystem();
+
+        assertVersionRefused(system, "8.0");
+        assertVersionRefused(system, "8.4.2");
+
+        assertEquals("ACTIVE", real.getDbSystem(system.getId()).getLifecycleState());
+    }
+
+    /** The data of a stopped system is still of the version it last ran, so going back to it is no downgrade. */
+    @Test
+    void aStoppedSystemCanGoBackToTheVersionOfItsData() {
+        StoredMysqlDbSystem system = activeRealSystem("8.0");
+        real.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
+        real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
+        real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.0"), null);
+
+        assertEquals("8.0.41", systems.get(system.getId()).orElseThrow().getMysqlVersion());
+    }
+
+    private void assertVersionRefused(StoredMysqlDbSystem system, String version) {
         String before = real.getDbSystem(system.getId()).getMysqlVersion();
         OciException error = assertThrows(OciException.class, () -> real.updateDbSystem(system.getId(),
-                Map.of("displayName", "renamed", "mysqlVersion", "9.2.0"), null));
+                Map.of("displayName", "renamed", "mysqlVersion", version), null));
         assertEquals("InvalidParameter", error.getCode());
         assertEquals(400, error.getHttpStatus());
         assertEquals(before, real.getDbSystem(system.getId()).getMysqlVersion());
@@ -921,7 +940,7 @@ class MysqlServiceTest {
         String id = system.getId();
         String created = system.getTimeCreated();
         service.updateDbSystem(id, Map.of("deletionPolicy", Map.of("isDeleteProtected", false)), null);
-        service.updateDbSystem(id, Map.of("mysqlVersion", "8.0.41"), null);
+        service.updateDbSystem(id, Map.of("mysqlVersion", "9.2.0"), null);
         service.restartDbSystem(id, Map.of("shutdownType", "FAST"), null);
         service.stopDbSystem(id, Map.of("shutdownType", "FAST"), null);
         service.startDbSystem(id, null);
@@ -948,7 +967,7 @@ class MysqlServiceTest {
         assertEquals(List.of("com.oraclecloud.mysqlaas.createdbsystem.begin"), types(events));
         when(containers.probeReady(any())).thenReturn(true);
         service.pollReadiness();
-        service.updateDbSystem(id, Map.of("mysqlVersion", "8.0.41"), null);
+        service.updateDbSystem(id, Map.of("mysqlVersion", "9.2.0"), null);
         service.pollReadiness();
 
         assertEquals(beginAndEnd("createdbsystem", "upgradedbsystem"), types(events));
