@@ -17,6 +17,7 @@ final class DbSystemCatalog {
     static final String BASE_SHAPE = "VM.BaseDB.x86";
     static final String LVM = "LVM";
     private static final int ECPU_STEP = 4;
+    private static final int MAX_ECPUS = 256;
 
     /** The shapes that count OCPUs, from Oracle's documentation. A fixed shape ends in its number of OCPUs. */
     private static final Pattern OCPU_SHAPE = Pattern.compile("VM\\.Standard[\\w.]*?\\.(?:Flex|([1-9]\\d?))");
@@ -78,6 +79,10 @@ final class DbSystemCatalog {
             throw OciException.invalidParameter(
                     "request.computeCount The compute count should be in multiples of " + ECPU_STEP + ".");
         }
+        if (count > MAX_ECPUS) {
+            throw OciException.invalidParameter(
+                    "request.computeCount The compute count cannot be greater than " + MAX_ECPUS + ".");
+        }
     }
 
     static Map<String, Object> shapeWire() {
@@ -87,8 +92,8 @@ final class DbSystemCatalog {
         wire.put("shapeFamily", "VIRTUALMACHINE");
         wire.put("shapeType", "STANDARD_X86");
         wire.put("computeModel", "ECPU");
-        wire.put("availableCoreCount", 256);
-        wire.put("availableCoreCountPerNode", 256);
+        wire.put("availableCoreCount", MAX_ECPUS);
+        wire.put("availableCoreCountPerNode", MAX_ECPUS);
         wire.put("minimumCoreCount", ECPU_STEP);
         wire.put("minCoreCountPerNode", ECPU_STEP);
         wire.put("runtimeMinimumCoreCount", ECPU_STEP);

@@ -48,6 +48,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
     private static final String AVAILABLE = "AVAILABLE";
     private static final String STOPPED = "STOPPED";
     private static final String TERMINATED = "TERMINATED";
+    private static final int MAX_NODES = 2;
     private static final String EXTREME_PERFORMANCE = "ENTERPRISE_EDITION_EXTREME_PERFORMANCE";
     private static final List<String> EDITIONS = List.of("STANDARD_EDITION", "ENTERPRISE_EDITION",
             "ENTERPRISE_EDITION_HIGH_PERFORMANCE", EXTREME_PERFORMANCE, "ENTERPRISE_EDITION_DEVELOPER");
@@ -152,6 +153,9 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         if (nodeCount > 1 && !EXTREME_PERFORMANCE.equals(edition)) {
             throw OciException.invalidParameter(
                     "The database software edition must be Enterprise Edition - Extreme Performance.");
+        }
+        if (nodeCount > MAX_NODES) {
+            throw OciException.invalidParameter("nodeCount must be 1 or 2.");
         }
         attributes.put("nodeCount", nodeCount);
         addCompute(attributes, details);
@@ -339,10 +343,22 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
 
     /** Each node has a VNIC on the client subnet, so Networking keeps the subnet while the system exists. */
     private void addNodes(StoredDbSystem system, Map<String, Object> details, Instant now) {
+        List<StoredDbSystemPart> nodes = new ArrayList<>();
+        try {
+            addNodes(system, details, now, nodes);
+        } catch (RuntimeException e) {
+            // Nothing refers to the VNICs of a launch that fails, so nothing could delete them later.
+            detachVnics(nodes);
+            throw e;
+        }
+        system.setNodes(nodes);
+    }
+
+    private void addNodes(StoredDbSystem system, Map<String, Object> details, Instant now,
+                          List<StoredDbSystemPart> nodes) {
         Map<String, Object> attributes = system.getAttributes();
         int nodeCount = (Integer) attributes.get("nodeCount");
         List<?> faultDomains = (List<?>) attributes.get("faultDomains");
-        List<StoredDbSystemPart> nodes = new ArrayList<>();
         for (int i = 0; i < nodeCount; i++) {
             String hostname = attributes.get("hostname") + (nodeCount > 1 ? String.valueOf(i + 1) : "");
             String vnicId = networks.attachVnic(new NetworkReferences.VnicRequest(system.getId(),
@@ -360,7 +376,10 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
             node.getAttributes().put("softwareStorageSizeInGB", 200);
             nodes.add(node);
         }
-        system.setNodes(nodes);
+    }
+
+    private void detachVnics(List<StoredDbSystemPart> nodes) {
+        nodes.forEach(node -> networks.detachVnic((String) node.getAttributes().get("vnicId")));
     }
 
     private void addConnectionStrings(StoredDbSystem system) {
@@ -368,7 +387,13 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         String domain = (String) system.getAttributes().get("domain");
         String suffix = domain == null ? "" : "." + domain;
         String service = attributes.get("dbUniqueName") + suffix;
-        String byName = system.getAttributes().get("hostname") + suffix + ":" + LISTENER_PORT + "/" + service;
+        String host = system.getAttributes().get("hostname") + suffix;
+        if (system.getNodes().size() > 1) {
+            // Clients reach a cluster by its Single Client Access Name. Its form is inferred.
+            host = system.getAttributes().get("hostname") + "-scan" + suffix;
+            system.getAttributes().put("scanDnsName", host);
+        }
+        String byName = host + ":" + LISTENER_PORT + "/" + service;
         Map<String, Object> strings = new LinkedHashMap<>();
         strings.put("cdbDefault", byName);
         String address = networks.vnicPrivateIp((String) system.getNodes().getFirst().getAttributes().get("vnicId"));
@@ -448,7 +473,8 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
 
     /**
      * Filters by state and name, both as OCI does without regard to the case of the name, and sorts. TIMECREATED
-     * sorts newest first and the name alphabetically unless {@code sortOrder} says otherwise, as the SDK documents.
+     * sorts newest first and the name alphabetically, upper case first, unless {@code sortOrder} says otherwise, as
+     * the SDK documents.
      */
     private static List<Map<String, Object>> sorted(List<Map<String, Object>> wires, ListFilter filter,
                                                     String operation, String nameKey) {
@@ -462,7 +488,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         }
         boolean byName = byNameValue.equals(filter.sortBy());
         Function<Map<String, Object>, String> name = wire -> String.valueOf(wire.get(nameKey));
-        Comparator<Map<String, Object>> order = byName ? Comparator.comparing(name, String.CASE_INSENSITIVE_ORDER)
+        Comparator<Map<String, Object>> order = byName ? Comparator.comparing(name)
                 : Timestamps.byTime(wire -> (String) wire.get("timeCreated"));
         order = order.thenComparing(wire -> (String) wire.get("id"));
         if (filter.sortOrder() != null ? "DESC".equals(filter.sortOrder()) : !byName) {
@@ -513,6 +539,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
             system.getNodes().forEach(node ->
                     networks.setVnicNsgs((String) node.getAttributes().get("vnicId"), nsgIds));
         }
+        // Recorded: a resize changes the cores a node reports, but not the etag of the node.
         if (!before.get("cpuCoreCount").equals(attributes.get("cpuCoreCount"))) {
             system.getNodes().forEach(node ->
                     node.getAttributes().put("cpuCoreCount", attributes.get("cpuCoreCount")));
@@ -571,6 +598,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         return true;
     }
 
+    /** The VNICs of the nodes stay in their compartment, as Oracle documents it for the VNICs of an instance. */
     public synchronized Result changeCompartment(String dbSystemId, String compartmentId, String ifMatch) {
         StoredDbSystem system = changeable(dbSystemId, ifMatch);
         if (compartmentId.equals(system.getCompartmentId())) {
@@ -593,10 +621,8 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         system.setLifecycleState(TERMINATED);
         system.getDbHome().setLifecycleState(TERMINATED);
         system.getDatabase().setLifecycleState(TERMINATED);
-        system.getNodes().forEach(node -> {
-            node.setLifecycleState(TERMINATED);
-            networks.detachVnic((String) node.getAttributes().get("vnicId"));
-        });
+        system.getNodes().forEach(node -> node.setLifecycleState(TERMINATED));
+        detachVnics(system.getNodes());
         store(system);
         return record("Terminate DB System", "DELETED", system, everything(system));
     }

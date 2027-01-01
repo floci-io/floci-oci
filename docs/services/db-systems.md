@@ -86,12 +86,15 @@ Recorded from OCI in `us-ashburn-1` on 2027-01-01, in a tenancy with one `VM.Bas
   configurations written for them can be tested. They count OCPUs in `cpuCoreCount`.
 - A missing `databaseEdition` is `400 InvalidParameter`. OCI answers `500 InternalError`.
 - `availabilityDomain` is not checked. OCI refuses an unknown one.
-- There are no service limits.
+- There are no service limits, but `VM.BaseDB.x86` takes at most 256 ECPUs, the count its shape
+  reports, and a system at most two nodes. The messages of those two refusals are inferred.
 - ListDbSystemShapes returns `VM.BaseDB.x86` only, without the Exadata shapes.
-- **Inferred, not recorded:** the refusal of other characters in `dbName`, the full versions behind releases other than 19, `recoStorageSizeInGB`
-  for other initial sizes, ASM storage (the same sizes as LVM), two-node systems, the default
-  `displayName`, the answer to a successful compartment move, `RESET` and `SOFTRESET`, and the work
-  request of a changed password or backup configuration.
+- **Inferred, not recorded:** the refusal of other characters in `dbName`, the full versions
+  behind releases other than 19, `recoStorageSizeInGB` for other initial sizes, ASM storage (the
+  same sizes as LVM), two-node systems and their SCAN name, the default `displayName`, the answer
+  to a successful compartment move (the VNICs of the nodes stay in their compartment, as Oracle
+  documents it for compute instances), `RESET` and `SOFTRESET`, and the work request of a changed
+  password or backup configuration.
 
 ## Quickstart
 

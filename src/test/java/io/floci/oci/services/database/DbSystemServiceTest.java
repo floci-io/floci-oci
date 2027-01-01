@@ -47,6 +47,7 @@ class DbSystemServiceTest {
     private static final class TestNetwork implements NetworkReferences {
         private final List<VnicRequest> attached = new ArrayList<>();
         private final List<String> detached = new ArrayList<>();
+        private int freeAddresses = -1;
         private final List<List<String>> nsgChanges = new ArrayList<>();
         private String domain = "db.test.oraclevcn.com";
 
@@ -74,6 +75,9 @@ class DbSystemServiceTest {
 
         @Override
         public String attachVnic(VnicRequest request) {
+            if (attached.size() == freeAddresses) {
+                throw OciException.conflict("no free address");
+            }
             attached.add(request);
             return "ocid1.vnic.oc1.iad.vnic" + attached.size();
         }
@@ -222,6 +226,11 @@ class DbSystemServiceTest {
                 () -> launch("computeCount", null));
         assertInvalid("request.computeCount The compute count should be in multiples of 4.",
                 () -> launch("computeCount", 3));
+        assertInvalid("request.computeCount The compute count cannot be greater than 256.",
+                () -> launch("computeCount", 260));
+        assertEquals(512, launch("computeCount", 256).getAttributes().get("memorySizeInGBs"));
+        assertInvalid("nodeCount must be 1 or 2.",
+                () -> launch("nodeCount", 3, "databaseEdition", "ENTERPRISE_EDITION_EXTREME_PERFORMANCE"));
         assertInvalid("Initial data storage size for DB options with StorageManagement having value of LVM must be one"
                         + " of [256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960]",
                 () -> launch("initialDataStorageSizeInGB", 300));
@@ -298,6 +307,27 @@ class DbSystemServiceTest {
                 () -> update(fixed, Map.of("shape", "VM.BaseDB.x86")));
     }
 
+    @Test
+    void aClusterHasTwoNodesAndIsReachedByItsScanName() {
+        StoredDbSystem system = launch("nodeCount", 2, "databaseEdition", "ENTERPRISE_EDITION_EXTREME_PERFORMANCE");
+        assertEquals(List.of("dbhost1", "dbhost2"),
+                system.getNodes().stream().map(node -> node.getAttributes().get("hostname")).toList());
+        String scan = "dbhost-scan." + system.getAttributes().get("domain");
+        assertEquals(scan, system.toWire().get("scanDnsName"));
+        Map<?, ?> strings = (Map<?, ?>) system.databaseWire().get("connectionStrings");
+        assertTrue(((String) strings.get("cdbDefault")).startsWith(scan + ":1521/"));
+        assertNull(launch().toWire().get("scanDnsName"));
+    }
+
+    @Test
+    void aLaunchThatRunsOutOfAddressesKeepsNoVnic() {
+        network.freeAddresses = 1;
+        assertThrows(OciException.class, () -> launch("nodeCount", 2,
+                "databaseEdition", "ENTERPRISE_EDITION_EXTREME_PERFORMANCE"));
+        assertEquals(List.of("ocid1.vnic.oc1.iad.vnic1"), network.detached);
+        assertTrue(listed(null, null, null, null).isEmpty());
+    }
+
     // ── Lists ──────────────────────────────────────────────────────────────────
 
     @Test
@@ -306,12 +336,12 @@ class DbSystemServiceTest {
         clock.advance(Duration.ofMinutes(1));
         StoredDbSystem newer = launch("displayName", "Alpha");
         clock.advance(Duration.ofMinutes(1));
-        StoredDbSystem gone = launch("displayName", "gone");
+        StoredDbSystem gone = launch("displayName", "Gone");
         service.terminate(gone.getId(), null);
 
         assertEquals(List.of(gone.getId(), newer.getId(), older.getId()), listed(null, null, null, null));
         assertEquals(List.of(older.getId(), newer.getId(), gone.getId()), listed(null, null, "TIMECREATED", "ASC"));
-        assertEquals(List.of(newer.getId(), older.getId(), gone.getId()), listed(null, null, "DISPLAYNAME", null));
+        assertEquals(List.of(newer.getId(), gone.getId(), older.getId()), listed(null, null, "DISPLAYNAME", null));
         assertEquals(List.of(older.getId()), listed("AVAILABLE", "BETA", null, null));
         assertTrue(service.list(COMPARTMENT, "OTHER-AD", filter(null, null, null, null)).isEmpty());
         assertInvalid("listDbSystemsFilterByLifecycleStateQueryParam NOPE is not valid",
@@ -390,6 +420,9 @@ class DbSystemServiceTest {
         assertEquals(2, resized.getAttributes().get("cpuCoreCount"));
         assertEquals(16, resized.getAttributes().get("memorySizeInGBs"));
         assertEquals(2, resized.getNodes().getFirst().getAttributes().get("cpuCoreCount"));
+        assertEquals(system.getNodes().getFirst().getEtag(), resized.getNodes().getFirst().getEtag());
+        assertInvalid("request.computeCount The compute count cannot be greater than 256.",
+                () -> update(system, Map.of("computeModel", "ECPU", "computeCount", 260)));
     }
 
     @Test
