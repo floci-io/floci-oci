@@ -1,5 +1,6 @@
 package io.floci.oci.services.psql;
 
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.ServiceConfigAccess;
 import io.floci.oci.core.common.docker.ContainerBuilder;
@@ -9,7 +10,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.psql.model.StoredDbSystem;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -464,7 +464,7 @@ public class PsqlContainerManager {
      * Docker publishes it for, or a local listener), so its endpoint survives a restart.
      */
     private int claimPort(int previous) {
-        if (previous > 0 && portAllocator.reclaim(previous)) {
+        if (previous > 0 && portAllocator.allocateIfFree(previous).isPresent()) {
             return previous;
         }
         return portAllocator.allocate(config.services().psql().basePort(), config.services().psql().maxPort());

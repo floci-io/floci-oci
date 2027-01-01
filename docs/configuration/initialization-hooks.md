@@ -11,6 +11,10 @@ floci-oci runs shell scripts from lifecycle-phase directories, mirroring the oth
 
 Scripts run in lexicographic order. A failing `start`/`ready` script aborts startup.
 
+On Windows, where there is no `/bin/sh`, `.sh` scripts are skipped with a warning naming the file, unless
+`floci-oci.init-hooks.shell-executable` points at a shell such as Git Bash. `.ps1`, `.cmd` and `.bat` scripts run there, and `.py`
+scripts run with `python` instead of `python3`.
+
 ```yaml
 # docker-compose.yml
 services:

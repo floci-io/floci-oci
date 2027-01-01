@@ -1,9 +1,8 @@
 package io.floci.oci.services.loadbalancer;
 
-import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.OciException;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.loadbalancer.model.StoredBackend;
 import io.floci.oci.services.loadbalancer.model.StoredBackendSet;
 import io.floci.oci.services.loadbalancer.model.StoredListener;
@@ -91,7 +90,6 @@ public class LoadBalancerDataPlane {
     private final EmulatorConfig config;
     private final PortAllocator portAllocator;
     private final LoadBalancerHealthChecker healthChecker;
-    private final CurrentContainerNetworkResolver networkResolver;
     private final Map<String, ListenerRuntime> listeners = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> sequences = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> connections = new ConcurrentHashMap<>();
@@ -105,13 +103,11 @@ public class LoadBalancerDataPlane {
 
     @Inject
     public LoadBalancerDataPlane(Vertx vertx, EmulatorConfig config, PortAllocator portAllocator,
-                                 LoadBalancerHealthChecker healthChecker,
-                                 CurrentContainerNetworkResolver networkResolver) {
+                                 LoadBalancerHealthChecker healthChecker) {
         this.vertx = vertx;
         this.config = config;
         this.portAllocator = portAllocator;
         this.healthChecker = healthChecker;
-        this.networkResolver = networkResolver;
     }
 
     /** A listener now served on another host port than the one {@link #publish} recorded on it. */
@@ -301,27 +297,22 @@ public class LoadBalancerDataPlane {
     int claimPort(Integer previous) {
         int base = config.services().loadbalancer().listenerBasePort();
         int max = config.services().loadbalancer().listenerMaxPort();
-        String ownContainerId = ownContainerId();
         if (previous != null && previous >= base && previous <= max
-                && portAllocator.reclaim(previous, ownContainerId)) {
+                && portAllocator.allocateIfFreeForInProcessListener(previous).isPresent()) {
             return previous;
         }
-        return allocatePort(ownContainerId);
+        return allocatePort();
     }
 
-    private int allocatePort(String ownContainerId) {
+    private int allocatePort() {
         int base = config.services().loadbalancer().listenerBasePort();
         int max = config.services().loadbalancer().listenerMaxPort();
         try {
-            return portAllocator.allocate(base, max, ownContainerId);
+            return portAllocator.allocateForInProcessListener(base, max);
         } catch (RuntimeException e) {
             throw OciException.limitExceeded("No free host port for a load balancer listener in " + base + "-" + max
                     + "; raise floci-oci.services.loadbalancer.listener-max-port");
         }
-    }
-
-    private String ownContainerId() {
-        return networkResolver.resolveContainerId().orElse(null);
     }
 
     private void start(ListenerRuntime runtime) {
@@ -414,7 +405,7 @@ public class LoadBalancerDataPlane {
         int failed = runtime.hostPort;
         if (++runtime.attempts < MAX_BIND_ATTEMPTS) {
             try {
-                runtime.hostPort = allocatePort(ownContainerId());
+                runtime.hostPort = allocatePort();
                 runtime.moved = true;
                 portAllocator.release(failed);
                 start(runtime);

@@ -1,7 +1,7 @@
 package io.floci.oci.services.loadbalancer;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.oci.core.common.docker.PortAllocator;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.testing.TestCompartments;
 import io.floci.oci.testing.TestNetworks;
 import io.quarkus.test.junit.QuarkusTest;
@@ -57,7 +57,6 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
 
@@ -548,7 +547,7 @@ class LoadBalancerDataPlaneTest {
             held.bind(new InetSocketAddress("0.0.0.0", 0));
             int heldPort = held.getLocalPort();
             doReturn(heldPort).doCallRealMethod()
-                    .when(portAllocator).allocate(anyInt(), anyInt(), any());
+                    .when(portAllocator).allocateForInProcessListener(anyInt(), anyInt());
             HttpServer moveBackend = backend("moved");
             try {
                 String lbId = createLoadBalancer("lb-moved", Map.of("moved", Map.of("policy", "ROUND_ROBIN",

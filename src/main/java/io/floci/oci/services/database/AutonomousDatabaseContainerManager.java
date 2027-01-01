@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Ports;
+import io.floci.core.docker.PortAllocator;
 import io.floci.oci.config.EmulatorConfig;
 import io.floci.oci.core.common.docker.ContainerBuilder;
 import io.floci.oci.core.common.docker.ContainerLifecycleManager;
@@ -15,7 +16,6 @@ import io.floci.oci.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.oci.core.common.docker.ContainerSpec;
 import io.floci.oci.core.common.docker.ContainerStorageHelper;
 import io.floci.oci.core.common.docker.ImageCacheService;
-import io.floci.oci.core.common.docker.PortAllocator;
 import io.floci.oci.services.database.model.StoredAutonomousDatabase;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -413,7 +413,7 @@ public class AutonomousDatabaseContainerManager {
      * otherwise a free one from the configured range.
      */
     private int claimPort(int previous) {
-        if (previous > 0 && portAllocator.reclaim(previous)) {
+        if (previous > 0 && portAllocator.allocateIfFree(previous).isPresent()) {
             return previous;
         }
         return portAllocator.allocate(config.services().database().basePort(),
