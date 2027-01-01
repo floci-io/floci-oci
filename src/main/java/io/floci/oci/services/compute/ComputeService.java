@@ -48,6 +48,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,8 +63,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -121,11 +125,22 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             + " Availability Domain.";
     static final String REPLICA_IN_OWN_DOMAIN = "Target AD %s cannot be the same as the source volume";
     private static final Pattern DEVICE = Pattern.compile("/dev/oracleoci/oraclevd[a-z]{1,2}");
-    private static final DateTimeFormatter NAME_STAMP =
+    static final DateTimeFormatter NAME_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").withZone(ZoneOffset.UTC);
 
     /** A volume as an answer shows it, with the replicas it lists. */
     public record VolumeAnswer(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {
+    }
+
+    /**
+     * The files a new volume starts with.
+     *
+     * @param details   the {@code sourceDetails} the volume reads back
+     * @param sizeInGBs the volume's size unless the create asks for more
+     * @param queue     the OCID whose background work the copy waits its turn with
+     * @param copyInto  copies the files into the volume with the given OCID; it throws when that fails
+     */
+    record VolumeSource(Map<String, Object> details, long sizeInGBs, String queue, Consumer<String> copyInto) {
     }
 
     /** One entry of a create's or an update's {@code blockVolumeReplicas}, with the region of its domain. */
@@ -162,6 +177,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     private final ExecutorService ownedLifecycle;
     private final Executor userDataRunner;
     private final Map<String, FutureTask<Void>> userDataRuns = new ConcurrentHashMap<>();
+    /** How many backups of a volume are under way; guarded by this. */
+    private final Map<String, Integer> beingBackedUp = new HashMap<>();
+    /** Held while a volume's files are copied and while a container that mounts it starts. */
+    private final Map<String, ReentrantLock> volumeLocks = new ConcurrentHashMap<>();
 
     @Inject
     public ComputeService(StorageFactory storageFactory, EmulatorConfig config, ServiceRegistry serviceRegistry,
@@ -248,7 +267,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .enabled(config.services().compute().enabled())
                 .storageKey("compute")
                 .resourceClasses(ComputeController.class, ComputeMetadataController.class,
-                        ComputeFederationController.class, VolumeBackupPolicyController.class)
+                        ComputeFederationController.class, VolumeBackupPolicyController.class,
+                        VolumeBackupController.class)
                 .build());
         if (realMode() && config.services().compute().enabled()) {
             restartPersisted();
@@ -1551,13 +1571,17 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * for in {@code blockVolumeReplicas} is AVAILABLE at once too; OCI accepts one even in the volume's
      * own availability domain, unlike an update. A volume activated from a replica
      * ({@code sourceDetails} of type {@code blockVolumeReplica}) takes the replica's size; one made from
-     * a backup or another volume is not emulated. A create whose replica cannot be stored keeps no
-     * volume either.
+     * another volume is not emulated. A create whose replica cannot be stored keeps no volume either.
      */
     public synchronized StoredVolume createVolume(Map<String, Object> details) {
+        return createVolume(details, null);
+    }
+
+    /** {@link #createVolume}, in real mode PROVISIONING until the files of {@code filledFrom}, if any, are in it. */
+    synchronized StoredVolume createVolume(Map<String, Object> details, VolumeSource filledFrom) {
         Map<String, Object> d = details != null ? details : Map.of();
         String compartmentId = ComputeRequests.requireString(d, "compartmentId");
-        StoredBlockVolumeReplica sourceReplica = activationSource(d);
+        StoredBlockVolumeReplica sourceReplica = filledFrom != null ? null : activationSource(d);
         String availabilityDomain = ComputeRequests.requireString(d, "availabilityDomain");
         if (!knownAvailabilityDomain.test(availabilityDomain)) {
             throw OciException.invalidParameter("Unknown availability domain: " + availabilityDomain);
@@ -1568,7 +1592,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         Long sizeInGBs = ComputeRequests.longValue(d, "sizeInGBs");
         Long sizeInMBs = ComputeRequests.longValue(d, "sizeInMBs");
-        long defaultSize = sourceReplica != null ? sourceReplica.sizeInGBs() : DEFAULT_VOLUME_GBS;
+        long defaultSize = sourceReplica != null ? sourceReplica.sizeInGBs()
+                : filledFrom != null ? filledFrom.sizeInGBs() : DEFAULT_VOLUME_GBS;
         long size = sizeInGBs != null ? sizeInGBs
                 : sizeInMBs != null ? Math.ceilDiv(sizeInMBs, 1024L) : defaultSize;
         requireVolumeSize(size, sizeInGBs != null || sizeInMBs == null ? "sizeInGBs" : "sizeInMBs");
@@ -1585,6 +1610,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         Map<String, String> freeformTags = ComputeRequests.stringMap(d, "freeformTags");
         Map<String, Map<String, Object>> definedTags = ComputeRequests.definedTags(d, "definedTags");
         Instant now = clock.instant();
+        if (filledFrom != null && size < filledFrom.sizeInGBs()) {
+            throw OciException.invalidParameter("A volume cannot be smaller than its source: " + size
+                    + " GB is below " + filledFrom.sizeInGBs());
+        }
         StoredVolume volume = new StoredVolume();
         volume.setId(Ocids.generate("volume", ociContext.realm(), ociContext.regionCode()));
         volume.setCompartmentId(compartmentId);
@@ -1603,7 +1632,11 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             source.put("id", sourceReplica.id());
             volume.setSourceDetails(source);
         }
-        volume.setLifecycleState("AVAILABLE");
+        if (filledFrom != null) {
+            volume.setSourceDetails(new LinkedHashMap<>(filledFrom.details()));
+        }
+        boolean toFill = filledFrom != null && realMode();
+        volume.setLifecycleState(toFill ? "PROVISIONING" : "AVAILABLE");
         volume.setTimeCreated(now.toString());
         volume.setEtag(Etags.newEtag());
         volumes.put(volume.getId(), volume);
@@ -1619,8 +1652,172 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             }
         }
         LOG.infov("createVolume {0} ({1}), {2} GB", volume.getDisplayName(), volume.getId(), String.valueOf(size));
+        if (toFill) {
+            volumeEvents.creating(volume);
+            StoredVolume answer = volume.copy();
+            inBackground(filledFrom.queue(), () -> fill(answer.getId(), filledFrom));
+            return answer;
+        }
         volumeEvents.created(volume);
         return volume;
+    }
+
+    /** Copies the source's files into the volume, which is then AVAILABLE, or FAULTY when that failed. */
+    private void fill(String id, VolumeSource source) {
+        boolean filled = false;
+        if (volumeState(id).isPresent()) {
+            try {
+                source.copyInto().accept(id);
+                filled = true;
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not copy the files of {0} into volume {1}: {2}", source.queue(), id, e.getMessage());
+            }
+        }
+        if (!settleFilled(id, filled)) {
+            removeBacking(id);
+        }
+    }
+
+    /** False when the volume is gone: its create was undone, or everything was reset. */
+    private synchronized boolean settleFilled(String id, boolean filled) {
+        StoredVolume volume = volumes.get(id).orElse(null);
+        if (volume == null) {
+            return false;
+        }
+        StoredVolume settled = volume.copy();
+        settled.setLifecycleState(filled ? "AVAILABLE" : "FAULTY");
+        settled.setBackingCreated(filled);
+        settled.setEtag(Etags.newEtag());
+        volumes.put(id, settled);
+        if (filled) {
+            volumeEvents.filled(settled);
+        }
+        return true;
+    }
+
+    /** The volumes a restart of floci-oci left half filled, FAULTY from now on, in every tenancy and region. */
+    synchronized List<String> abandonFilling() {
+        List<String> abandoned = new ArrayList<>();
+        TenancyAwareStorageBackend.entriesByPartition(volumes, null).forEach((partition, entries) ->
+                entries.forEach((id, volume) -> {
+                    if ("PROVISIONING".equals(volume.getLifecycleState())) {
+                        StoredVolume faulty = volume.copy();
+                        faulty.setLifecycleState("FAULTY");
+                        faulty.setEtag(Etags.newEtag());
+                        TenancyAwareStorageBackend.putIn(volumes, partition, id, faulty);
+                        abandoned.add(id);
+                    }
+                }));
+        return abandoned;
+    }
+
+    /**
+     * Runs {@code task} for the caller's tenancy and region, after the earlier tasks of the same {@code queue}.
+     * False when no more work is taken, because floci-oci stops.
+     */
+    boolean inBackground(String queue, Runnable task) {
+        String tenancyId = ociContext.tenancyId();
+        String region = ociContext.region();
+        return lifecycle.execute(queue, () -> partitions.runAs(tenancyId, region, task));
+    }
+
+    /**
+     * The AVAILABLE volume {@code id}, which cannot be deleted from now on until the backup it is reserved for is
+     * done or {@link #releaseFromBackup} gives it up.
+     */
+    synchronized StoredVolume reserveForBackup(String id) {
+        StoredVolume volume = availableVolume(id);
+        beingBackedUp.merge(id, 1, Integer::sum);
+        return volume;
+    }
+
+    /** Ends one reservation of {@link #reserveForBackup}; false when a reset forgot the volume meanwhile. */
+    synchronized boolean releaseFromBackup(String id) {
+        beingBackedUp.computeIfPresent(id, (key, count) -> count > 1 ? count - 1 : null);
+        return volumes.get(id).isPresent();
+    }
+
+    /**
+     * Whether the volume has had files, which a backup then needs to find.
+     *
+     * @throws IllegalStateException when the volume is gone: a reset forgot it while its backup waited
+     */
+    synchronized boolean hasFiles(String id) {
+        return volumes.get(id).orElseThrow(() -> new IllegalStateException("The volume is gone")).isBackingCreated();
+    }
+
+    /**
+     * Runs {@code backup} of a reserved volume in the background, between the steps of the instance the volume is
+     * attached to, so the container is neither stopped nor created again meanwhile. It ends the reservation. A
+     * reset cannot remove a Docker volume that is being copied, so that is done here once the copy is over.
+     */
+    synchronized void backUp(String volumeId, Runnable backup) {
+        String queue = volumeAttachments.scan(k -> true).stream()
+                .filter(va -> volumeId.equals(va.volumeId()) && va.isLive())
+                .map(StoredVolumeAttachment::instanceId).findFirst().orElse(volumeId);
+        boolean accepted = inBackground(queue, () -> {
+            try {
+                backup.run();
+            } finally {
+                if (!releaseFromBackup(volumeId)) {
+                    removeBacking(volumeId);
+                }
+            }
+        });
+        if (!accepted) {
+            throw new IllegalStateException("The backup of volume " + volumeId + " cannot start: floci-oci stops");
+        }
+    }
+
+    /**
+     * Runs {@code copy} while nothing writes to the volume: the containers that mount it are paused, and none that
+     * would mount it starts. So the files are those of one moment, as in a snapshot of a disk.
+     */
+    void whileFrozen(String volumeId, Runnable copy) {
+        ReentrantLock lock = volumeLocks.computeIfAbsent(volumeId, id -> new ReentrantLock());
+        List<StoredInstance> frozen = new ArrayList<>();
+        lock.lock();
+        try {
+            for (StoredInstance instance : writersOf(volumeId)) {
+                if (manager.freeze(instance)) {
+                    frozen.add(instance);
+                }
+            }
+            copy.run();
+        } finally {
+            frozen.forEach(manager::unfreeze);
+            lock.unlock();
+        }
+    }
+
+    private synchronized List<StoredInstance> writersOf(String volumeId) {
+        return instances.scan(k -> true).stream()
+                .filter(instance -> !"TERMINATED".equals(instance.getLifecycleState())
+                        && instance.getMountedAttachmentIds() != null)
+                .filter(instance -> instance.getMountedAttachmentIds().stream()
+                        .map(id -> volumeAttachments.get(id).orElse(null))
+                        .anyMatch(va -> va != null && volumeId.equals(va.volumeId()) && !va.readOnly()))
+                .toList();
+    }
+
+    /** The volumes the instance's container has mounted since it was created. */
+    private synchronized List<String> mountedVolumes(StoredInstance instance) {
+        List<String> mounted = instance.getMountedAttachmentIds();
+        return mounted == null ? List.of() : mounted.stream()
+                .map(id -> volumeAttachments.get(id).orElse(null))
+                .filter(Objects::nonNull).map(StoredVolumeAttachment::volumeId).toList();
+    }
+
+    /** Runs {@code start}, which mounts these volumes, once no copy of any of them is under way. */
+    private <T> T unfrozen(List<String> volumeIds, Supplier<T> start) {
+        List<ReentrantLock> locks = volumeIds.stream().distinct().sorted()
+                .map(id -> volumeLocks.computeIfAbsent(id, key -> new ReentrantLock())).toList();
+        locks.forEach(ReentrantLock::lock);
+        try {
+            return start.get();
+        } finally {
+            locks.forEach(ReentrantLock::unlock);
+        }
     }
 
     /**
@@ -1639,14 +1836,15 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
 
     /**
      * The replica a create activates as a volume, or null for a plain create. It must be AVAILABLE and
-     * in this region: OCI serves a replica in its own region only. Every other source is 501.
+     * in this region: OCI serves a replica in its own region only. Every other source is 501; a backup
+     * comes with {@link VolumeBackupService#createVolume}.
      */
     private StoredBlockVolumeReplica activationSource(Map<String, Object> d) {
         Object source = d.get("sourceDetails");
         if (d.get("volumeBackupId") != null || source != null && !(source instanceof Map<?, ?> map
                 && map.get("type") instanceof String type && "blockVolumeReplica".equalsIgnoreCase(type))) {
-            throw OciException.notImplemented("Creating a volume from a backup or another volume is not emulated by"
-                    + " floci-oci");
+            throw OciException.notImplemented("Creating a volume from another volume or from the changes between two"
+                    + " backups is not emulated by floci-oci");
         }
         if (source == null) {
             return null;
@@ -1767,6 +1965,18 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             throw OciException.missingParameter(availabilityDomain != null || volumeGroupReplicaId != null
                     ? "Missing compartmentId" : "Missing Parameter");
         }
+    }
+
+    /** The volume an attachment or a backup names: 400 when it is unknown or TERMINATED, 409 in any other state. */
+    synchronized StoredVolume availableVolume(String id) {
+        StoredVolume volume = volumes.get(id)
+                .filter(v -> !"TERMINATED".equals(v.getLifecycleState()))
+                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
+                        "Authorization failed or requested resource not found: volume " + id));
+        if (!"AVAILABLE".equals(volume.getLifecycleState())) {
+            throw OciException.incorrectState("Volume " + id + " is " + volume.getLifecycleState());
+        }
+        return volume;
     }
 
     public synchronized StoredVolume getVolume(String id) {
@@ -1920,8 +2130,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
      * DeleteVolume: TERMINATED at once. In real mode its Docker volume is removed as soon as no
      * instance container mounts it: a volume detached from a STOPPED instance stays mounted in that
      * container until its next START creates it again, or until it is terminated. A volume that is
-     * still attached is 409 IncorrectState, one with a replica 409 Conflict as on OCI; deleting a
-     * TERMINATED one changes nothing.
+     * still attached, PROVISIONING or being backed up is 409 IncorrectState, one with a replica 409
+     * Conflict as on OCI; deleting a TERMINATED one changes nothing.
      */
     public synchronized void deleteVolume(String id, String ifMatch) {
         StoredVolume volume = getVolume(id);
@@ -1937,6 +2147,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         }
         if (!replicasOf(id).isEmpty()) {
             throw OciException.conflict(String.format(REPLICATION_ENABLED, id));
+        }
+        if ("PROVISIONING".equals(volume.getLifecycleState())) {
+            throw OciException.incorrectState("Volume " + id + " is PROVISIONING");
+        }
+        if (beingBackedUp.containsKey(id)) {
+            throw OciException.incorrectState("A backup of volume " + id + " is being created");
         }
         volume.setLifecycleState("TERMINATED");
         volume.setEtag(Etags.newEtag());
@@ -1985,6 +2201,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                     id, e.getMessage());
             return;
         }
+        volumeLocks.remove(id);
         synchronized (this) {
             volumes.get(id).ifPresent(volume -> {
                 volume.setBackingRemoved(true);
@@ -2037,10 +2254,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         if (!Set.of("RUNNING", "STOPPED").contains(instance.getLifecycleState())) {
             throw incorrectState(instance);
         }
-        StoredVolume volume = volumes.get(volumeId)
-                .filter(v -> !"TERMINATED".equals(v.getLifecycleState()))
-                .orElseThrow(() -> OciException.relatedResourceNotAuthorizedOrNotFound(
-                        "Authorization failed or requested resource not found: volume " + volumeId));
+        StoredVolume volume = availableVolume(volumeId);
         if (!volume.getAvailabilityDomain().equalsIgnoreCase(instance.getAvailabilityDomain())) {
             throw OciException.invalidParameter("Volume " + volumeId + " is in " + volume.getAvailabilityDomain()
                     + " and instance " + instanceId + " in " + instance.getAvailabilityDomain());
@@ -2167,7 +2381,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not change the volumes of compute instance {0}", id);
             settleAttachments(id, false, plan.pending());
-            if (manager.resume(current).isEmpty()) {
+            if (unfrozen(mountedVolumes(current), () -> manager.resume(current)).isEmpty()) {
                 try {
                     startContainer(current);
                 } catch (RuntimeException again) {
@@ -2449,8 +2663,10 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
         List<ComputeInstanceManager.VolumeMount> mounts = mounted.stream()
                 .map(va -> new ComputeInstanceManager.VolumeMount(va.volumeId(), va.mountPath(), va.readOnly()))
                 .toList();
-        ComputeInstanceManager.Started started = manager.start(instance,
-                image, ComputeRequests.map(instance.getAttributes(), "shapeConfig"), mounts);
+        ComputeInstanceManager.Started started = unfrozen(
+                mounts.stream().map(ComputeInstanceManager.VolumeMount::volumeId).toList(),
+                () -> manager.start(instance, image,
+                        ComputeRequests.map(instance.getAttributes(), "shapeConfig"), mounts));
         List<String> mountedIds = mounted.stream().map(StoredVolumeAttachment::id).toList();
         synchronized (this) {
             instances.get(instance.getId()).ifPresent(stored -> {
@@ -2459,6 +2675,12 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 stored.setMountedAttachmentIds(new ArrayList<>(mountedIds));
                 instances.put(stored.getId(), stored);
             });
+            for (ComputeInstanceManager.VolumeMount mount : mounts) {
+                volumes.get(mount.volumeId()).filter(volume -> !volume.isBackingCreated()).ifPresent(volume -> {
+                    volume.setBackingCreated(true);
+                    volumes.put(volume.getId(), volume);
+                });
+            }
             instance.setSshHostPort(started.sshHostPort());
             instance.setMountedAttachmentIds(new ArrayList<>(mountedIds));
         }
@@ -2637,7 +2859,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
             settleAttachments(current.getId(), true, plan.pending());
             return;
         }
-        Optional<String> ip = manager.resume(current);
+        Optional<String> ip = unfrozen(mountedVolumes(current), () -> manager.resume(current));
         if (ip.isEmpty()) {
             startContainer(current);
         } else {
@@ -2661,7 +2883,7 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 startContainer(current);
                 return;
             }
-            String ip = manager.restart(current);
+            String ip = unfrozen(mountedVolumes(current), () -> manager.restart(current));
             if (ip != null) {
                 recordIp(current.getId(), ip);
             }
@@ -2999,8 +3221,8 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
     }
 
     /** TIMECREATED sorts descending and DISPLAYNAME ascending unless sortOrder says otherwise. */
-    private static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
-                                           Function<T, String> created) {
+    static <T> Comparator<T> order(String sortBy, String sortOrder, Function<T, String> name,
+                                   Function<T, String> created) {
         return order(sortBy, sortOrder, name, created, String.CASE_INSENSITIVE_ORDER);
     }
 

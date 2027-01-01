@@ -26,7 +26,8 @@ public final class KeyedSerialExecutor {
         this.backing = backing;
     }
 
-    public void execute(String key, Runnable task) {
+    /** False when {@code task} was dropped, because the backing executor takes no more work. */
+    public boolean execute(String key, Runnable task) {
         boolean idle;
         synchronized (queues) {
             Deque<Runnable> queue = queues.get(key);
@@ -38,15 +39,17 @@ public final class KeyedSerialExecutor {
             queue.add(task);
         }
         if (!idle) {
-            return;
+            return true;
         }
         try {
             backing.execute(() -> drain(key));
+            return true;
         } catch (RejectedExecutionException e) {
             synchronized (queues) {
                 queues.remove(key);
             }
             LOG.warnv("Dropped the background work of {0}: {1}", key, e.getMessage());
+            return false;
         }
     }
 

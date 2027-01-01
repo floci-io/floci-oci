@@ -50,14 +50,17 @@ public class ComputeController {
 
     private final ComputeService service;
     private final VolumeBackupPolicyService backupPolicies;
+    private final VolumeBackupService backups;
     private final CompartmentValidator compartments;
     private final OciContext ociContext;
 
     @Inject
     public ComputeController(ComputeService service, VolumeBackupPolicyService backupPolicies,
+                             VolumeBackupService backups,
                              CompartmentValidator compartments, OciContext ociContext) {
         this.service = service;
         this.backupPolicies = backupPolicies;
+        this.backups = backups;
         this.compartments = compartments;
         this.ociContext = ociContext;
     }
@@ -238,6 +241,10 @@ public class ComputeController {
 
     // ── Block volumes ──────────────────────────────────────────────────────────
 
+    /**
+     * A volume made from a source is still hydrating when OCI answers its create. It is hydrated as soon as it is
+     * AVAILABLE here, so only this answer and the PROVISIONING ones say so.
+     */
     @POST
     @Path("/volumes")
     public Response createVolume(Map<String, Object> body) {
@@ -247,7 +254,7 @@ public class ComputeController {
             if (backupPolicyId != null) {
                 backupPolicies.getPolicy(backupPolicyId);
             }
-            StoredVolume volume = service.createVolume(body);
+            StoredVolume volume = backups.createVolume(body);
             if (backupPolicyId != null) {
                 try {
                     backupPolicies.assign(Map.of("assetId", volume.getId(), "policyId", backupPolicyId));
@@ -255,8 +262,6 @@ public class ComputeController {
                     throw service.undoingCreate(volume, e);
                 }
             }
-            // An activated volume is still hydrating when OCI answers its create; with no data to
-            // copy, hydration finishes at once, so only this answer says so.
             return Response.ok(volumeWire(volume, service.replicasOf(volume.getId()),
                             volume.getSourceDetails() == null))
                     .header("etag", volume.getEtag()).build();
@@ -565,7 +570,7 @@ public class ComputeController {
      * replica, as OCI answers it.
      */
     static Map<String, Object> volumeWire(StoredVolume volume, List<StoredBlockVolumeReplica> replicas) {
-        return volumeWire(volume, replicas, true);
+        return volumeWire(volume, replicas, !"PROVISIONING".equals(volume.getLifecycleState()));
     }
 
     /** Volume, with {@code isHydrated} as given. */
