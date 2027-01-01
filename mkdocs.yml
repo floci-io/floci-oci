@@ -89,6 +89,7 @@ nav:
     - Database with PostgreSQL: services/psql.md
     - MySQL HeatWave: services/mysql.md
     - Autonomous Database: services/autonomous-database.md
+    - Base Database: services/db-systems.md
     - Autonomous Recovery Service: services/recovery.md
     - Oracle Integration: services/integration.md
     - OCI Cache: services/cache.md

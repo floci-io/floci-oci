@@ -222,7 +222,7 @@ public class AutonomousDatabaseService implements Resettable, CompartmentUsage, 
         serviceRegistry.register(ServiceDescriptor.builder("database")
                 .enabled(config.services().database().enabled())
                 .storageKey("database")
-                .resourceClasses(AutonomousDatabaseController.class)
+                .resourceClasses(AutonomousDatabaseController.class, DbSystemController.class)
                 .build());
         if (realMode() && config.services().database().enabled()) {
             readinessPoller.scheduleWithFixedDelay(this::pollReadinessSafely,

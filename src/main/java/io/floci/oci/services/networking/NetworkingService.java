@@ -1468,6 +1468,35 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
     }
 
+    @Override
+    public synchronized void setVnicNsgs(String vnicId, List<String> nsgIds) {
+        if (resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC).isPresent()) {
+            updateVnic(vnicId, Map.of("nsgIds", nsgIds), null);
+        } else {
+            requireNsgs(nsgIds);
+        }
+    }
+
+    @Override
+    public synchronized String vnicPrivateIp(String vnicId) {
+        return textAttribute(NetworkKind.VNIC, vnicId, "privateIp");
+    }
+
+    @Override
+    public String primaryPrivateIpId(String vnicId) {
+        return PRIVATE_IP_OCID_PREFIX + vnicId.substring(VNIC_OCID_PREFIX.length());
+    }
+
+    @Override
+    public synchronized String subnetDomainName(String subnetId) {
+        return textAttribute(NetworkKind.SUBNET, subnetId, "subnetDomainName");
+    }
+
+    private String textAttribute(NetworkKind kind, String id, String key) {
+        return resources.get(id).filter(r -> r.getKind() == kind)
+                .map(r -> (String) r.getAttributes().get(key)).orElse(null);
+    }
+
     // ── Private IPs ────────────────────────────────────────────────────────────
 
     /**
@@ -1756,7 +1785,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             return Optional.empty();
         }
         StoredNetworkResource ip = new StoredNetworkResource();
-        ip.setId(PRIVATE_IP_OCID_PREFIX + vnic.getId().substring(VNIC_OCID_PREFIX.length()));
+        ip.setId(primaryPrivateIpId(vnic.getId()));
         ip.setKind(NetworkKind.PRIVATE_IP);
         ip.setCompartmentId(vnic.getCompartmentId());
         ip.setDisplayName(vnic.getDisplayName());
