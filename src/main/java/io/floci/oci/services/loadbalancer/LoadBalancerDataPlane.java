@@ -20,8 +20,10 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.net.HostAndPort;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
 import io.vertx.core.net.NetServer;
@@ -125,7 +127,8 @@ public class LoadBalancerDataPlane {
 
     /** What a listener forwards to, swapped whole on every change of its load balancer. */
     record Route(String loadBalancerId, String listenerName, int listenerPort, int idleTimeoutSeconds,
-                 StoredBackendSet backendSet, boolean requestIdEnabled, String requestIdHeader, boolean tls) {
+                 StoredBackendSet backendSet, boolean requestIdEnabled, String requestIdHeader, boolean tls,
+                 LoadBalancerListenerRules rules) {
 
         /**
          * Whether a connection opened to {@code backendName} under this route may stay open under
@@ -140,6 +143,7 @@ public class LoadBalancerDataPlane {
                     && idleTimeoutSeconds == current.idleTimeoutSeconds
                     && requestIdEnabled == current.requestIdEnabled
                     && Objects.equals(requestIdHeader, current.requestIdHeader)
+                    && rules.equals(current.rules)
                     && settings(backendSet).equals(settings(current.backendSet));
         }
 
@@ -160,6 +164,8 @@ public class LoadBalancerDataPlane {
         private boolean moved;
         private boolean tcp;
         private int idleTimeoutSeconds;
+        /** The size in KB a rule gives the buffers of the request headers; null without one. */
+        private Integer headerBufferSize;
         /** Null when the listener serves plain text. */
         private LoadBalancerListenerTls tls;
         private volatile Route route;
@@ -172,6 +178,7 @@ public class LoadBalancerDataPlane {
         private volatile boolean closed;
         /** The WebSockets through this listener, those still in their handshake included. */
         private final Set<LoadBalancerTunnel> tunnels = ConcurrentHashMap.newKeySet();
+        private final LoadBalancerClientConnections clients = new LoadBalancerClientConnections();
 
         private ListenerRuntime(String key, StoredLoadBalancer lb, String name) {
             this.key = key;
@@ -207,6 +214,7 @@ public class LoadBalancerDataPlane {
                 int idleTimeout = idleTimeoutSeconds(listener, tcp);
                 LoadBalancerListenerTls tls = LoadBalancerListenerTls.of(lb, listener);
                 Route route = route(lb, listener, idleTimeout);
+                Integer headerBufferSize = route.rules().headerBufferSize().orElse(null);
                 ListenerRuntime runtime = listeners.get(key);
                 if (runtime == null) {
                     runtime = new ListenerRuntime(key, lb, listener.getName());
@@ -214,6 +222,7 @@ public class LoadBalancerDataPlane {
                     runtime.tcp = tcp;
                     runtime.idleTimeoutSeconds = idleTimeout;
                     runtime.tls = tls;
+                    runtime.headerBufferSize = headerBufferSize;
                     runtime.route = route;
                     listeners.put(key, runtime);
                     created.add(runtime);
@@ -222,10 +231,12 @@ public class LoadBalancerDataPlane {
                     runtime.route = route;
                     closeTunnels(runtime, tunnel -> !tunnel.servedBy(route));
                     if (runtime.tcp != tcp || runtime.idleTimeoutSeconds != idleTimeout
-                            || !Objects.equals(runtime.tls, tls)) {
+                            || !Objects.equals(runtime.tls, tls)
+                            || !Objects.equals(runtime.headerBufferSize, headerBufferSize)) {
                         runtime.tcp = tcp;
                         runtime.idleTimeoutSeconds = idleTimeout;
                         runtime.tls = tls;
+                        runtime.headerBufferSize = headerBufferSize;
                         restart(runtime);
                     }
                 }
@@ -341,11 +352,23 @@ public class LoadBalancerDataPlane {
             if (runtime.tls != null) {
                 runtime.tls.applyTo(options);
             }
+            if (runtime.headerBufferSize != null) {
+                setHeaderBuffers(options, runtime.headerBufferSize * 1024);
+            }
             HttpServer server = vertx.createHttpServer(options);
+            server.connectionHandler(connection -> runtime.clients.opened(connection,
+                    runtime.route.rules().maxConnections(hostAddress(connection.remoteAddress()))));
             server.requestHandler(request -> handleHttp(runtime, request));
             runtime.httpServer = server;
             server.listen().onComplete(outcome -> onListen(runtime, generation, outcome.cause()));
         }
+    }
+
+    /** "For example httpLargeHeaderSizeInKB=32, the http header could have 4 buffers of 32KBs each". */
+    private static void setHeaderBuffers(HttpServerOptions options, int size) {
+        options.setMaxInitialLineLength(size)
+                .setMaxHeaderSize(4 * size)
+                .getInitialSettings().setMaxHeaderListSize(4L * size);
     }
 
     /** Moving to another port asks Docker which ports are taken, so it runs off the event loop. */
@@ -474,7 +497,8 @@ public class LoadBalancerDataPlane {
         StoredBackendSet set = lb.getBackendSets().get(listener.getDefaultBackendSetName());
         return new Route(lb.getId(), listener.getName(), listener.getPort(), idleTimeoutSeconds,
                 set == null ? new StoredBackendSet() : new StoredBackendSet(set),
-                lb.isRequestIdEnabled(), lb.getRequestIdHeader(), listener.getSslConfiguration() != null);
+                lb.isRequestIdEnabled(), lb.getRequestIdHeader(), listener.getSslConfiguration() != null,
+                LoadBalancerListenerRules.of(lb, listener));
     }
 
     private static int idleTimeoutSeconds(StoredListener listener, boolean tcp) {
@@ -539,6 +563,22 @@ public class LoadBalancerDataPlane {
     private void handleHttp(ListenerRuntime runtime, HttpServerRequest request) {
         Route route = runtime.route;
         String clientIp = hostAddress(request.remoteAddress());
+        if (runtime.clients.isRefused(request.connection())) {
+            if (request.version() != HttpVersion.HTTP_2) {
+                request.response().putHeader("Connection", "close");
+            }
+            request.response().setStatusCode(503).end().onComplete(ignored -> request.connection().close());
+            return;
+        }
+        Optional<LoadBalancerListenerRules.Answer> answer = route.rules().answer(clientIp, request.method().name(),
+                incoming(request, route));
+        if (answer.isPresent()) {
+            if (answer.get().header() != null) {
+                request.response().putHeader(answer.get().header(), answer.get().value());
+            }
+            request.response().setStatusCode(answer.get().status()).end();
+            return;
+        }
         Optional<Pick> picked = pick(route, clientIp, request.headers().getAll("Cookie"));
         if (picked.isEmpty()) {
             request.response().setStatusCode(502).end();
@@ -560,6 +600,15 @@ public class LoadBalancerDataPlane {
                     request.resume();
                     request.response().setStatusCode(502).end();
                 });
+    }
+
+    private static LoadBalancerRedirect.Incoming incoming(HttpServerRequest request, Route route) {
+        HostAndPort authority = request.authority();
+        String host = authority == null ? hostAddress(request.localAddress()) : authority.host();
+        int port = authority == null || authority.port() <= 0 ? route.listenerPort() : authority.port();
+        String path = request.path() == null ? "" : request.path();
+        String query = request.query() == null ? "" : request.query();
+        return new LoadBalancerRedirect.Incoming(route.tls() ? "https" : "http", host, port, path, query);
     }
 
     private void proxy(HttpServerRequest request, Route route, String address, StoredBackend backend,
@@ -614,6 +663,7 @@ public class LoadBalancerDataPlane {
                 headers.add(entry.getKey(), entry.getValue());
             }
         });
+        route.rules().applyToRequest(headers);
         forwardedHeaders(request, headers, route, clientIp);
         if (requestId != null) {
             headers.set(route.requestIdHeader(), requestId);
@@ -634,6 +684,7 @@ public class LoadBalancerDataPlane {
                            StoredBackend backend, String requestId) {
         response.setStatusCode(backendResponse.statusCode());
         copyResponseHeaders(backendResponse.headers(), response);
+        route.rules().applyToResponse(response.headers());
         if (requestId != null) {
             response.putHeader(route.requestIdHeader(), requestId);
         }
@@ -652,6 +703,9 @@ public class LoadBalancerDataPlane {
                 () -> {
                     pick.release();
                     runtime.tunnels.remove(self.get());
+                    if (self.get().isJoined()) {
+                        runtime.clients.closed(request.connection());
+                    }
                 });
         self.set(tunnel);
         runtime.tunnels.add(tunnel);

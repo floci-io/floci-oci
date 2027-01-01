@@ -2,6 +2,7 @@ package io.floci.oci.services.loadbalancer.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ public class StoredListener {
     private String protocol;
     private Map<String, Object> connectionConfiguration;
     private Map<String, Object> sslConfiguration;
+    private List<String> ruleSetNames = new ArrayList<>();
     /** The host port the data plane serves this listener on. Not part of the wire shape. */
     private Integer hostPort;
 
@@ -30,6 +32,7 @@ public class StoredListener {
         this.connectionConfiguration = other.connectionConfiguration == null ? null
                 : new LinkedHashMap<>(other.connectionConfiguration);
         this.sslConfiguration = other.sslConfiguration == null ? null : new LinkedHashMap<>(other.sslConfiguration);
+        this.ruleSetNames = new ArrayList<>(other.ruleSetNames);
         this.hostPort = other.hostPort;
     }
 
@@ -40,7 +43,7 @@ public class StoredListener {
         wire.put("port", port);
         wire.put("protocol", protocol);
         wire.put("hostnameNames", List.of());
-        wire.put("ruleSetNames", List.of());
+        wire.put("ruleSetNames", ruleSetNames);
         if (connectionConfiguration != null) {
             wire.put("connectionConfiguration", connectionConfiguration);
         }
@@ -96,6 +99,14 @@ public class StoredListener {
 
     public void setSslConfiguration(Map<String, Object> sslConfiguration) {
         this.sslConfiguration = sslConfiguration;
+    }
+
+    public List<String> getRuleSetNames() {
+        return ruleSetNames;
+    }
+
+    public void setRuleSetNames(List<String> ruleSetNames) {
+        this.ruleSetNames = ruleSetNames;
     }
 
     public Integer getHostPort() {

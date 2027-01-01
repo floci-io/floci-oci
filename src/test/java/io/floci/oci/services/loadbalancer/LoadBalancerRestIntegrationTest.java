@@ -277,11 +277,80 @@ class LoadBalancerRestIntegrationTest {
                 .statusCode(501)
                 .header("opc-request-id", notNullValue())
                 .body("code", equalTo("MethodNotImplemented"));
-        given().contentType("application/json").body(Map.of("name", "rs", "items", List.of()))
-            .when().post(API + "/loadBalancers/" + id + "/ruleSets")
+        given().contentType("application/json").body(Map.of("name", "rp", "conditionLanguageVersion", "V1"))
+            .when().post(API + "/loadBalancers/" + id + "/routingPolicies")
             .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
         given().when().delete(API + "/loadBalancers/" + id + "/hostnames/example")
             .then().statusCode(501);
+    }
+
+    /** What the Terraform provider sends on an update for the fields a rule leaves out. */
+    @Test
+    void aZeroInARuleIsNotSet() {
+        String ruleSets = "/loadBalancers/" + create("it-rule-zeros") + "/ruleSets";
+        mutate("POST", ruleSets, Map.of("name", "zeros", "items", List.of(
+                Map.of("action", "REDIRECT", "responseCode", 0, "conditions", List.of(Map.of("attributeName", "PATH",
+                        "attributeValue", "/", "operator", "EXACT_MATCH")),
+                        "redirectUri", Map.of("protocol", "", "host", "", "port", 0, "path", "/new")),
+                Map.of("action", "CONTROL_ACCESS_USING_HTTP_METHODS", "allowedMethods", List.of("GET"),
+                        "statusCode", 0),
+                Map.of("action", "HTTP_HEADER", "areInvalidCharactersAllowed", true, "httpLargeHeaderSizeInKB", 0))));
+
+        given().when().get(API + ruleSets + "/zeros")
+            .then().statusCode(200)
+                .body("items[0]", not(hasKey("responseCode")))
+                .body("items[0].redirectUri", equalTo(Map.of("path", "/new")))
+                .body("items[1].statusCode", equalTo(405))
+                .body("items[2]", not(hasKey("httpLargeHeaderSizeInKB")));
+    }
+
+    @Test
+    void ruleSetsAreCreatedUsedByAListenerUpdatedAndDeleted() {
+        String id = create("it-rule-set");
+        createBackendSet(id, "bs");
+        String ruleSets = "/loadBalancers/" + id + "/ruleSets";
+        mutate("POST", ruleSets, Map.of("name", "https", "items", List.of(Map.of("action", "REDIRECT",
+                "conditions", List.of(Map.of("attributeName", "PATH", "attributeValue", "/",
+                        "operator", "FORCE_LONGEST_PREFIX_MATCH")),
+                "redirectUri", Map.of("protocol", "HTTPS", "port", 443)))));
+
+        String etag = given().when().get(API + ruleSets + "/https")
+            .then().statusCode(200)
+                .body("name", equalTo("https"))
+                .body("items[0]", not(hasKey("responseCode")))
+                .body("items[0].redirectUri", equalTo(Map.of("protocol", "HTTPS", "port", 443)))
+                .extract().header("etag");
+        given().when().get(API + ruleSets)
+            .then().statusCode(200).body("size()", equalTo(1)).body("[0].name", equalTo("https"));
+        given().when().get(API + ruleSets + "/missing")
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+
+        mutate("POST", "/loadBalancers/" + id + "/listeners", Map.of("name", "http", "defaultBackendSetName", "bs",
+                "port", 80, "protocol", "HTTP", "ruleSetNames", List.of("https")));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200)
+                .body("listeners.http.ruleSetNames", contains("https"))
+                .body("ruleSets.https.items[0].action", equalTo("REDIRECT"));
+        given().when().get(API + "/loadBalancers/" + id + "/listeners/http/rules")
+            .then().statusCode(200)
+                .body("[0].ruleSetName", equalTo("https"))
+                .body("[0].rule.action", equalTo("REDIRECT"));
+        given().when().delete(API + ruleSets + "/https")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().contentType("application/json").header("if-match", etag).body(Map.of("items", List.of()))
+            .when().put(API + ruleSets + "/https")
+            .then().statusCode(412).body("code", equalTo("NoEtagMatch"));
+        mutate("PUT", ruleSets + "/https", Map.of("items", List.of(Map.of("action", "REMOVE_HTTP_RESPONSE_HEADER",
+                "header", "Server"))));
+        given().when().get(API + "/loadBalancers/" + id + "/listeners/http/rules")
+            .then().statusCode(200).body("rule.action", contains("REMOVE_HTTP_RESPONSE_HEADER"));
+
+        mutate("PUT", "/loadBalancers/" + id + "/listeners/http", Map.of("defaultBackendSetName", "bs", "port", 80,
+                "protocol", "HTTP"));
+        given().when().delete(API + ruleSets + "/https")
+            .then().statusCode(204).header("opc-work-request-id", notNullValue());
+        given().when().get(API + ruleSets).then().statusCode(200).body("size()", equalTo(0));
     }
 
     @Test

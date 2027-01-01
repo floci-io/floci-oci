@@ -666,6 +666,35 @@ resource "oci_load_balancer_listener" "tf_listener" {
   default_backend_set_name = oci_load_balancer_backend_set.tf_backend_set.name
   port                     = 80
   protocol                 = "HTTP"
+  rule_set_names           = [oci_load_balancer_rule_set.tf_rule_set.name]
+}
+
+resource "oci_load_balancer_rule_set" "tf_rule_set" {
+  load_balancer_id = oci_load_balancer_load_balancer.tf_lb.id
+  name             = "tf_compat_rules"
+
+  items {
+    action        = "REDIRECT"
+    response_code = 301
+    conditions {
+      attribute_name  = "PATH"
+      attribute_value = "/"
+      operator        = "PREFIX_MATCH"
+    }
+    redirect_uri {
+      protocol = "HTTPS"
+      port     = 443
+    }
+  }
+  items {
+    action = "ADD_HTTP_RESPONSE_HEADER"
+    header = "Strict-Transport-Security"
+    value  = "max-age=31536000"
+  }
+}
+
+output "lb_rule_set_names" {
+  value = join(",", oci_load_balancer_listener.tf_listener.rule_set_names)
 }
 
 output "lb_state" {
