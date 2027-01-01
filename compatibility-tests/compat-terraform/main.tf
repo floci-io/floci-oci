@@ -745,6 +745,48 @@ output "lb_backend_name" {
   value = oci_load_balancer_backend.tf_backend.name
 }
 
+# ── Network Load Balancer ───────────────────────────────────────────────────
+
+resource "oci_network_load_balancer_network_load_balancer" "tf_nlb" {
+  compartment_id = var.tenancy_ocid
+  display_name   = "tf-compat-nlb"
+  subnet_id      = oci_core_subnet.tf_lb_subnet.id
+}
+
+resource "oci_network_load_balancer_backend_set" "tf_nlb_backend_set" {
+  network_load_balancer_id = oci_network_load_balancer_network_load_balancer.tf_nlb.id
+  name                     = "tf-compat-dns"
+  policy                   = "TWO_TUPLE"
+
+  health_checker {
+    protocol = "TCP"
+    port     = 53
+  }
+}
+
+resource "oci_network_load_balancer_backend" "tf_nlb_backend" {
+  network_load_balancer_id = oci_network_load_balancer_network_load_balancer.tf_nlb.id
+  backend_set_name         = oci_network_load_balancer_backend_set.tf_nlb_backend_set.name
+  ip_address               = "10.0.1.11"
+  port                     = 53
+}
+
+resource "oci_network_load_balancer_listener" "tf_nlb_listener" {
+  network_load_balancer_id = oci_network_load_balancer_network_load_balancer.tf_nlb.id
+  name                     = "tf-compat-dns"
+  default_backend_set_name = oci_network_load_balancer_backend_set.tf_nlb_backend_set.name
+  port                     = 53
+  protocol                 = "TCP_AND_UDP"
+}
+
+output "nlb_state" {
+  value = oci_network_load_balancer_network_load_balancer.tf_nlb.state
+}
+
+output "nlb_backend_name" {
+  value = oci_network_load_balancer_backend.tf_nlb_backend.name
+}
+
 # ── Autonomous Recovery Service ─────────────────────────────────────────────
 
 resource "oci_recovery_recovery_service_subnet" "tf_recovery_subnet" {

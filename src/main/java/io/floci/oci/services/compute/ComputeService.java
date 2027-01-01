@@ -2538,6 +2538,14 @@ public class ComputeService implements Resettable, CompartmentUsage, NetworkUsag
                 .findFirst();
     }
 
+    /** The same, for the instance whose primary VNIC is {@code vnicId}. */
+    public synchronized Optional<StoredInstance> liveInstanceOfVnic(String tenancyId, String vnicId) {
+        return TenancyAwareStorageBackend.scanAll(instances).stream()
+                .filter(i -> vnicId.equals(i.getVnicId()) && tenancyId.equals(i.getTenancyId()))
+                .filter(i -> !GONE.contains(i.getLifecycleState()))
+                .findFirst();
+    }
+
     // ── Background work ────────────────────────────────────────────────────────
 
     /**

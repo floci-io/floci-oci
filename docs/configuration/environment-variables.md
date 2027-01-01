@@ -54,6 +54,10 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 | `FLOCI_OCI_SERVICES_LOADBALANCER_LISTENER_MAX_PORT` | `14179` | Last host port a listener binds |
 | `FLOCI_OCI_SERVICES_LOADBALANCER_BACKEND_KEEP_ALIVE` | `true` | Reuse connections from HTTP listeners to their backends |
 | `FLOCI_OCI_SERVICES_LOADBALANCER_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | How long an idle pooled backend connection stays open; `0` keeps it open |
+| `FLOCI_OCI_SERVICES_NETWORKLOADBALANCER_ENABLED` | `true` | Enable/disable Network Load Balancer (network load balancers, backend sets, backends, listeners) |
+| `FLOCI_OCI_SERVICES_NETWORKLOADBALANCER_MOCK` | `false` | Bind no listener port and run no health check; health reads `UNKNOWN` |
+| `FLOCI_OCI_SERVICES_NETWORKLOADBALANCER_LISTENER_BASE_PORT` | `14200` | First host port a listener binds, one per listener, for TCP and UDP |
+| `FLOCI_OCI_SERVICES_NETWORKLOADBALANCER_LISTENER_MAX_PORT` | `14299` | Last host port a listener binds |
 | `FLOCI_OCI_SERVICES_MONITORING_ENABLED` | `true` | Enable/disable Monitoring (metrics, alarms, suppressions) |
 | `FLOCI_OCI_SERVICES_MONITORING_ALARM_EVALUATION_INTERVAL_SECONDS` | `60` | Seconds between alarm evaluations (OCI evaluates once a minute) |
 | `FLOCI_OCI_SERVICES_NOTIFICATIONS_ENABLED` | `true` | Enable/disable Notifications (topics, subscriptions, message delivery) |
