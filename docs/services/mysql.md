@@ -32,7 +32,9 @@ connect to with the admin user it was created with. Real OCI serves the API on
   through `FLOCI_OCI_SERVICES_MYSQL_IMAGE` (default `mysql:{version}`). A new `mysqlVersion` on
   `UpdateDbSystem` restarts the server on the new image. Going from 8.0 to 9 in one step is refused with
   `InvalidParameter`, because MySQL only [upgrades through 8.4](https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html);
-  a stopped DB system has to start on 8.4 in between.
+  a stopped DB system has to start on 8.4 in between. A version older than the data's is refused with
+  `InvalidParameter` too, because a DB system
+  [cannot be downgraded](https://docs.oracle.com/en-us/iaas/mysql-database/doc/mysql-server-upgrades.html).
 - **Admin user.** `adminUsername` and `adminPassword` are required when the sidecar runs. The admin
   is created with every privilege on the first start; the password is not stored. A new
   `adminUsername` or `adminPassword` on `UpdateDbSystem` is accepted and not applied to the server.

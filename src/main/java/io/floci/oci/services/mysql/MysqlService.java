@@ -434,6 +434,10 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                 ? MysqlCatalog.requireShape(MysqlRequests.string(details, "shapeName")).name() : system.getShapeName();
         String version = MysqlRequests.string(details, "mysqlVersion") != null
                 ? MysqlCatalog.resolveVersion(MysqlRequests.string(details, "mysqlVersion")) : null;
+        if (version != null && MysqlCatalog.isOlder(version, system.versionOfData())) {
+            throw OciException.invalidParameter("DB system " + dbSystemId + " has data of MySQL "
+                    + system.versionOfData() + " and cannot be downgraded to " + version);
+        }
         if (version != null && MysqlCatalog.skipsLongTermSupport(system.versionOfData(), version)) {
             throw OciException.invalidParameter("DB system " + dbSystemId + " has data of MySQL "
                     + system.versionOfData() + " and cannot be upgraded to " + version
