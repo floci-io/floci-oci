@@ -135,7 +135,7 @@ public class MysqlBackupsService implements CompartmentUsage {
         backup.setDbSystemId(system.getId());
         backup.setDbSystemSnapshot(system.toSnapshotWire());
         backup.setDataStorageSizeInGBs(system.getDataStorageSizeInGBs());
-        backup.setMysqlVersion(system.getMysqlVersion());
+        backup.setMysqlVersion(system.versionOfData());
         backup.setShapeName(system.getShapeName());
         backup.setFreeformTags(MysqlRequests.stringMap(details, "freeformTags"));
         backup.setDefinedTags(MysqlRequests.definedTags(details));
@@ -281,6 +281,9 @@ public class MysqlBackupsService implements CompartmentUsage {
     /** Records how the removal of a DELETING backup's data ended. A FAILED one can be deleted again. */
     synchronized void finishDelete(String backupId, String failure) {
         backups.get(backupId).filter(found -> "DELETING".equals(found.getLifecycleState())).ifPresent(backup -> {
+            if (failure == null) {
+                backup.setVolumeName(null);
+            }
             settle(backup, failure == null ? "DELETED" : "FAILED", failure);
             if (failure == null) {
                 events.end("deletebackup", backup);
@@ -301,6 +304,14 @@ public class MysqlBackupsService implements CompartmentUsage {
             throw OciException.invalidParameter("Backup " + backupId + " was taken in mock mode and has no data");
         }
         return found;
+    }
+
+    /** Records that the data of a backup that cannot be restored is gone, so the next start does not look for it. */
+    synchronized void forgetData(String backupId) {
+        backups.get(backupId).ifPresent(backup -> {
+            backup.setVolumeName(null);
+            backups.put(backupId, backup);
+        });
     }
 
     /** Whether some backup still has its data in {@code volumeName}. */

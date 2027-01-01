@@ -596,6 +596,69 @@ class MysqlServiceTest {
         assertEquals("SUCCEEDED", workRequest(workRequestId).getStatus());
     }
 
+    /** MySQL 9 opens data of 8.4 only, and setting 8.4 on a stopped system does not upgrade its data. */
+    @Test
+    void anUpgradeFrom80To9NeedsAStartOn84InBetween() {
+        Map<String, Object> details = createDetails();
+        details.put("mysqlVersion", "8.0");
+        StoredMysqlDbSystem system = real.createDbSystem(details).system();
+        when(containers.probeReady(any())).thenReturn(true);
+        real.pollReadiness();
+
+        assertUpgradeTo9Refused(system);
+        real.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
+        real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
+        assertUpgradeTo9Refused(system);
+
+        real.startDbSystem(system.getId(), null);
+        real.pollReadiness();
+        real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "9"), null);
+        real.pollReadiness();
+        assertEquals("9.2.0", real.getDbSystem(system.getId()).getMysqlVersion());
+        assertEquals("ACTIVE", real.getDbSystem(system.getId()).getLifecycleState());
+    }
+
+    /** One stored by an older floci-oci, which did not record the version of the data. */
+    @Test
+    void aStoppedSystemWithoutARecordedVersionKeepsTheOneItHadBeforeAnUpdate() {
+        Map<String, Object> details = createDetails();
+        details.put("mysqlVersion", "8.0");
+        StoredMysqlDbSystem system = real.createDbSystem(details).system();
+        when(containers.probeReady(any())).thenReturn(true);
+        real.pollReadiness();
+        real.stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
+        StoredMysqlDbSystem stored = systems.get(system.getId()).orElseThrow();
+        stored.setDataVersion(null);
+        systems.put(system.getId(), stored);
+
+        real.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
+
+        assertUpgradeTo9Refused(system);
+    }
+
+    /** Mock mode has no data to upgrade, so setting 8.4 is enough. */
+    @Test
+    void inMockModeAnUpgradeTo9OnlyNeeds84First() {
+        Map<String, Object> details = createDetails();
+        details.put("mysqlVersion", "8.0");
+        StoredMysqlDbSystem system = mock.createDbSystem(details).system();
+
+        mock.updateDbSystem(system.getId(), Map.of("mysqlVersion", "8.4"), null);
+        mock.updateDbSystem(system.getId(), Map.of("mysqlVersion", "9"), null);
+
+        assertEquals("9.2.0", mock.getDbSystem(system.getId()).getMysqlVersion());
+    }
+
+    private void assertUpgradeTo9Refused(StoredMysqlDbSystem system) {
+        String before = real.getDbSystem(system.getId()).getMysqlVersion();
+        OciException error = assertThrows(OciException.class, () -> real.updateDbSystem(system.getId(),
+                Map.of("displayName", "renamed", "mysqlVersion", "9.2.0"), null));
+        assertEquals("InvalidParameter", error.getCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(before, real.getDbSystem(system.getId()).getMysqlVersion());
+        assertEquals("orders-db", real.getDbSystem(system.getId()).getDisplayName());
+    }
+
     // ── Lists, configurations and reset ────────────────────────────────────────
 
     @Test
