@@ -19,42 +19,53 @@ endpoint or a Log Analytics log group. So does a create with `isDisasterRecovery
 
 ## Wire notes
 
-From Oracle's SDK models and Terraform provider. This service has not been compared with real OCI
-yet; what is inferred is listed below.
+Recorded on real OCI (`us-ashburn-1`, a Standard instance of Integration 3) on 2026-12-31, except
+for what is listed under [Inferred behavior](#inferred-behavior).
 
 - Create, update, delete and every action return `202` with an `opc-work-request-id` and no body.
   A client learns the new instance's OCID from the work request.
-- Lists are bare JSON arrays, not `{"items":[…]}`, paged with `opc-next-page`. `compartmentId` is
-  required (`400 MissingParameter`), and instances can be filtered by `displayName` and
-  `lifecycleState`. `sortBy` takes `TIMECREATED` (newest first by default) or `DISPLAYNAME`
-  (alphabetical by default), and `sortOrder` `ASC` or `DESC`.
 - `displayName`, `compartmentId`, `integrationInstanceType`, `isByol` and `messagePacks` are
-  required. `idcsAt` and `domainId` cannot be sent together.
-- `integrationInstanceType` is `STANDARD`, `ENTERPRISE`, `STANDARDX`, `ENTERPRISEX` or
-  `HEALTHCARE`, `shape` `DEVELOPMENT` or `PRODUCTION`, and `consumptionModel` `UCM`, `GOV` or
-  `OIC4SAAS`.
-- An invalid IP address or CIDR block in an allow list is a `400`. ChangeIntegrationInstanceNetworkEndpoint
-  with an empty payload clears the configuration.
-- Every work request has one resource, whose entity type contains `integration`, with action
-  `CREATED`, `UPDATED`, `STARTED`, `STOPPED` or `DELETED`. That is what the Terraform provider
-  waits on. ListWorkRequests takes an `integrationInstanceId`.
+  required, and so is an identity domain, as `domainId` or `idcsAt`, although the SDK marks both
+  as optional. What is missing is `400 MissingParameter`, except a missing `compartmentId`, which
+  is `400 InvalidParameter`. An unknown compartment is `404 NotAuthorizedOrNotFound`.
+- Without them in the create, `shape` is `PRODUCTION`, `consumptionModel` `UCM` and
+  `dataRetentionPeriod` `MONTHS_1`.
+- Names need not be unique. The list filters by `displayName` exactly, case included.
+- Lists are bare JSON arrays, not `{"items":[…]}`, paged with `opc-next-page`, and their entries
+  have neither the tags nor `idcsInfo`. An unknown `sortBy` or a `limit` of 0 is a `404`, and an
+  unknown `lifecycleState` a `400`.
+- Every change reports the action `UPDATED` in its work request, a stop included; a create and a
+  delete report `CREATED` and `DELETED`.
+- An allow list reads back with each plain address as a `/32`, and what was not sent as `null`. A
+  change of network endpoint without `networkEndpointDetails` is a `400`, although the SDK says
+  that it clears the configuration. A `PUBLIC` endpoint without any list does clear it.
+- An instance that is not `ACTIVE` cannot be updated (`409 Conflict`), but can be deleted.
+- Moving an instance to the compartment it is in is a `400`.
+- A wrong `if-match` is `412 NoEtagMatch`, except on a delete, where it is
+  `400 RelatedResourceNotAuthorizedOrNotFound`.
+- A deleted instance is gone: get answers `404`, and no list has it, not even one for `DELETED`.
 
-- The Terraform provider requires `dns_zone_name` in a `custom_endpoint` block but does not send
-  it, so it never reads back and the plan keeps showing it. `alternate_custom_endpoints` has no
-  such field and works.
+From the Terraform provider:
+
+- It finds an instance in the work request by an entity type containing `integration`.
+- It requires `dns_zone_name` in a `custom_endpoint` block but does not send it, so it never reads
+  back and the plan keeps showing it. `alternate_custom_endpoints` has no such field and works.
+- As on OCI, a plain address in `allowlisted_http_ips` reads back as a `/32`; write it that way to
+  keep the plan empty.
 
 ## Inferred behavior
 
-Neither the SDK nor the provider says these, so they may differ from OCI:
+These were not recorded, so they may differ from OCI:
 
-- The entity type is `integrationInstance`, and changes of compartment and of network endpoint
-  are `UPDATE_INTEGRATION_INSTANCE`, as the API has no operation type of their own.
-- Without a `shape` an instance is `PRODUCTION`, and without a `consumptionModel` it is `UCM`.
 - Starting an instance that is not `INACTIVE`, or stopping one that is not `ACTIVE`, is
-  `409 IncorrectState`. An `INACTIVE` instance can still be updated.
-- A deleted instance is still returned by get and list, as `DELETED`; any change to it is
-  `404 NotAuthorizedOrNotFound`.
-- The form of `instanceUrl` and `instanceDesignTimeUrl`, and the values in `idcsInfo`.
+  `409 Conflict`, like an update of a stopped one. OCI answered a second stop with
+  `400 LimitExceeded`, as it limits how often an instance is started and stopped. floci-oci does not.
+- A start reports `UPDATED`, as a stop does, and so do a change of compartment to another one and
+  ExtendDataRetention. A change of compartment is an `UPDATE_INTEGRATION_INSTANCE`.
+- The changes of network endpoint, compartment and data retention are accepted on a stopped instance.
+- A `displayName` can have 255 characters. OCI refused 300.
+- An unknown `sortOrder` is a `404`, like an unknown `sortBy`. `TIMECREATED` sorts newest first and
+  `DISPLAYNAME` alphabetically unless `sortOrder` says otherwise.
 - A custom endpoint reads back as `CUSTOMER_MANAGED`, with the instance's own hostname as
   `alias`.
 
@@ -63,11 +74,14 @@ Neither the SDK nor the provider says these, so they may differ from OCI:
 - **Operations complete at once.** On OCI an instance passes through `CREATING`, `UPDATING` or
   `DELETING` while its work request runs. floci-oci goes straight to the final state, with the
   work request already `SUCCEEDED`.
-- All types can be created, `STANDARD` and `ENTERPRISE` (Integration Generation 2) included, though
-  Oracle no longer offers those for new instances.
+- All types can be created. OCI refused `STANDARD` (Integration Generation 2) in the tenancy it was
+  tried in, with `400 RelatedResourceNotAuthorizedOrNotFound`.
 - `messagePacks` must be at least 1. Oracle's upper limits, which depend on the license, are not
   checked.
-- `idcsAt` and `domainId` are accepted and not checked, and no application is created in an
+- A work request names only the instance. On OCI it has a second resource, of type `workflowId`, and
+  its logs say when the operation started and ended; here they are empty.
+- OCI can add default tags, such as `Oracle-Tags`. floci-oci does not.
+- One of `idcsAt` and `domainId` is required but not checked, and no application is created in an
   identity domain. The VCNs in an allow list and the certificate secret of a custom endpoint are
   not checked either.
 - A compartment that holds an instance cannot be deleted until the instance is.
@@ -79,7 +93,7 @@ Neither the SDK nor the provider says these, so they may differ from OCI:
 E="--endpoint http://localhost:4599"
 
 oci integration integration-instance create $E --compartment-id "$COMPARTMENT" \
-  --display-name oic --type STANDARDX --is-byol false --message-packs 1
+  --display-name oic --type STANDARDX --is-byol false --message-packs 1 --domain-id "$DOMAIN"
 oci integration integration-instance list $E --compartment-id "$COMPARTMENT"
 oci integration integration-instance stop $E --id "$INSTANCE"
 ```

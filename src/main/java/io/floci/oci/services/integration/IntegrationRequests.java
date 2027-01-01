@@ -7,18 +7,43 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Reads and checks the request bodies of the Integration service. */
 final class IntegrationRequests {
 
     private static final String PUBLIC = "PUBLIC";
+    /** OCI refused 300 characters. Its exact limit is not recorded. */
+    private static final int MAX_NAME_LENGTH = 255;
 
     private IntegrationRequests() {
     }
 
     static Map<String, Object> body(Map<String, Object> body) {
         return body != null ? body : Map.of();
+    }
+
+    /** What OCI answers, as an InvalidParameter, when a create or a move names no compartment. */
+    static String requireCompartmentId(Map<String, Object> body) {
+        String compartmentId = string(body, "compartmentId");
+        if (compartmentId == null || compartmentId.isBlank()) {
+            throw OciException.invalidParameter("compartmentId is not available");
+        }
+        return compartmentId;
+    }
+
+    /** The name of a new instance. */
+    static String newName(Map<String, Object> body, String key) {
+        String value = requireString(body, key);
+        checkLength(value, key);
+        return value;
+    }
+
+    private static void checkLength(String value, String key) {
+        if (value.length() > MAX_NAME_LENGTH) {
+            throw OciException.invalidParameter("Length of payload property value incorrect: " + key);
+        }
     }
 
     /** The text of {@code key}, or null when it is absent. */
@@ -41,22 +66,22 @@ final class IntegrationRequests {
     /** A name to change to: absent keeps the old one, but it cannot be blank. */
     static String name(Map<String, Object> body, String key) {
         String value = string(body, key);
-        if (value != null && value.isBlank()) {
-            throw OciException.invalidParameter("Invalid " + key + ": it cannot be blank");
+        if (value != null) {
+            if (value.isBlank()) {
+                throw OciException.invalidParameter("The parameter [" + key + "] contains invalid value.");
+            }
+            checkLength(value, key);
         }
         return value;
     }
 
     static String choice(Map<String, Object> body, String key, Set<String> allowed) {
         String value = string(body, key);
-        requireEnum(value, allowed, key);
-        return value;
-    }
-
-    static void requireEnum(String value, Set<String> allowed, String name) {
         if (value != null && !allowed.contains(value)) {
-            throw OciException.invalidParameter("Invalid " + name + ": " + value);
+            throw OciException.invalidParameter(
+                    "Invalid " + Character.toUpperCase(key.charAt(0)) + key.substring(1) + ": " + value);
         }
+        return value;
     }
 
     static Boolean bool(Map<String, Object> body, String key) {
@@ -70,10 +95,15 @@ final class IntegrationRequests {
     /** The number of message packs, at least one. Oracle's upper limits depend on the license and are not checked. */
     static Integer messagePacks(Map<String, Object> body) {
         Object value = body.get("messagePacks");
-        if (value == null || value instanceof Integer packs && packs >= 1) {
-            return (Integer) value;
+        if (value != null && !(value instanceof Integer)) {
+            throw OciException.invalidParameter("Unable to process JSON input");
         }
-        throw OciException.invalidParameter("Invalid messagePacks: " + value);
+        Integer packs = (Integer) value;
+        if (packs != null && packs < 1) {
+            throw OciException.invalidParameter("Expected positive integer value, received: " + packs
+                    + ". The parameter [messagePacks] contains invalid value.");
+        }
+        return packs;
     }
 
     static <T> T require(T value, String key) {
@@ -122,24 +152,42 @@ final class IntegrationRequests {
         return endpoint;
     }
 
-    /** The PublicEndpointDetails the request names, or null when it names none, which clears the configuration. */
+    /** The configuration a change of network endpoint sends, which it cannot leave out. */
+    static Map<String, Object> requireNetworkEndpoint(Map<String, Object> body) {
+        if (body.get("networkEndpointDetails") == null) {
+            throw OciException.invalidParameter(
+                    "Parameter [networkEndpointDetails] is required and it contains an invalid value");
+        }
+        return networkEndpoint(body);
+    }
+
+    /**
+     * The PublicEndpointDetails the request names, as OCI returns them: what was not sent is null. The result is
+     * null when nothing restricts the access, which is also how a configuration is cleared.
+     */
     static Map<String, Object> networkEndpoint(Map<String, Object> body) {
         if (body.get("networkEndpointDetails") == null) {
             return null;
         }
         Map<String, Object> sent = asObject(body.get("networkEndpointDetails"), "networkEndpointDetails");
         String type = requireString(sent, "networkEndpointType");
-        requireEnum(type, Set.of(PUBLIC), "networkEndpointType");
-        Map<String, Object> endpoint = new LinkedHashMap<>();
-        endpoint.put("networkEndpointType", type);
-        endpoint.putAll(allowList(sent));
-        for (String component : List.of("runtime", "designTime")) {
-            if (sent.get(component) != null) {
-                endpoint.put(component, allowList(asObject(sent.get(component), component)));
-            }
+        if (!PUBLIC.equals(type)) {
+            throw OciException.invalidParameter("Invalid typeId provided " + type);
         }
-        Boolean integrationVcn = bool(sent, "isIntegrationVcnAllowlisted");
-        endpoint.put("isIntegrationVcnAllowlisted", Boolean.TRUE.equals(integrationVcn));
+        Map<String, Object> endpoint = new LinkedHashMap<>(allowList(sent));
+        for (String component : List.of("runtime", "designTime")) {
+            endpoint.put(component, sent.get(component) == null
+                    ? null : allowList(asObject(sent.get(component), component)));
+        }
+        boolean integrationVcn = Boolean.TRUE.equals(bool(sent, "isIntegrationVcnAllowlisted"));
+        if (!integrationVcn && endpoint.values().stream().allMatch(Objects::isNull)) {
+            return null;
+        }
+        endpoint.put("networkEndpointType", type);
+        endpoint.put("isIntegrationVcnAllowlisted", integrationVcn);
+        // OCI also returns these two, which neither the SDK nor the Terraform provider has.
+        endpoint.put("allowlistedFileServerIps", null);
+        endpoint.put("allowListedFileServerVcns", null);
         return endpoint;
     }
 
@@ -154,21 +202,22 @@ final class IntegrationRequests {
             entry.put("allowlistedIps", addresses(vcn, "allowlistedIps"));
             vcns.add(entry);
         }
-        allowed.put("allowlistedHttpVcns", vcns);
+        allowed.put("allowlistedHttpVcns", vcns.isEmpty() ? null : vcns);
         return allowed;
     }
 
-    /** "An invalid IP or CIDR block will result in a 400 response." (oci-go-sdk, PublicEndpointDetails) */
+    /** The addresses, each as a CIDR block: OCI returns a plain address as a /32. Null when there are none. */
     private static List<String> addresses(Map<String, Object> sent, String key) {
         List<String> addresses = new ArrayList<>();
         for (Object item : list(sent, key)) {
-            if (!(item instanceof String text)
-                    || Cidr4.parse(text.contains("/") ? text : text + "/32").isEmpty()) {
-                throw OciException.invalidParameter("Invalid " + key + ": " + item);
+            String block = item instanceof String text && !text.contains("/") ? text + "/32" : String.valueOf(item);
+            if (!(item instanceof String) || Cidr4.parse(block).isEmpty()) {
+                throw OciException.invalidParameter("One of the values [" + item + "] specified for the parameter ["
+                        + key + "] is not valid.");
             }
-            addresses.add(text);
+            addresses.add(block);
         }
-        return addresses;
+        return addresses.isEmpty() ? null : addresses;
     }
 
     private static List<?> list(Map<String, Object> body, String key) {
@@ -195,6 +244,6 @@ final class IntegrationRequests {
     }
 
     private static OciException missing(String key) {
-        return OciException.missingParameter("Missing required parameter: " + key);
+        return OciException.missingParameter("Missing parameter [" + key + "].");
     }
 }

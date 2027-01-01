@@ -707,6 +707,7 @@ resource "oci_integration_integration_instance" "tf_integration" {
   shape                     = "DEVELOPMENT"
   is_byol                   = false
   message_packs             = 1
+  domain_id                 = "ocid1.domain.oc1..tfcompat"
   is_file_server_enabled    = true
   freeform_tags             = { "team" = "apps" }
 

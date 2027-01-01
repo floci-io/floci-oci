@@ -40,19 +40,17 @@ import java.util.function.Consumer;
 public class IntegrationService implements Resettable, CompartmentUsage {
 
     static final String WR_SERVICE = "integration";
-    static final String API_PREFIX = "/20190131";
     /** Terraform finds the instance in a work request by an entity type containing "integration". */
     static final String ENTITY_TYPE = "integrationInstance";
     static final Set<String> SORT_ORDERS = Set.of("ASC", "DESC");
 
     private static final String ACTIVE = "ACTIVE";
     private static final String INACTIVE = "INACTIVE";
-    private static final String DELETED = "DELETED";
     private static final String BY_NAME = "DISPLAYNAME";
     private static final String UPDATE = "UPDATE_INTEGRATION_INSTANCE";
-    private static final String UPDATED = "UPDATED";
-    private static final Set<String> LIFECYCLE_STATES =
-            Set.of("CREATING", "UPDATING", ACTIVE, INACTIVE, "DELETING", DELETED, "FAILED");
+    private static final List<String> LIFECYCLE_STATES =
+            List.of("CREATING", ACTIVE, "FAILED", "UPDATING", INACTIVE, "DELETED", "DELETING");
+    private static final Map<String, String> STATE_NAMES = Map.of(ACTIVE, "Active", INACTIVE, "InActive");
     private static final Set<String> SORT_FIELDS = Set.of("TIMECREATED", BY_NAME);
     private static final Set<String> TYPES =
             Set.of("STANDARD", "ENTERPRISE", "STANDARDX", "ENTERPRISEX", "HEALTHCARE");
@@ -109,17 +107,22 @@ public class IntegrationService implements Resettable, CompartmentUsage {
 
     /** Creates an instance and returns its work request: CreateIntegrationInstance has no response body. */
     public synchronized String create(Map<String, Object> details) {
-        String displayName = IntegrationRequests.requireString(details, "displayName");
-        String compartmentId = IntegrationRequests.requireString(details, "compartmentId");
+        String compartmentId = IntegrationRequests.requireCompartmentId(details);
+        String displayName = IntegrationRequests.newName(details, "displayName");
         String type = IntegrationRequests.require(
                 IntegrationRequests.choice(details, "integrationInstanceType", TYPES), "integrationInstanceType");
         boolean byol = IntegrationRequests.require(IntegrationRequests.bool(details, "isByol"), "isByol");
         int messagePacks = IntegrationRequests.require(IntegrationRequests.messagePacks(details), "messagePacks");
         String shape = IntegrationRequests.choice(details, "shape", SHAPES);
         String consumptionModel = IntegrationRequests.choice(details, "consumptionModel", CONSUMPTION_MODELS);
-        if (IntegrationRequests.string(details, "idcsAt") != null
-                && IntegrationRequests.string(details, "domainId") != null) {
+        Map<String, Object> networkEndpoint = IntegrationRequests.networkEndpoint(details);
+        String idcsAt = IntegrationRequests.string(details, "idcsAt");
+        String domainId = IntegrationRequests.string(details, "domainId");
+        if (idcsAt != null && domainId != null) {
             throw OciException.invalidParameter("Only one of idcsAt and domainId can be specified");
+        }
+        if (idcsAt == null && domainId == null) {
+            throw OciException.missingParameter("Missing parameter [idcsAt/domainId].");
         }
         if (Boolean.TRUE.equals(IntegrationRequests.bool(details, "isDisasterRecoveryEnabled"))) {
             throw OciException.notImplemented(
@@ -137,7 +140,8 @@ public class IntegrationService implements Resettable, CompartmentUsage {
         instance.setShape(shape != null ? shape : "PRODUCTION");
         instance.setConsumptionModel(consumptionModel != null ? consumptionModel : "UCM");
         addUrls(instance);
-        instance.setNetworkEndpointDetails(IntegrationRequests.networkEndpoint(details));
+        instance.setNetworkEndpointDetails(networkEndpoint);
+        instance.setDataRetentionPeriod("MONTHS_1");
         applySettings(instance, details);
         instance.setLifecycleState(ACTIVE);
         instance.setTimeCreated(now);
@@ -147,7 +151,6 @@ public class IntegrationService implements Resettable, CompartmentUsage {
         return record("CREATE_INTEGRATION_INSTANCE", "CREATED", instance);
     }
 
-    /** A deleted instance is still returned, as DELETED. */
     public synchronized StoredIntegrationInstance get(String instanceId) {
         return new StoredIntegrationInstance(find(instanceId));
     }
@@ -155,9 +158,14 @@ public class IntegrationService implements Resettable, CompartmentUsage {
     /** TIMECREATED sorts newest first and DISPLAYNAME alphabetically unless {@code sortOrder} says otherwise. */
     public synchronized List<StoredIntegrationInstance> list(String compartmentId, String displayName,
                                                              String lifecycleState, String sortBy, String sortOrder) {
-        IntegrationRequests.requireEnum(lifecycleState, LIFECYCLE_STATES, "lifecycleState");
-        IntegrationRequests.requireEnum(sortBy, SORT_FIELDS, "sortBy");
-        IntegrationRequests.requireEnum(sortOrder, SORT_ORDERS, "sortOrder");
+        if (lifecycleState != null && !LIFECYCLE_STATES.contains(lifecycleState)) {
+            throw OciException.invalidParameter("The parameter [lifecycleState] contains invalid value ["
+                    + lifecycleState + "]. Allowable values are [" + String.join(",", LIFECYCLE_STATES) + "]");
+        }
+        if (sortBy != null && !SORT_FIELDS.contains(sortBy)
+                || sortOrder != null && !SORT_ORDERS.contains(sortOrder)) {
+            throw cannotList();
+        }
         boolean byName = BY_NAME.equals(sortBy);
         Comparator<StoredIntegrationInstance> order = byName
                 ? Comparator.comparing(StoredIntegrationInstance::getDisplayName)
@@ -175,8 +183,14 @@ public class IntegrationService implements Resettable, CompartmentUsage {
                 .toList();
     }
 
+    /** OCI's answer to a list with a {@code sortBy} or a {@code limit} it does not take: a 404, not a 400. */
+    static OciException cannotList() {
+        return OciException.notAuthorizedOrNotFound("Unable to list integration instances.");
+    }
+
     public String update(String instanceId, Map<String, Object> details, String ifMatch) {
-        return mutate(instanceId, ifMatch, UPDATE, UPDATED, instance -> {
+        return mutate(instanceId, ifMatch, UPDATE, instance -> {
+            requireState(instance, ACTIVE, "update");
             String displayName = IntegrationRequests.name(details, "displayName");
             if (displayName != null) {
                 instance.setDisplayName(displayName);
@@ -197,45 +211,55 @@ public class IntegrationService implements Resettable, CompartmentUsage {
         });
     }
 
-    public String delete(String instanceId, String ifMatch) {
-        return mutate(instanceId, ifMatch, "DELETE_INTEGRATION_INSTANCE", DELETED,
-                instance -> instance.setLifecycleState(DELETED));
+    /** A deleted instance is gone: OCI neither returns nor lists it, not even as DELETED. */
+    public synchronized String delete(String instanceId, String ifMatch) {
+        StoredIntegrationInstance instance = find(instanceId);
+        if (!Etags.satisfiesIfMatch(ifMatch, instance.getEtag())) {
+            // Recorded: unlike the other operations, a delete does not answer 412 NoEtagMatch.
+            throw OciException.relatedResourceNotAuthorizedOrNotFound("Unable to delete integration instances.");
+        }
+        instances.delete(instanceId);
+        return record("DELETE_INTEGRATION_INSTANCE", "DELETED", instance);
     }
 
     public String changeCompartment(String instanceId, String compartmentId, String ifMatch) {
-        return mutate(instanceId, ifMatch, UPDATE, UPDATED, instance -> instance.setCompartmentId(compartmentId));
+        return mutate(instanceId, ifMatch, UPDATE, instance -> {
+            if (compartmentId.equals(instance.getCompartmentId())) {
+                throw OciException.invalidParameter(
+                        "Destination compartment should be different from source compartment.");
+            }
+            instance.setCompartmentId(compartmentId);
+        });
     }
 
-    /** "An empty payload will clear out any existing configuration." (oci-go-sdk) */
+    /**
+     * A PUBLIC endpoint without any restriction clears the configuration. The SDK says that an empty payload does,
+     * but OCI refuses that.
+     */
     public String changeNetworkEndpoint(String instanceId, Map<String, Object> details, String ifMatch) {
-        return mutate(instanceId, ifMatch, UPDATE, UPDATED,
-                instance -> instance.setNetworkEndpointDetails(IntegrationRequests.networkEndpoint(details)));
+        return mutate(instanceId, ifMatch, UPDATE,
+                instance -> instance.setNetworkEndpointDetails(IntegrationRequests.requireNetworkEndpoint(details)));
     }
 
     public String extendDataRetention(String instanceId, Map<String, Object> details, String ifMatch) {
-        return mutate(instanceId, ifMatch, "EXTEND_DATA_RETENTION", UPDATED, instance ->
+        return mutate(instanceId, ifMatch, "EXTEND_DATA_RETENTION", instance ->
                 instance.setDataRetentionPeriod(IntegrationRequests.require(
                         IntegrationRequests.choice(details, "dataRetentionPeriod", RETENTION_PERIODS),
                         "dataRetentionPeriod")));
     }
 
     public String start(String instanceId, String ifMatch) {
-        return mutate(instanceId, ifMatch, "START_INTEGRATION_INSTANCE", "STARTED",
-                instance -> move(instance, INACTIVE, ACTIVE));
+        return mutate(instanceId, ifMatch, "START_INTEGRATION_INSTANCE", instance -> {
+            requireState(instance, INACTIVE, "start");
+            instance.setLifecycleState(ACTIVE);
+        });
     }
 
     public String stop(String instanceId, String ifMatch) {
-        return mutate(instanceId, ifMatch, "STOP_INTEGRATION_INSTANCE", "STOPPED",
-                instance -> move(instance, ACTIVE, INACTIVE));
-    }
-
-    /** An instance that has not been deleted: a deleted one is still read, but not changed. */
-    synchronized StoredIntegrationInstance requireLive(String instanceId) {
-        StoredIntegrationInstance instance = find(instanceId);
-        if (DELETED.equals(instance.getLifecycleState())) {
-            throw notFound(instanceId);
-        }
-        return instance;
+        return mutate(instanceId, ifMatch, "STOP_INTEGRATION_INSTANCE", instance -> {
+            requireState(instance, ACTIVE, "stop");
+            instance.setLifecycleState(INACTIVE);
+        });
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
@@ -269,53 +293,61 @@ public class IntegrationService implements Resettable, CompartmentUsage {
     }
 
     /**
-     * The addresses of the instance and its application in the identity domain. Nothing answers on them, and their
-     * exact form on OCI is not recorded. They keep the name the instance was created with.
+     * The addresses of the instance and its application in the identity domain, in the form OCI gives them. Nothing
+     * answers on them. They keep the name the instance was created with. On OCI the part after the name belongs to
+     * the tenancy; here it is the instance's own, so two instances with one name have different addresses.
      */
     private void addUrls(StoredIntegrationInstance instance) {
         String name = instance.getDisplayName().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-|-$", "");
-        String unique = instance.getId().substring(instance.getId().length() - 8);
+        String unique = instance.getId().substring(instance.getId().length() - 12);
         String label = (name.isEmpty() ? "" : name.substring(0, Math.min(name.length(), 40)) + "-") + unique + "-"
-                + ociContext.regionCode();
+                + ociContext.regionCode().substring(0, 2);
         String domain = "integration." + ociContext.region() + ".ocp.oraclecloud.com";
         instance.setInstanceUrl("https://" + label + "." + domain);
-        instance.setInstanceDesignTimeUrl("https://design." + domain + "/?integrationInstance=" + label);
-        String appId = UUID.randomUUID().toString().replace("-", "");
+        instance.setInstanceDesignTimeUrl("https://design." + domain + "?integrationInstance=" + label);
+        String appId = hexId();
+        String audience = hexId().toUpperCase(Locale.ROOT);
         Map<String, Object> idcs = new LinkedHashMap<>();
-        idcs.put("idcsAppLocationUrl", "https://idcs-floci.identity.oraclecloud.com");
+        idcs.put("idcsAppLocationUrl", "https://idcs-floci.identity.oraclecloud.com:443/admin/v1/Apps/" + appId);
         idcs.put("idcsAppDisplayName", label);
         idcs.put("idcsAppId", appId);
-        idcs.put("idcsAppName", appId.toUpperCase(Locale.ROOT) + "_APPID");
-        idcs.put("instancePrimaryAudienceUrl", instance.getInstanceUrl() + ":443");
+        idcs.put("idcsAppName", audience + "_APPID");
+        idcs.put("instancePrimaryAudienceUrl", "https://" + audience + "." + domain + ":443");
         instance.setIdcsInfo(idcs);
     }
 
-    private static void move(StoredIntegrationInstance instance, String from, String to) {
-        if (!from.equals(instance.getLifecycleState())) {
-            throw OciException.incorrectState("Integration instance " + instance.getId() + " is "
-                    + instance.getLifecycleState() + ", not " + from);
+    private static String hexId() {
+        return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    /** OCI's answer to an update of a stopped instance, in its words, for the operations that need one state. */
+    private static void requireState(StoredIntegrationInstance instance, String state, String operation) {
+        if (!state.equals(instance.getLifecycleState())) {
+            throw OciException.conflict("Unable to perform integration instance " + operation
+                    + " operation. This operation is only allowed when the integration instance is in state ["
+                    + STATE_NAMES.get(state) + "], however the current integration instance state is ["
+                    + STATE_NAMES.get(instance.getLifecycleState()) + "].");
         }
-        instance.setLifecycleState(to);
     }
 
     /** Applies {@code change} to a copy and stores it only once every check inside it has passed. */
-    private synchronized String mutate(String instanceId, String ifMatch, String operationType, String action,
+    private synchronized String mutate(String instanceId, String ifMatch, String operationType,
                                        Consumer<StoredIntegrationInstance> change) {
-        StoredIntegrationInstance current = requireLive(instanceId);
+        StoredIntegrationInstance current = find(instanceId);
         Etags.checkIfMatch(ifMatch, current.getEtag());
         StoredIntegrationInstance updated = new StoredIntegrationInstance(current);
         change.accept(updated);
         updated.setTimeUpdated(clock.instant().toString());
         updated.setEtag(Etags.newEtag());
         instances.put(updated.getId(), updated);
-        return record(operationType, action, updated);
+        return record(operationType, "UPDATED", updated);
     }
 
     private String record(String operationType, String action, StoredIntegrationInstance instance) {
         return workRequests.succeeded(WR_SERVICE, operationType, instance.getCompartmentId(),
                 List.of(WorkRequestService.resource(ENTITY_TYPE, action, instance.getId(),
-                        API_PREFIX + "/integrationInstances/" + instance.getId())));
+                        "/integrationInstances/" + instance.getId())));
     }
 
     private StoredIntegrationInstance find(String instanceId) {

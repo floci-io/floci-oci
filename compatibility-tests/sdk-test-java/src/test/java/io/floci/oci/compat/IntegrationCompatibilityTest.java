@@ -58,6 +58,7 @@ class IntegrationCompatibilityTest {
                         .shape(CreateIntegrationInstanceDetails.Shape.Development)
                         .isByol(false)
                         .messagePacks(1)
+                        .domainId("ocid1.domain.oc1..javasdk")
                         .freeformTags(Map.of("team", "apps"))
                         .build())
                 .build()).getOpcWorkRequestId();
@@ -112,13 +113,13 @@ class IntegrationCompatibilityTest {
             assertResource(client.stopIntegrationInstance(StopIntegrationInstanceRequest.builder()
                     .integrationInstanceId(id).build()).getOpcWorkRequestId(),
                     WorkRequest.OperationType.StopIntegrationInstance,
-                    WorkRequestResource.ActionType.Stopped, id);
+                    WorkRequestResource.ActionType.Updated, id);
             assertThat(get(id).getIntegrationInstance().getLifecycleState())
                     .isEqualTo(IntegrationInstance.LifecycleState.Inactive);
             assertResource(client.startIntegrationInstance(StartIntegrationInstanceRequest.builder()
                     .integrationInstanceId(id).build()).getOpcWorkRequestId(),
                     WorkRequest.OperationType.StartIntegrationInstance,
-                    WorkRequestResource.ActionType.Started, id);
+                    WorkRequestResource.ActionType.Updated, id);
             assertThat(client.listWorkRequests(ListWorkRequestsRequest.builder()
                     .compartmentId(TENANCY).integrationInstanceId(id).build()).getItems()).hasSize(5);
 
@@ -135,8 +136,8 @@ class IntegrationCompatibilityTest {
                     WorkRequest.OperationType.DeleteIntegrationInstance,
                     WorkRequestResource.ActionType.Deleted, id);
         }
-        assertThat(get(id).getIntegrationInstance().getLifecycleState())
-                .isEqualTo(IntegrationInstance.LifecycleState.Deleted);
+        assertThatThrownBy(() -> get(id))
+                .isInstanceOfSatisfying(BmcException.class, e -> assertThat(e.getStatusCode()).isEqualTo(404));
     }
 
     private static GetIntegrationInstanceResponse get(String id) {

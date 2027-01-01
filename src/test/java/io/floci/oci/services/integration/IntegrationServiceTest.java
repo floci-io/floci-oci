@@ -29,6 +29,7 @@ class IntegrationServiceTest {
 
     private static final String TENANCY = "ocid1.tenancy.oc1..integrationtesttenancy";
     private static final String COMPARTMENT = "ocid1.compartment.oc1..integrationtestcompartment";
+    private static final String DOMAIN = "ocid1.domain.oc1..integrationtestdomain";
     private static final String OTHER_COMPARTMENT = "ocid1.compartment.oc1..integrationtestother";
 
     private StorageBackend<String, StoredIntegrationInstance> storage;
@@ -55,6 +56,7 @@ class IntegrationServiceTest {
         details.put("integrationInstanceType", "STANDARDX");
         details.put("isByol", false);
         details.put("messagePacks", 1);
+        details.put("domainId", DOMAIN);
         return details;
     }
 
@@ -81,13 +83,14 @@ class IntegrationServiceTest {
         assertEquals("integrationInstance", resource(workRequestId).getEntityType());
         assertEquals(action, resource(workRequestId).getActionType());
         assertEquals(instanceId, resource(workRequestId).getIdentifier());
-        assertEquals("/20190131/integrationInstances/" + instanceId, resource(workRequestId).getEntityUri());
+        assertEquals("/integrationInstances/" + instanceId, resource(workRequestId).getEntityUri());
     }
 
-    private static void assertRefused(String code, int status, Runnable call) {
+    private static OciException assertRefused(String code, int status, Runnable call) {
         OciException e = assertThrows(OciException.class, call::run);
         assertEquals(code, e.getCode());
         assertEquals(status, e.getHttpStatus());
+        return e;
     }
 
     @Test
@@ -108,12 +111,18 @@ class IntegrationServiceTest {
         assertFalse(instance.isFileServerEnabled());
         assertFalse(instance.isVisualBuilderEnabled());
         assertEquals(instance.getTimeCreated(), instance.getTimeUpdated());
-        String label = "my-oic-" + id.substring(id.length() - 8) + "-iad";
+        String label = "my-oic-" + id.substring(id.length() - 12) + "-ia";
         assertEquals("https://" + label + ".integration.us-ashburn-1.ocp.oraclecloud.com", instance.getInstanceUrl());
-        assertEquals("https://design.integration.us-ashburn-1.ocp.oraclecloud.com/?integrationInstance=" + label,
+        assertEquals("https://design.integration.us-ashburn-1.ocp.oraclecloud.com?integrationInstance=" + label,
                 instance.getInstanceDesignTimeUrl());
         assertEquals(label, instance.getIdcsInfo().get("idcsAppDisplayName"));
-        assertEquals(instance.getInstanceUrl() + ":443", instance.getIdcsInfo().get("instancePrimaryAudienceUrl"));
+        Map<String, Object> idcs = instance.getIdcsInfo();
+        String audience = idcs.get("idcsAppName").toString().replace("_APPID", "");
+        assertTrue(audience.matches("[0-9A-F]{32}"), audience);
+        assertEquals("https://" + audience + ".integration.us-ashburn-1.ocp.oraclecloud.com:443",
+                idcs.get("instancePrimaryAudienceUrl"));
+        assertTrue(idcs.get("idcsAppLocationUrl").toString().endsWith("/admin/v1/Apps/" + idcs.get("idcsAppId")));
+        assertEquals("MONTHS_1", instance.getDataRetentionPeriod());
     }
 
     @Test
@@ -144,7 +153,7 @@ class IntegrationServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"displayName", "compartmentId", "integrationInstanceType", "isByol", "messagePacks"})
+    @ValueSource(strings = {"displayName", "integrationInstanceType", "isByol", "messagePacks", "domainId"})
     void createNeedsEveryMandatoryField(String field) {
         Map<String, Object> details = details("oic");
         details.remove(field);
@@ -154,6 +163,24 @@ class IntegrationServiceTest {
         assertEquals("MissingParameter", e.getCode());
         assertTrue(e.getMessage().contains(field), e.getMessage());
         assertRefused("MissingParameter", 400, () -> service.create(details(" ")));
+    }
+
+    @Test
+    void aMissingCompartmentIsAnInvalidParameter() {
+        for (Object compartmentId : Arrays.asList(null, " ")) {
+            OciException e = assertRefused("InvalidParameter", 400,
+                    () -> service.create(details("compartmentId", compartmentId)));
+            assertEquals("compartmentId is not available", e.getMessage());
+        }
+    }
+
+    @Test
+    void namesAreLimitedInLength() {
+        String id = create(details("n".repeat(255)));
+
+        assertRefused("InvalidParameter", 400, () -> service.create(details("n".repeat(256))));
+        assertRefused("InvalidParameter", 400,
+                () -> service.update(id, Map.of("displayName", "n".repeat(256)), null));
     }
 
     @Test
@@ -181,12 +208,13 @@ class IntegrationServiceTest {
 
     @Test
     void createTakesAnIdentityTokenOrADomainButNotBoth() {
-        Map<String, Object> both = details("domainId", "ocid1.domain.oc1..x");
-        both.put("idcsAt", "token");
+        Map<String, Object> both = details("idcsAt", "token");
+        Map<String, Object> token = details("idcsAt", "token");
+        token.remove("domainId");
 
         assertRefused("InvalidParameter", 400, () -> service.create(both));
-        assertDoesNotThrow(() -> service.create(details("domainId", "ocid1.domain.oc1..x")));
-        assertDoesNotThrow(() -> service.create(details("idcsAt", "token")));
+        assertDoesNotThrow(() -> service.create(details("oic")));
+        assertDoesNotThrow(() -> service.create(token));
     }
 
     @Test
@@ -223,11 +251,19 @@ class IntegrationServiceTest {
 
         StoredIntegrationInstance instance = service.get(create(details("networkEndpointDetails", sent)));
 
-        assertEquals(Map.of("networkEndpointType", "PUBLIC",
-                "allowlistedHttpIps", List.of("168.122.59.5", "10.20.30.0/26"),
-                "allowlistedHttpVcns", List.of(vcn),
-                "runtime", Map.of("allowlistedHttpIps", List.of("192.0.2.1"), "allowlistedHttpVcns", List.of()),
-                "isIntegrationVcnAllowlisted", true), instance.getNetworkEndpointDetails());
+        Map<String, Object> runtime = new HashMap<>();
+        runtime.put("allowlistedHttpIps", List.of("192.0.2.1/32"));
+        runtime.put("allowlistedHttpVcns", null);
+        Map<String, Object> expected = new HashMap<>();
+        expected.put("networkEndpointType", "PUBLIC");
+        expected.put("allowlistedHttpIps", List.of("168.122.59.5/32", "10.20.30.0/26"));
+        expected.put("allowlistedHttpVcns", List.of(vcn));
+        expected.put("runtime", runtime);
+        expected.put("designTime", null);
+        expected.put("isIntegrationVcnAllowlisted", true);
+        expected.put("allowlistedFileServerIps", null);
+        expected.put("allowListedFileServerVcns", null);
+        assertEquals(expected, instance.getNetworkEndpointDetails());
     }
 
     @Test
@@ -249,7 +285,7 @@ class IntegrationServiceTest {
     }
 
     @Test
-    void changeNetworkEndpointReplacesTheConfigurationAndAnEmptyPayloadClearsIt() {
+    void changeNetworkEndpointReplacesTheConfigurationAndAnEndpointWithoutListsClearsIt() {
         String id = create(details("oic"));
         assertNull(service.get(id).getNetworkEndpointDetails());
 
@@ -257,11 +293,17 @@ class IntegrationServiceTest {
                 Map.of("networkEndpointType", "PUBLIC", "allowlistedHttpIps", List.of("192.0.2.1"))), null);
 
         assertWorkRequest(workRequestId, "UPDATE_INTEGRATION_INSTANCE", "UPDATED", id);
-        assertEquals(List.of("192.0.2.1"),
+        assertEquals(List.of("192.0.2.1/32"),
                 service.get(id).getNetworkEndpointDetails().get("allowlistedHttpIps"));
         assertEquals(false, service.get(id).getNetworkEndpointDetails().get("isIntegrationVcnAllowlisted"));
-        service.changeNetworkEndpoint(id, Map.of(), null);
+        assertRefused("InvalidParameter", 400, () -> service.changeNetworkEndpoint(id, Map.of(), null));
+        assertNotNull(service.get(id).getNetworkEndpointDetails());
+        service.changeNetworkEndpoint(id, Map.of("networkEndpointDetails",
+                Map.of("networkEndpointType", "PUBLIC", "allowlistedHttpIps", List.of())), null);
         assertNull(service.get(id).getNetworkEndpointDetails());
+        service.changeNetworkEndpoint(id, Map.of("networkEndpointDetails",
+                Map.of("networkEndpointType", "PUBLIC", "isIntegrationVcnAllowlisted", true)), null);
+        assertEquals(true, service.get(id).getNetworkEndpointDetails().get("isIntegrationVcnAllowlisted"));
     }
 
     @Test
@@ -329,13 +371,17 @@ class IntegrationServiceTest {
     @Test
     void stopAndStartMoveBetweenActiveAndInactive() {
         String id = create(details("oic"));
-        assertRefused("IncorrectState", 409, () -> service.start(id, null));
+        assertRefused("Conflict", 409, () -> service.start(id, null));
 
-        assertWorkRequest(service.stop(id, null), "STOP_INTEGRATION_INSTANCE", "STOPPED", id);
+        assertWorkRequest(service.stop(id, null), "STOP_INTEGRATION_INSTANCE", "UPDATED", id);
         assertEquals("INACTIVE", service.get(id).getLifecycleState());
-        assertRefused("IncorrectState", 409, () -> service.stop(id, null));
+        assertRefused("Conflict", 409, () -> service.stop(id, null));
+        OciException e = assertRefused("Conflict", 409, () -> service.update(id, Map.of("displayName", "x"), null));
+        assertEquals("Unable to perform integration instance update operation. This operation is only allowed when "
+                + "the integration instance is in state [Active], however the current integration instance state is "
+                + "[InActive].", e.getMessage());
 
-        assertWorkRequest(service.start(id, null), "START_INTEGRATION_INSTANCE", "STARTED", id);
+        assertWorkRequest(service.start(id, null), "START_INTEGRATION_INSTANCE", "UPDATED", id);
         assertEquals("ACTIVE", service.get(id).getLifecycleState());
     }
 
@@ -365,21 +411,23 @@ class IntegrationServiceTest {
         assertEquals(1, service.resourcesIn(TENANCY, OTHER_COMPARTMENT).size());
         assertEquals(1, service.list(OTHER_COMPARTMENT, null, null, null, null).size());
         assertEquals(List.of(), service.list(COMPARTMENT, null, null, null, null));
+        assertRefused("InvalidParameter", 400, () -> service.changeCompartment(id, OTHER_COMPARTMENT, null));
     }
 
     @Test
-    void aDeletedInstanceIsStillReadButNotChanged() {
+    void aDeletedInstanceIsGone() {
         String id = create(details("oic"));
-        assertRefused("NoEtagMatch", 412, () -> service.delete(id, "stale"));
+        assertRefused("RelatedResourceNotAuthorizedOrNotFound", 400, () -> service.delete(id, "stale"));
+        assertEquals("ACTIVE", service.get(id).getLifecycleState());
 
-        assertWorkRequest(service.delete(id, null), "DELETE_INTEGRATION_INSTANCE", "DELETED", id);
+        assertWorkRequest(service.delete(id, service.get(id).getEtag()), "DELETE_INTEGRATION_INSTANCE", "DELETED", id);
 
-        assertEquals("DELETED", service.get(id).getLifecycleState());
-        assertEquals(1, service.list(COMPARTMENT, null, "DELETED", null, null).size());
+        assertEquals(List.of(), service.list(COMPARTMENT, null, null, null, null));
+        assertEquals(List.of(), service.list(COMPARTMENT, null, "DELETED", null, null));
         assertEquals(List.of(), service.resourcesIn(TENANCY, COMPARTMENT));
         for (Runnable change : List.<Runnable>of(() -> service.delete(id, null), () -> service.start(id, null),
                 () -> service.stop(id, null), () -> service.update(id, Map.of(), null),
-                () -> service.changeCompartment(id, OTHER_COMPARTMENT, null), () -> service.requireLive(id))) {
+                () -> service.changeCompartment(id, OTHER_COMPARTMENT, null), () -> service.get(id))) {
             assertRefused("NotAuthorizedOrNotFound", 404, change);
         }
     }
@@ -388,8 +436,7 @@ class IntegrationServiceTest {
     void listSortsNewestFirstByDefaultAndByNameWhenAsked() {
         create(details("b"));
         create(details("c"));
-        String deleted = create(details("a"));
-        service.delete(deleted, null);
+        service.stop(create(details("a")), null);
 
         assertEquals(List.of("a", "c", "b"), names(null, null));
         assertEquals(List.of("a", "c", "b"), names("TIMECREATED", null));
@@ -398,8 +445,10 @@ class IntegrationServiceTest {
         assertEquals(List.of("c", "b", "a"), names("DISPLAYNAME", "DESC"));
         assertEquals(1, service.list(COMPARTMENT, "b", null, null, null).size());
         assertEquals(2, service.list(COMPARTMENT, null, "ACTIVE", null, null).size());
-        assertRefused("InvalidParameter", 400, () -> names("timeCreated", null));
-        assertRefused("InvalidParameter", 400, () -> names(null, "UP"));
+        assertEquals(1, service.list(COMPARTMENT, null, "INACTIVE", null, null).size());
+        assertEquals(0, service.list(COMPARTMENT, "B", null, null, null).size());
+        assertRefused("NotAuthorizedOrNotFound", 404, () -> names("timeCreated", null));
+        assertRefused("NotAuthorizedOrNotFound", 404, () -> names(null, "UP"));
         assertRefused("InvalidParameter", 400, () -> service.list(COMPARTMENT, null, "GONE", null, null));
     }
 
@@ -411,10 +460,10 @@ class IntegrationServiceTest {
     @Test
     void addressesFitTheirLimitsForAnyName() {
         StoredIntegrationInstance symbols = service.get(create(details("!!!")));
-        String unique = symbols.getId().substring(symbols.getId().length() - 8);
-        assertTrue(symbols.getInstanceUrl().startsWith("https://" + unique + "-iad."), symbols.getInstanceUrl());
+        String unique = symbols.getId().substring(symbols.getId().length() - 12);
+        assertTrue(symbols.getInstanceUrl().startsWith("https://" + unique + "-ia."), symbols.getInstanceUrl());
 
-        StoredIntegrationInstance longName = service.get(create(details("n".repeat(300))));
+        StoredIntegrationInstance longName = service.get(create(details("n".repeat(255))));
         String label = longName.getInstanceUrl().substring("https://".length()).split("\\.")[0];
         assertTrue(label.length() <= 63, label);
         assertTrue(label.startsWith("n".repeat(40) + "-"), label);

@@ -72,17 +72,18 @@ public class StoredIntegrationInstance {
     }
 
     /**
-     * The IntegrationInstance body: the summary, {@code idcsInfo} and {@code attachments}. The SDK also declares
-     * {@code disasterRecoveryDetails}, which only an instance with disaster recovery has.
+     * The IntegrationInstance body: the summary, the tags and {@code idcsInfo}. The SDK declares more fields, such
+     * as {@code attachments} and {@code isDisasterRecoveryEnabled}, which OCI leaves out of an instance without them.
      */
     public Map<String, Object> toWire() {
         Map<String, Object> wire = toSummary();
+        wire.put("freeformTags", freeformTags);
+        wire.put("definedTags", definedTags);
         wire.put("idcsInfo", idcsInfo);
-        wire.put("attachments", List.of());
         return wire;
     }
 
-    /** The IntegrationInstanceSummary body, an entry of a list. A setting that was never made is left out. */
+    /** The IntegrationInstanceSummary body, an entry of a list. A setting never made is left out. */
     public Map<String, Object> toSummary() {
         Map<String, Object> wire = new LinkedHashMap<>();
         wire.put("id", id);
@@ -96,25 +97,23 @@ public class StoredIntegrationInstance {
         wire.put("timeCreated", timeCreated);
         wire.put("timeUpdated", timeUpdated);
         wire.put("lifecycleState", lifecycleState);
-        wire.put("freeformTags", freeformTags);
-        wire.put("definedTags", definedTags);
-        wire.put("systemTags", Map.of());
+        wire.put("lifecycleDetails", lifecycleState);
+        wire.put("stateMessage", null);
         wire.put("securityAttributes", securityAttributes);
         wire.put("isFileServerEnabled", fileServerEnabled);
         wire.put("isVisualBuilderEnabled", visualBuilderEnabled);
         if (customEndpoint != null) {
             wire.put("customEndpoint", customEndpoint);
         }
-        wire.put("alternateCustomEndpoints", alternateCustomEndpoints);
+        if (!alternateCustomEndpoints.isEmpty()) {
+            wire.put("alternateCustomEndpoints", alternateCustomEndpoints);
+        }
         wire.put("consumptionModel", consumptionModel);
         if (networkEndpointDetails != null) {
             wire.put("networkEndpointDetails", networkEndpointDetails);
         }
         wire.put("shape", shape);
-        wire.put("isDisasterRecoveryEnabled", false);
-        if (dataRetentionPeriod != null) {
-            wire.put("dataRetentionPeriod", dataRetentionPeriod);
-        }
+        wire.put("dataRetentionPeriod", dataRetentionPeriod);
         return wire;
     }
 

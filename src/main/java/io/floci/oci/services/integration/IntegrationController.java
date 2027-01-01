@@ -62,8 +62,7 @@ public class IntegrationController {
     @Path("/integrationInstances")
     public Response createIntegrationInstance(Map<String, Object> body) {
         Map<String, Object> details = IntegrationRequests.body(body);
-        String compartmentId = IntegrationRequests.requireString(details, "compartmentId");
-        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+        try (CompartmentValidator.Use ignored = use(IntegrationRequests.requireCompartmentId(details))) {
             return accepted(service.create(details));
         }
     }
@@ -85,6 +84,9 @@ public class IntegrationController {
                                              @QueryParam("sortOrder") String sortOrder,
                                              @QueryParam("sortBy") String sortBy) {
         requireCompartment(compartmentId);
+        if (limit != null && limit < 1) {
+            throw IntegrationService.cannotList();
+        }
         return page(service.list(compartmentId, displayName, lifecycleState, sortBy, sortOrder).stream()
                 .map(StoredIntegrationInstance::toSummary).toList(), limit, page);
     }
@@ -108,9 +110,8 @@ public class IntegrationController {
     public Response changeIntegrationInstanceCompartment(
             @PathParam("integrationInstanceId") String integrationInstanceId,
             @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
-        // SDKs do not require the compartment, but there is nothing to change without one.
-        String compartmentId = IntegrationRequests.requireString(IntegrationRequests.body(body), "compartmentId");
-        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+        String compartmentId = IntegrationRequests.requireCompartmentId(IntegrationRequests.body(body));
+        try (CompartmentValidator.Use ignored = use(compartmentId)) {
             return accepted(service.changeCompartment(integrationInstanceId, compartmentId, ifMatch));
         }
     }
@@ -152,7 +153,7 @@ public class IntegrationController {
     @Consumes(MediaType.WILDCARD)
     public Response notEmulated(@PathParam("integrationInstanceId") String integrationInstanceId,
                                 @PathParam("action") String action) {
-        service.requireLive(integrationInstanceId);
+        service.get(integrationInstanceId);
         throw OciException.notImplemented("The action " + action
                 + " of Integration instances is not emulated by floci-oci");
     }
@@ -221,9 +222,15 @@ public class IntegrationController {
         return wire;
     }
 
+    /** Keeps the compartment from being deleted. An unknown one is a 404 here, though it is named in the body. */
+    private CompartmentValidator.Use use(String compartmentId) {
+        compartments.requireInQuery(compartmentId);
+        return compartments.useInBody(compartmentId);
+    }
+
     private void requireCompartment(String compartmentId) {
         if (compartmentId == null || compartmentId.isBlank()) {
-            throw OciException.missingParameter("Missing required parameter: compartmentId");
+            throw OciException.missingParameter("compartmentId or integrationInstanceId must be provided");
         }
         compartments.requireInQuery(compartmentId);
     }

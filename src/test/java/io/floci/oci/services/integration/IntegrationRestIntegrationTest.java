@@ -39,6 +39,7 @@ class IntegrationRestIntegrationTest {
         details.put("integrationInstanceType", "ENTERPRISEX");
         details.put("isByol", false);
         details.put("messagePacks", 1);
+        details.put("domainId", "ocid1.domain.oc1..itintegration");
         return details;
     }
 
@@ -79,7 +80,7 @@ class IntegrationRestIntegrationTest {
                 .body("resources[0].entityType", equalTo("integrationInstance"))
                 .body("resources[0].actionType", equalTo(action))
                 .body("resources[0].identifier", equalTo(id))
-                .body("resources[0].entityUri", equalTo(INSTANCES + "/" + id));
+                .body("resources[0].entityUri", equalTo("/integrationInstances/" + id));
     }
 
     @Test
@@ -109,21 +110,19 @@ class IntegrationRestIntegrationTest {
                 .body("consumptionModel", equalTo("UCM"))
                 .body("isFileServerEnabled", equalTo(false))
                 .body("isVisualBuilderEnabled", equalTo(false))
-                .body("isDisasterRecoveryEnabled", equalTo(false))
+                .body("lifecycleDetails", equalTo("ACTIVE"))
+                .body("$", hasKey("stateMessage"))
+                .body("stateMessage", nullValue())
+                .body("dataRetentionPeriod", equalTo("MONTHS_1"))
                 .body("timeCreated", notNullValue())
                 .body("timeUpdated", notNullValue())
                 .body("freeformTags.team", equalTo("apps"))
                 .body("definedTags", anEmptyMap())
-                .body("systemTags", anEmptyMap())
                 .body("securityAttributes", anEmptyMap())
-                .body("alternateCustomEndpoints", empty())
-                .body("attachments", empty())
                 .body("idcsInfo.keySet()", containsInAnyOrder("idcsAppLocationUrl", "idcsAppDisplayName", "idcsAppId",
                         "idcsAppName", "instancePrimaryAudienceUrl"))
-                .body("$", not(hasKey("customEndpoint")))
-                .body("$", not(hasKey("networkEndpointDetails")))
-                .body("$", not(hasKey("dataRetentionPeriod")))
-                .body("$", not(hasKey("etag")));
+                .body("$", allOf(not(hasKey("customEndpoint")), not(hasKey("alternateCustomEndpoints")),
+                        not(hasKey("networkEndpointDetails")), not(hasKey("etag"))));
     }
 
     @Test
@@ -138,8 +137,8 @@ class IntegrationRestIntegrationTest {
             .header("opc-next-page", notNullValue())
             .body("$", hasSize(1))
             .body("[0].displayName", equalTo("it-a"))
-            .body("[0]", not(hasKey("idcsInfo")))
-            .body("[0]", not(hasKey("attachments")));
+            .body("[0].lifecycleDetails", equalTo("ACTIVE"))
+            .body("[0]", allOf(not(hasKey("idcsInfo")), not(hasKey("freeformTags")), not(hasKey("definedTags"))));
         given().queryParam("compartmentId", compartment).queryParam("limit", 1)
             .queryParam("sortBy", "DISPLAYNAME").queryParam("page", first.header("opc-next-page"))
             .when().get(INSTANCES)
@@ -151,8 +150,12 @@ class IntegrationRestIntegrationTest {
             .queryParam("lifecycleState", "ACTIVE").queryParam("sortOrder", "ASC")
             .when().get(INSTANCES)
             .then().statusCode(200).body("displayName", contains("it-b"));
-        given().queryParam("compartmentId", compartment).queryParam("sortOrder", "UP").when().get(INSTANCES)
+        given().queryParam("compartmentId", compartment).queryParam("lifecycleState", "NOPE").when().get(INSTANCES)
             .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().queryParam("compartmentId", compartment).queryParam("sortBy", "NOPE").when().get(INSTANCES)
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+        given().queryParam("compartmentId", compartment).queryParam("limit", 0).when().get(INSTANCES)
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
     }
 
     @Test
@@ -170,9 +173,9 @@ class IntegrationRestIntegrationTest {
         Map<String, Object> details = details("it-nowhere");
         details.put("compartmentId", UNKNOWN_COMPARTMENT);
         given().contentType("application/json").body(details).when().post(INSTANCES)
-            .then().statusCode(400).body("code", equalTo("RelatedResourceNotAuthorizedOrNotFound"));
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
         given().contentType("application/json").when().post(INSTANCES)
-            .then().statusCode(400).body("code", equalTo("MissingParameter"));
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
     }
 
     @Test
@@ -188,22 +191,23 @@ class IntegrationRestIntegrationTest {
                 "UPDATE_INTEGRATION_INSTANCE", "UPDATED", id);
         // The SDKs send start and stop without a body or a content type.
         assertWorkRequest(accepted(given().when().post(INSTANCES + "/" + id + "/actions/stop")),
-                "STOP_INTEGRATION_INSTANCE", "STOPPED", id);
+                "STOP_INTEGRATION_INSTANCE", "UPDATED", id);
         given().when().get(INSTANCES + "/" + id)
             .then().body("lifecycleState", equalTo("INACTIVE")).body("displayName", equalTo("it-renamed"));
         given().when().post(INSTANCES + "/" + id + "/actions/stop")
-            .then().statusCode(409).body("code", equalTo("IncorrectState"));
+            .then().statusCode(409).body("code", equalTo("Conflict"));
         assertWorkRequest(accepted(given().when().post(INSTANCES + "/" + id + "/actions/start")),
-                "START_INTEGRATION_INSTANCE", "STARTED", id);
+                "START_INTEGRATION_INSTANCE", "UPDATED", id);
         for (String action : List.of("start", "stop")) {
             given().header("if-match", "stale").when().post(INSTANCES + "/" + id + "/actions/" + action)
                 .then().statusCode(412);
         }
-        given().header("if-match", "stale").when().delete(INSTANCES + "/" + id).then().statusCode(412);
+        given().header("if-match", "stale").when().delete(INSTANCES + "/" + id)
+            .then().statusCode(400).body("code", equalTo("RelatedResourceNotAuthorizedOrNotFound"));
         assertWorkRequest(accepted(given().when().delete(INSTANCES + "/" + id)),
                 "DELETE_INTEGRATION_INSTANCE", "DELETED", id);
         given().when().get(INSTANCES + "/" + id)
-            .then().statusCode(200).body("lifecycleState", equalTo("DELETED"));
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
         given().when().delete(INSTANCES + "/" + id)
             .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
     }
@@ -224,9 +228,9 @@ class IntegrationRestIntegrationTest {
                 .body("dataRetentionPeriod", equalTo("MONTHS_3"))
                 .body("compartmentId", equalTo(target));
         action(id, "changeCompartment", Map.of("compartmentId", UNKNOWN_COMPARTMENT))
-            .then().statusCode(400).body("code", equalTo("RelatedResourceNotAuthorizedOrNotFound"));
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
         action(id, "changeCompartment", Map.of())
-            .then().statusCode(400).body("code", equalTo("MissingParameter"));
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
         for (String action : List.of("changeNetworkEndpoint", "extendDataRetention", "changeCompartment")) {
             given().contentType("application/json").header("if-match", "stale")
                 .body(Map.of("compartmentId", target)).when().post(INSTANCES + "/" + id + "/actions/" + action)
