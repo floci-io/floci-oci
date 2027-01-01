@@ -91,6 +91,7 @@ nav:
     - Autonomous Database: services/autonomous-database.md
     - Base Database: services/db-systems.md
     - Autonomous Recovery Service: services/recovery.md
+    - Oracle Integration: services/integration.md
     - OCI Cache: services/cache.md
     - Organizations: services/organizations.md
     - Governance Rules: services/governance-rules.md

@@ -698,6 +698,53 @@ output "private_subnet_id" {
   value = oci_core_subnet.tf_private_subnet.id
 }
 
+# ── Oracle Integration ──────────────────────────────────────────────────────
+
+resource "oci_integration_integration_instance" "tf_integration" {
+  compartment_id            = var.tenancy_ocid
+  display_name              = "tf-compat-integration"
+  integration_instance_type = "STANDARDX"
+  shape                     = "DEVELOPMENT"
+  is_byol                   = false
+  message_packs             = 1
+  domain_id                 = "ocid1.domain.oc1..tfcompat"
+  is_file_server_enabled    = true
+  freeform_tags             = { "team" = "apps" }
+
+  # Not custom_endpoint: the provider requires its dns_zone_name but never sends it to the API.
+  alternate_custom_endpoints {
+    hostname = "integration.example.com"
+  }
+
+  network_endpoint_details {
+    network_endpoint_type = "PUBLIC"
+    allowlisted_http_ips  = ["192.0.2.0/24"]
+
+    allowlisted_http_vcns {
+      id              = oci_core_vcn.tf_vcn.id
+      allowlisted_ips = ["10.0.0.0/16"]
+    }
+  }
+}
+
+data "oci_integration_integration_instances" "tf_integrations" {
+  compartment_id = var.tenancy_ocid
+  display_name   = oci_integration_integration_instance.tf_integration.display_name
+  state          = "ACTIVE"
+}
+
+output "integration_state" {
+  value = oci_integration_integration_instance.tf_integration.state
+}
+
+output "integration_url" {
+  value = oci_integration_integration_instance.tf_integration.instance_url
+}
+
+output "integration_listed_url" {
+  value = one(data.oci_integration_integration_instances.tf_integrations.integration_instances).instance_url
+}
+
 # ── Container Registry (OCIR) ───────────────────────────────────────────────
 
 resource "oci_artifacts_container_configuration" "tf_container_configuration" {

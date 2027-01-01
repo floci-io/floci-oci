@@ -219,6 +219,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         RecoveryServiceConfig recovery();
 
+        IntegrationServiceConfig integration();
+
         EventsServiceConfig events();
 
         NotificationsServiceConfig notifications();
@@ -510,6 +512,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
         }
 
         interface RecoveryServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+        }
+
+        interface IntegrationServiceConfig {
             @WithDefault("true")
             boolean enabled();
         }

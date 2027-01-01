@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 74 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 75 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -242,6 +242,14 @@ setup() {
     private_subnet="$("$TF_BIN" output -raw private_subnet_id)"
     run "$TF_BIN" output -raw recovery_subnet_first_subnet
     [ "$output" = "$private_subnet" ]
+
+    run "$TF_BIN" output -raw integration_state
+    [ "$output" = "ACTIVE" ]
+
+    integration_url="$("$TF_BIN" output -raw integration_url)"
+    [[ "$integration_url" == "https://"* ]]
+    run "$TF_BIN" output -raw integration_listed_url
+    [ "$output" = "$integration_url" ]
 
     run "$TF_BIN" output -raw apigateway_deployment_endpoint
     [[ "$output" == *".apigateway.us-ashburn-1.oci.localhost.floci.io"*"/tf" ]]
