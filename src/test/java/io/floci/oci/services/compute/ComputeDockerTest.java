@@ -340,6 +340,55 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(13)
+    void aVolumeMadeFromABackupHasTheFilesOfThatMoment() throws Exception {
+        String source = given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", AD, "sizeInGBs", 50))
+            .when().post("/20160918/volumes").then().statusCode(200).extract().path("id");
+        attachmentId = given().contentType("application/json")
+                .body(Map.of("type", "paravirtualized", "instanceId", instanceId, "volumeId", source,
+                        "device", "/dev/oracleoci/oraclevdx"))
+            .when().post("/20160918/volumeAttachments").then().statusCode(200).extract().path("id");
+        awaitAttachment("ATTACHED", 600);
+        docker("exec", container(), "sh", "-c", "cd /mnt/oraclevdx && echo persisted > data && chown 1234 data"
+                + " && chmod 640 data");
+
+        String backupId = given().contentType("application/json").body(Map.of("volumeId", source))
+            .when().post("/20160918/volumeBackups").then().statusCode(200).extract().path("id");
+        awaitAvailable("/20160918/volumeBackups/" + backupId);
+        assertEquals("false", docker("inspect", "-f", "{{.State.Paused}}", container()).trim());
+        docker("exec", container(), "sh", "-c", "echo changed > /mnt/oraclevdx/data");
+
+        String restored = given().contentType("application/json")
+                .body(Map.of("compartmentId", compartment, "availabilityDomain", AD,
+                        "sourceDetails", Map.of("type", "volumeBackup", "id", backupId)))
+            .when().post("/20160918/volumes").then().statusCode(200).extract().path("id");
+        given().when().delete("/20160918/volumeBackups/" + backupId).then().statusCode(204);
+        awaitAvailable("/20160918/volumes/" + restored);
+
+        String name = docker("volume", "ls", "-q").lines().filter(v -> v.endsWith("compute-volume-" + restored))
+                .findFirst().orElseThrow();
+        String image = docker("inspect", "-f", "{{.Config.Image}}", container()).trim();
+        String files = docker("run", "--rm", "--entrypoint", "sh", "-v", name + ":/restored", image, "-c",
+                "cat /restored/data && stat -c '%u %a' /restored/data");
+        assertEquals(List.of("persisted", "1234 640"), files.lines().toList());
+        for (int i = 0; i < 60 && docker("volume", "ls", "-q").contains("compute-volume-backup-"); i++) {
+            Thread.sleep(500);
+        }
+        assertFalse(docker("volume", "ls", "-q").contains("compute-volume-backup-" + backupId),
+                "the files of a deleted backup are removed");
+    }
+
+    private void awaitAvailable(String path) throws InterruptedException {
+        String state = "";
+        for (int i = 0; i < 300 && !"AVAILABLE".equals(state); i++) {
+            state = given().when().get(path).then().statusCode(200).extract().path("lifecycleState");
+            Thread.sleep(200);
+        }
+        assertEquals("AVAILABLE", state, path);
+    }
+
+    @Test
     @Order(50)
     void terminateRemovesTheContainerAndTheVnic() throws Exception {
         given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);

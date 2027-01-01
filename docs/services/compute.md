@@ -16,6 +16,7 @@ floci-oci serves it on port 4599 with the other services.
 | Boot volume attachments | `GetBootVolumeAttachment`, `ListBootVolumeAttachments` |
 | Volume attachments | `AttachVolume`, `GetVolumeAttachment`, `ListVolumeAttachments`, `DetachVolume` |
 | Block volumes | `CreateVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume`, `DeleteVolume` |
+| Volume backups | `CreateVolumeBackup`, `GetVolumeBackup`, `ListVolumeBackups`, `UpdateVolumeBackup`, `DeleteVolumeBackup`, `ChangeVolumeBackupCompartment`, and `CreateVolume` from a backup |
 | Volume backup policies | `ListVolumeBackupPolicies`, `GetVolumeBackupPolicy` (Oracle's gold, silver and bronze), `CreateVolumeBackupPolicyAssignment`, `GetVolumeBackupPolicyAssignment`, `GetVolumeBackupPolicyAssetAssignment`, `DeleteVolumeBackupPolicyAssignment` |
 | Block volume replicas | `blockVolumeReplicas` on `CreateVolume` and `UpdateVolume`, `GetBlockVolumeReplica`, `ListBlockVolumeReplicas`, and `CreateVolume` from a replica (activation) |
 | Boot volumes | `GetBootVolume`, `ListBootVolumes`, `UpdateBootVolume`, `DeleteBootVolume` |
@@ -375,6 +376,41 @@ unless it says inferred.
 - An instance action that is not emulated (`SENDDIAGNOSTICINTERRUPT`, `DIAGNOSTICREBOOT`,
   `REBOOTMIGRATE`) is `501 MethodNotImplemented`; one outside the enum is `400 InvalidParameter`.
 
+## Volume backups
+
+`CreateVolumeBackup` copies the files of a block volume, and `CreateVolume` with `sourceDetails` of type
+`volumeBackup` (or the deprecated `volumeBackupId`, which the CLI sends) makes a new volume with them.
+Terraform's `oci_core_volume_backup` and the `source_details` of `oci_core_volume` work on both.
+
+```bash
+oci bv backup create --volume-id "$VOLUME" --display-name nightly --wait-for-state AVAILABLE
+oci bv volume create --volume-backup-id "$BACKUP" --availability-domain "$AD" --wait-for-state AVAILABLE
+```
+
+- The files are kept in a Docker named volume of their own (`compute-volume-backup-<ocid>`), so a backup
+  outlives its volume. It is `CREATING` until they are copied, then `AVAILABLE`, or `FAULTY` when the copy
+  failed. The copy runs in a short lived container of the Oracle Linux image.
+- A volume that was never attached has no Docker volume yet, and its backup is empty. One whose Docker volume
+  was removed outside floci-oci has lost its files, and its backup is `FAULTY`.
+- The backup holds the files of one moment: an instance that can write to the volume is paused during
+  the copy, and a container that mounts it starts after it. On OCI the instance keeps running. Files the
+  instance has not written out yet are in the backup too.
+- Every backup is a whole copy. `type` (`INCREMENTAL` by default) is only read back; `uniqueSizeInGBs` and
+  `uniqueSizeInMbs` are what the files take.
+- A restored volume is `PROVISIONING`, with `isHydrated: false`, until the files are in it, then
+  `AVAILABLE`, or `FAULTY`. It can be larger than the backup, not smaller (`400 InvalidParameter`), and
+  in any availability domain of the region.
+- A backup is made in the compartment of its volume. A volume cannot be deleted while it is backed up, nor a
+  backup while it is `CREATING` (`409 IncorrectState`). A deleted backup reads back as `TERMINATED`;
+  when Docker refuses to remove its files, that is tried again after later backups and deletes, at the
+  next start and on a reset.
+- A backup or a restore that a restart of floci-oci interrupts is `FAULTY`.
+- With `mock: true` no files are copied and both are `AVAILABLE` at once.
+- Copying a backup to another region, a volume from the changes between two backups, and the retention
+  settings (`retentionPeriod`, `isPreventDeletionEnabled`, `isRetentionLockEnabled`,
+  `isIndefiniteRetentionEnabled`) are `501 MethodNotImplemented`. Backups of boot volumes are not emulated.
+- The `204` of `ChangeVolumeBackupCompartment` and the error codes are inferred.
+
 ## Volume backup policies
 
 `ListVolumeBackupPolicies` without a `compartmentId` returns Oracle's predefined policies, gold,
@@ -383,7 +419,8 @@ volume with `CreateVolumeBackupPolicyAssignment`, or to a new volume with `backu
 `CreateVolume`. Terraform's `oci_core_volume_backup_policy_assignment`, the `backup_policy_id` of
 `oci_core_volume` and both data sources work on them.
 
-- The assignment is recorded and read back. **No backup is ever taken**, whatever the schedule says.
+- The assignment is recorded and read back. **No backup is ever taken on a
+  schedule**; take one with `CreateVolumeBackup`.
 - A volume has one policy at most. Assigning a policy, even the one it already has, makes a new
   assignment and removes the one before. Deleting the volume removes its assignment.
 - `DeleteVolumeBackupPolicyAssignment` ignores `if-match`, as OCI does.
@@ -410,8 +447,9 @@ volume with `CreateVolumeBackupPolicyAssignment`, or to a new volume with `backu
   (`400 InvalidParameter`), and attached to no instance (`409 Conflict`).
 - A volume is 50 GB to 32768 GB and `vpusPerGB` a multiple of 10 from 0 to 120
   (`400 InvalidParameter`; the bounds are inferred from Oracle's documentation). `UpdateVolume` and
-  `UpdateBootVolume` only grow a volume. `CreateVolume` from a backup or another volume is
-  `501 MethodNotImplemented`; from a replica, see [Block volume replicas](#block-volume-replicas).
+  `UpdateBootVolume` only grow a volume. `CreateVolume` from another volume is
+  `501 MethodNotImplemented`; from a backup, see [Volume backups](#volume-backups), and from a replica,
+  [Block volume replicas](#block-volume-replicas).
 - `AttachVolume` needs a `RUNNING` or `STOPPED` instance (`409 IncorrectState`), a volume in the
   instance's availability domain (`400 InvalidParameter`), a `device` of the form
   `/dev/oracleoci/oraclevd<letters>` (`400 InvalidParameter`) the instance does not use yet, and a
@@ -526,7 +564,7 @@ oci compute instance launch -c "$COMPARTMENT" --availability-domain "$AD" \
   A replica keeps the size it was created with when its volume grows (inferred). It is confined to
   the realm of the caller, and its `kmsKeyId` is echoed without a check that the key exists in the
   replica's region. `ioAlignmentSizeInBytes` and `kmsKeyVersionId` are not answered.
-- Not emulated: volume backups, user defined backup policies, clones and groups, boot volume
+- Not emulated: boot volume backups, user defined backup policies, clones and groups, boot volume
   replicas, volume group replicas, `CreateBootVolume`, volume and boot
   volume `ChangeCompartment`, KMS keys on volumes (`kmsKeyId` is echoed), instance configurations
   and pools, console connections and history, image import and export, IPv6,

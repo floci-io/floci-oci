@@ -24,6 +24,7 @@ public class StoredVolume {
     private String etag;
     private String kmsKeyId;
     private Boolean autoTuneEnabled;
+    private boolean backingCreated;
     private boolean backingRemoved;
     private Map<String, Object> sourceDetails;
     private Map<String, String> freeformTags = new LinkedHashMap<>();
@@ -117,6 +118,18 @@ public class StoredVolume {
         this.autoTuneEnabled = autoTuneEnabled;
     }
 
+    /**
+     * Whether the volume has had a Docker named volume: a container mounted it, or it was made from a backup. One
+     * that never had any holds no files yet, while one whose Docker volume is missing has lost them.
+     */
+    public boolean isBackingCreated() {
+        return backingCreated;
+    }
+
+    public void setBackingCreated(boolean backingCreated) {
+        this.backingCreated = backingCreated;
+    }
+
     /** Whether the Docker named volume of a TERMINATED volume is gone. */
     public boolean isBackingRemoved() {
         return backingRemoved;
@@ -164,6 +177,7 @@ public class StoredVolume {
         copy.etag = etag;
         copy.kmsKeyId = kmsKeyId;
         copy.autoTuneEnabled = autoTuneEnabled;
+        copy.backingCreated = backingCreated;
         copy.backingRemoved = backingRemoved;
         copy.sourceDetails = sourceDetails != null ? new LinkedHashMap<>(sourceDetails) : null;
         copy.freeformTags = freeformTags != null ? new LinkedHashMap<>(freeformTags) : null;

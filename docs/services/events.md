@@ -48,7 +48,7 @@ A rule receives events from its own compartment and every child compartment.
 | Compute instances | `com.oraclecloud.computeapi.launchinstance`, `instanceaction`, `changeinstancecompartment` and `terminateinstance`, each with `.begin` and `.end`, and `updateinstance` | Always |
 | Volume and VNIC attachments | `com.oraclecloud.computeapi.attachvolume`, `detachvolume`, `attachvnic` and `detachvnic`, each with `.begin` and `.end` | Always |
 | Compute images | `com.oraclecloud.computeapi.createimage` with `.begin` and `.end`, `updateimage`, `moveimage` and `deleteimage` | Always |
-| Block volumes | `com.oraclecloud.blockvolumes.createvolume`, `updatevolume` and `deletevolume`, each with `.begin` and `.end` | Always |
+| Block volumes | `com.oraclecloud.blockvolumes.createvolume`, `updatevolume`, `deletevolume`, `createvolumebackup` and `deletevolumebackup`, each with `.begin` and `.end`, and `updatevolumebackup` and `changevolumebackupcompartment` | Always |
 | Boot volumes | `com.oraclecloud.blockvolumes.updatebootvolume` and `deletebootvolume`, each with `.begin` and `.end` | Always |
 | Networking | `com.oraclecloud.virtualnetwork.create<type>`, `update<type>` and `delete<type>` for `vcn`, `subnet`, `internetgateway`, `routetable`, `securitylist`, `networksecuritygroup`, `dhcpoptions`, `drg`, `drgattachment` and `privateip`, and `updatevnic` | Always |
 | Networking moves | `com.oraclecloud.virtualnetwork.change<type>compartment` for `internetgateway`, `routetable`, `securitylist`, `networksecuritygroup` and `dhcpoptions` | Always |
@@ -122,6 +122,8 @@ their events next to its own (inferred), and its `additionalDetails` hold `cpuCo
 `lifecycleState`, `dataStorageSizeInTBs`, `timeCreated` and `autonomousDatabaseType`; the other details of
 Oracle's examples are left out. A NoSQL index event names its table. Oracle lists no event for moving a
 PostgreSQL DB system or backup, and copying a backup to another region sends none.
+
+A volume backup, or a volume made from one, that ends `FAULTY` has no `.end` event (inferred).
 
 The payload is the CloudEvents 0.1 envelope from Oracle's examples:
 

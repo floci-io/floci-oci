@@ -1,6 +1,7 @@
 package io.floci.oci.services.compute;
 
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.oci.config.EmulatorConfig;
@@ -368,5 +369,46 @@ class ComputeInstanceManagerTest {
         assertTrue(manager.resume(instance()).isEmpty());
         verify(lifecycle, never()).start(anyString());
         verify(ports, never()).markReserved(anyInt());
+    }
+
+    @Test
+    void freezePausesOnlyARunningContainer() {
+        String name = manager.containerName(instance());
+        InspectContainerResponse container = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(lifecycle.inspect(name)).thenReturn(Optional.of(container));
+        when(container.getState().getRunning()).thenReturn(false);
+        assertFalse(manager.freeze(instance()));
+        verify(lifecycle, never()).pause(anyString());
+
+        when(container.getState().getRunning()).thenReturn(true);
+        assertTrue(manager.freeze(instance()));
+        verify(lifecycle).pause(name);
+
+        when(lifecycle.inspect(name)).thenReturn(Optional.empty());
+        assertFalse(manager.freeze(instance()));
+    }
+
+    @Test
+    void aCommandThatMeetsAPausedContainerRunsOnceItRunsAgain() {
+        when(lifecycle.exec(anyString(), anyList(), anyList(), any()))
+                .thenThrow(new IllegalStateException("Container abc is paused, unpause the container before exec"))
+                .thenReturn(new ExecResult(0, "", ""));
+        assertEquals(0, manager.runUserData(instance(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8)));
+        verify(lifecycle, times(2)).exec(anyString(), anyList(), anyList(), any());
+    }
+
+    @Test
+    void resumeUnpausesAContainerThatAnInterruptedBackupLeftPaused() {
+        String name = manager.containerName(instance());
+        InspectContainerResponse container = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(container.getState().getPaused()).thenReturn(true);
+        when(lifecycle.findByName(name)).thenReturn(Optional.of(new Container()));
+        when(lifecycle.inspect(name)).thenReturn(Optional.of(container));
+
+        manager.resume(instance());
+
+        InOrder order = inOrder(lifecycle);
+        order.verify(lifecycle).unpause(name);
+        order.verify(lifecycle).start(name);
     }
 }

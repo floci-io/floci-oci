@@ -10,7 +10,7 @@ class ComputeControllerBackupPolicyTest {
 
     private final ComputeService service = mock(ComputeService.class);
     private final VolumeBackupPolicyService backupPolicies = mock(VolumeBackupPolicyService.class);
-    private final ComputeController controller = new ComputeController(service, backupPolicies, null, null);
+    private final ComputeController controller = new ComputeController(service, backupPolicies, null, null, null);
 
     @Test
     void deletingAVolumeDropsItsAssignmentRecord() {

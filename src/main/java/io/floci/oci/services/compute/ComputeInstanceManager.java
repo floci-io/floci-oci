@@ -59,6 +59,9 @@ public class ComputeInstanceManager {
      */
     static final String METADATA_RELAY_CAPABILITY = "NET_ADMIN";
     private static final String BOOT_IMAGE_TAG = "latest";
+    /** Longer than {@link VolumeBackupCopier} takes for a copy at most. */
+    private static final Duration FREEZE_LIMIT = Duration.ofMinutes(11);
+    private static final Duration FREEZE_POLL = Duration.ofMillis(200);
 
     /** What a started container reports: its address on the Docker network and its SSH host port. */
     record Started(String privateIp, int sshHostPort) {
@@ -285,12 +288,16 @@ public class ComputeInstanceManager {
 
     /**
      * Starts the stopped container again, then sshd and the relay, and returns its address. Empty
-     * when the container is gone, so the caller can create it again.
+     * when the container is gone, so the caller can create it again. One a volume backup left paused, because
+     * floci-oci was killed during the copy, runs again first.
      */
     Optional<String> resume(StoredInstance instance) {
         String name = containerName(instance);
         if (lifecycle.findByName(name).isEmpty()) {
             return Optional.empty();
+        }
+        if (isPaused(name)) {
+            unfreeze(instance);
         }
         try {
             lifecycle.start(name);
@@ -410,17 +417,63 @@ public class ComputeInstanceManager {
         lifecycle.deleteVolume(volumeName(volumeId));
     }
 
+    /**
+     * Pauses the instance's container, so that the files of its volumes stop changing, and returns whether it was
+     * running: a stopped one writes nothing.
+     */
+    boolean freeze(StoredInstance instance) {
+        String name = containerName(instance);
+        boolean running = lifecycle.inspect(name)
+                .map(container -> Boolean.TRUE.equals(container.getState().getRunning())).orElse(false);
+        if (running) {
+            lifecycle.pause(name);
+        }
+        return running;
+    }
+
+    /** Lets a frozen container run again. One that was stopped or removed meanwhile needs nothing. */
+    void unfreeze(StoredInstance instance) {
+        try {
+            lifecycle.unpause(containerName(instance));
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not unpause compute instance {0}; a RESET lets it run again: {1}", instance.getId(),
+                    e.getMessage());
+        }
+    }
+
+    private boolean isPaused(String name) {
+        return lifecycle.inspect(name).map(InspectContainerResponse::getState)
+                .map(state -> Boolean.TRUE.equals(state.getPaused())).orElse(false);
+    }
+
     /** Removes the container and releases its SSH port. */
     void remove(StoredInstance instance) {
         lifecycle.forceRemove(containerName(instance));
         releaseOwned(instance.getSshHostPort(), instance.getId());
     }
 
+    /** Docker starts nothing in a paused container, so a command that meets a volume backup waits for its end. */
     private ExecResult exec(StoredInstance instance, List<String> env, List<String> command, Duration timeout) {
+        long deadline = System.nanoTime() + FREEZE_LIMIT.toNanos();
+        while (true) {
+            try {
+                return lifecycle.exec(containerName(instance), env, command, timeout);
+            } catch (RuntimeException e) {
+                boolean paused = String.valueOf(e.getMessage()).contains("is paused");
+                if (!paused || System.nanoTime() > deadline || !sleep(FREEZE_POLL)) {
+                    return new ExecResult(-1, "", String.valueOf(e.getMessage()));
+                }
+            }
+        }
+    }
+
+    private static boolean sleep(Duration time) {
         try {
-            return lifecycle.exec(containerName(instance), env, command, timeout);
-        } catch (RuntimeException e) {
-            return new ExecResult(-1, "", String.valueOf(e.getMessage()));
+            Thread.sleep(time);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
