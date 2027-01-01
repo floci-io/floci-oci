@@ -18,6 +18,8 @@ public class StoredListener {
     private Map<String, Object> connectionConfiguration;
     private Map<String, Object> sslConfiguration;
     private List<String> ruleSetNames = new ArrayList<>();
+    private String pathRouteSetName;
+    private String routingPolicyName;
     /** The host port the data plane serves this listener on. Not part of the wire shape. */
     private Integer hostPort;
 
@@ -33,6 +35,8 @@ public class StoredListener {
                 : new LinkedHashMap<>(other.connectionConfiguration);
         this.sslConfiguration = other.sslConfiguration == null ? null : new LinkedHashMap<>(other.sslConfiguration);
         this.ruleSetNames = new ArrayList<>(other.ruleSetNames);
+        this.pathRouteSetName = other.pathRouteSetName;
+        this.routingPolicyName = other.routingPolicyName;
         this.hostPort = other.hostPort;
     }
 
@@ -49,6 +53,12 @@ public class StoredListener {
         }
         if (sslConfiguration != null) {
             wire.put("sslConfiguration", sslConfiguration);
+        }
+        if (pathRouteSetName != null) {
+            wire.put("pathRouteSetName", pathRouteSetName);
+        }
+        if (routingPolicyName != null) {
+            wire.put("routingPolicyName", routingPolicyName);
         }
         return wire;
     }
@@ -107,6 +117,22 @@ public class StoredListener {
 
     public void setRuleSetNames(List<String> ruleSetNames) {
         this.ruleSetNames = ruleSetNames;
+    }
+
+    public String getPathRouteSetName() {
+        return pathRouteSetName;
+    }
+
+    public void setPathRouteSetName(String pathRouteSetName) {
+        this.pathRouteSetName = pathRouteSetName;
+    }
+
+    public String getRoutingPolicyName() {
+        return routingPolicyName;
+    }
+
+    public void setRoutingPolicyName(String routingPolicyName) {
+        this.routingPolicyName = routingPolicyName;
     }
 
     public Integer getHostPort() {

@@ -28,6 +28,8 @@ final class LoadBalancerTunnel {
 
     private final Vertx vertx;
     private final LoadBalancerDataPlane.Route route;
+    private final LoadBalancerRoutingCondition.Request request;
+    private final String backendSetName;
     private final String backendName;
     private final HttpConnection client;
     private final Runnable onOver;
@@ -40,10 +42,12 @@ final class LoadBalancerTunnel {
     private volatile long timer = -1;
 
     /** @param onOver runs once, when the tunnel closed or the handshake came to nothing */
-    LoadBalancerTunnel(Vertx vertx, LoadBalancerDataPlane.Route route, String backendName, HttpConnection client,
-                       Runnable onOver) {
+    LoadBalancerTunnel(Vertx vertx, LoadBalancerDataPlane.Route route, LoadBalancerRoutingCondition.Request request,
+                       String backendSetName, String backendName, HttpConnection client, Runnable onOver) {
         this.vertx = vertx;
         this.route = route;
+        this.request = request;
+        this.backendSetName = backendSetName;
         this.backendName = backendName;
         this.client = client;
         this.onOver = onOver;
@@ -75,7 +79,7 @@ final class LoadBalancerTunnel {
 
     /** Whether the listener, as it is now, would still have this connection go where it goes. */
     boolean servedBy(LoadBalancerDataPlane.Route current) {
-        return route.keepsConnectionTo(current, backendName);
+        return route.keepsConnectionTo(current, request, backendSetName, backendName);
     }
 
     boolean isOver() {

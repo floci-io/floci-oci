@@ -667,6 +667,38 @@ resource "oci_load_balancer_listener" "tf_listener" {
   port                     = 80
   protocol                 = "HTTP"
   rule_set_names           = [oci_load_balancer_rule_set.tf_rule_set.name]
+  routing_policy_name      = oci_load_balancer_load_balancer_routing_policy.tf_routing_policy.name
+  path_route_set_name      = oci_load_balancer_path_route_set.tf_path_route_set.name
+}
+
+resource "oci_load_balancer_load_balancer_routing_policy" "tf_routing_policy" {
+  load_balancer_id           = oci_load_balancer_load_balancer.tf_lb.id
+  name                       = "tf_compat_routing_policy"
+  condition_language_version = "V1"
+
+  rules {
+    name      = "api_rule"
+    condition = "any(http.request.url.path sw '/api')"
+
+    actions {
+      name             = "FORWARD_TO_BACKENDSET"
+      backend_set_name = oci_load_balancer_backend_set.tf_backend_set.name
+    }
+  }
+}
+
+resource "oci_load_balancer_path_route_set" "tf_path_route_set" {
+  load_balancer_id = oci_load_balancer_load_balancer.tf_lb.id
+  name             = "tf_compat_path_routes"
+
+  path_routes {
+    backend_set_name = oci_load_balancer_backend_set.tf_backend_set.name
+    path             = "/static"
+
+    path_match_type {
+      match_type = "PREFIX_MATCH"
+    }
+  }
 }
 
 resource "oci_load_balancer_rule_set" "tf_rule_set" {
@@ -695,6 +727,14 @@ resource "oci_load_balancer_rule_set" "tf_rule_set" {
 
 output "lb_rule_set_names" {
   value = join(",", oci_load_balancer_listener.tf_listener.rule_set_names)
+}
+
+output "lb_routing_policy_name" {
+  value = oci_load_balancer_listener.tf_listener.routing_policy_name
+}
+
+output "lb_path_route_set_name" {
+  value = oci_load_balancer_listener.tf_listener.path_route_set_name
 }
 
 output "lb_state" {

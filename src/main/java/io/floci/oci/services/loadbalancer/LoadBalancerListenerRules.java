@@ -79,29 +79,10 @@ record LoadBalancerListenerRules(List<Map<String, Object>> items) {
 
     /** An exact match first, then the longest FORCE_LONGEST_PREFIX_MATCH, then the first other match (inferred). */
     private Optional<Map<String, Object>> redirect(String path) {
-        Map<String, Object> longest = null;
-        Map<String, Object> first = null;
-        for (Map<String, Object> rule : rules(LoadBalancerRuleSets.REDIRECT).toList()) {
-            Map<String, Object> condition = LoadBalancerRuleSets.pathCondition(rule);
-            String expected = (String) condition.get("attributeValue");
-            switch ((String) condition.get("operator")) {
-                case LoadBalancerRuleSets.EXACT_MATCH -> {
-                    if (path.equals(expected)) {
-                        return Optional.of(rule);
-                    }
-                }
-                case LoadBalancerRuleSets.LONGEST_PREFIX_MATCH -> {
-                    if (path.startsWith(expected) && (longest == null || expected.length()
-                            > ((String) LoadBalancerRuleSets.pathCondition(longest).get("attributeValue")).length())) {
-                        longest = rule;
-                    }
-                }
-                case LoadBalancerRuleSets.PREFIX_MATCH ->
-                        first = first == null && path.startsWith(expected) ? rule : first;
-                default -> first = first == null && path.endsWith(expected) ? rule : first;
-            }
-        }
-        return Optional.ofNullable(longest != null ? longest : first);
+        return LoadBalancerPathRouteSets.matchPath(rules(LoadBalancerRuleSets.REDIRECT).toList(),
+                rule -> (String) LoadBalancerRuleSets.pathCondition(rule).get("attributeValue"),
+                rule -> (String) LoadBalancerRuleSets.pathCondition(rule).get("operator"),
+                path, false);
     }
 
     /** Changes the client's headers. Those the load balancer sets itself come after and are not changed. */

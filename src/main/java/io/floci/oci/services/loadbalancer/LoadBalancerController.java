@@ -38,7 +38,7 @@ import java.util.Map;
 public class LoadBalancerController {
 
     private static final String WORK_REQUEST_ID = "opc-work-request-id";
-    private static final String NOT_EMULATED = "hostnames|pathRouteSets|routingPolicies|sslCipherSuites";
+    private static final String NOT_EMULATED = "hostnames|sslCipherSuites";
 
     private final LoadBalancerService service;
     private final CompartmentValidator compartments;
@@ -314,6 +314,82 @@ public class LoadBalancerController {
         return accepted(service.deleteRuleSet(loadBalancerId, ruleSetName, ifMatch));
     }
 
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/routingPolicies")
+    public Response listRoutingPolicies(@PathParam("loadBalancerId") String loadBalancerId,
+                                        @QueryParam("limit") Integer limit, @QueryParam("page") String page) {
+        return versionedList(service.withEtag(loadBalancerId, () -> service.listRoutingPolicies(loadBalancerId)),
+                limit, page);
+    }
+
+    @POST
+    @Path("/loadBalancers/{loadBalancerId}/routingPolicies")
+    public Response createRoutingPolicy(@PathParam("loadBalancerId") String loadBalancerId,
+                                        @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.createRoutingPolicy(loadBalancerId, body(body), ifMatch));
+    }
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/routingPolicies/{routingPolicyName}")
+    public Response getRoutingPolicy(@PathParam("loadBalancerId") String loadBalancerId,
+                                     @PathParam("routingPolicyName") String routingPolicyName) {
+        return versioned(service.withEtag(loadBalancerId,
+                () -> service.getRoutingPolicy(loadBalancerId, routingPolicyName)));
+    }
+
+    @PUT
+    @Path("/loadBalancers/{loadBalancerId}/routingPolicies/{routingPolicyName}")
+    public Response updateRoutingPolicy(@PathParam("loadBalancerId") String loadBalancerId,
+                                        @PathParam("routingPolicyName") String routingPolicyName,
+                                        @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.updateRoutingPolicy(loadBalancerId, routingPolicyName, body(body), ifMatch));
+    }
+
+    @DELETE
+    @Path("/loadBalancers/{loadBalancerId}/routingPolicies/{routingPolicyName}")
+    public Response deleteRoutingPolicy(@PathParam("loadBalancerId") String loadBalancerId,
+                                        @PathParam("routingPolicyName") String routingPolicyName,
+                                        @HeaderParam("if-match") String ifMatch) {
+        return accepted(service.deleteRoutingPolicy(loadBalancerId, routingPolicyName, ifMatch));
+    }
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/pathRouteSets")
+    public Response listPathRouteSets(@PathParam("loadBalancerId") String loadBalancerId) {
+        return versioned(service.withEtag(loadBalancerId, () -> service.listPathRouteSets(loadBalancerId)));
+    }
+
+    @POST
+    @Path("/loadBalancers/{loadBalancerId}/pathRouteSets")
+    public Response createPathRouteSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                       @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.createPathRouteSet(loadBalancerId, body(body), ifMatch));
+    }
+
+    @GET
+    @Path("/loadBalancers/{loadBalancerId}/pathRouteSets/{pathRouteSetName}")
+    public Response getPathRouteSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                    @PathParam("pathRouteSetName") String pathRouteSetName) {
+        return versioned(service.withEtag(loadBalancerId,
+                () -> service.getPathRouteSet(loadBalancerId, pathRouteSetName)));
+    }
+
+    @PUT
+    @Path("/loadBalancers/{loadBalancerId}/pathRouteSets/{pathRouteSetName}")
+    public Response updatePathRouteSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                       @PathParam("pathRouteSetName") String pathRouteSetName,
+                                       @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+        return accepted(service.updatePathRouteSet(loadBalancerId, pathRouteSetName, body(body), ifMatch));
+    }
+
+    @DELETE
+    @Path("/loadBalancers/{loadBalancerId}/pathRouteSets/{pathRouteSetName}")
+    public Response deletePathRouteSet(@PathParam("loadBalancerId") String loadBalancerId,
+                                       @PathParam("pathRouteSetName") String pathRouteSetName,
+                                       @HeaderParam("if-match") String ifMatch) {
+        return accepted(service.deletePathRouteSet(loadBalancerId, pathRouteSetName, ifMatch));
+    }
+
     // ── Health ─────────────────────────────────────────────────────────────────
 
     @GET
@@ -427,6 +503,16 @@ public class LoadBalancerController {
 
     private static Response versioned(LoadBalancerService.Versioned<?> read) {
         return Response.ok(read.body()).header("etag", read.etag()).build();
+    }
+
+    private static Response versionedList(LoadBalancerService.Versioned<List<Map<String, Object>>> read,
+                                          Integer limit, String page) {
+        OciPage.Page<Map<String, Object>> result = OciPage.paginate(read.body(), limit, page);
+        Response.ResponseBuilder builder = Response.ok(result.items()).header("etag", read.etag());
+        if (result.hasNextPage()) {
+            builder.header(OciPage.OPC_NEXT_PAGE, result.nextPage());
+        }
+        return builder.build();
     }
 
     private void requireCompartment(String compartmentId) {

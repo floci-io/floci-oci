@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -769,5 +770,177 @@ class LoadBalancerServiceTest {
         }
         assertRefused(400, "MissingParameter", () -> service.createRuleSet(id, Map.of("name", "rs"), null));
         assertEquals(List.of(), service.listRuleSets(id));
+    }
+
+    private static Map<String, Object> routingRule(String name, String condition, String backendSetName) {
+        return Map.of("name", name, "condition", condition, "actions",
+                List.of(Map.of("name", "FORWARD_TO_BACKENDSET", "backendSetName", backendSetName)));
+    }
+
+    private static Map<String, Object> pathRoute(String path, String matchType, String backendSetName) {
+        return Map.of("path", path, "pathMatchType", Map.of("matchType", matchType),
+                "backendSetName", backendSetName);
+    }
+
+    @Test
+    void aListenerNamesItsRoutingPolicyAndPathRouteSetUntilAnUpdateLeavesThemOut() {
+        Map<String, Object> details = createDetails();
+        details.put("backendSets", Map.of("web", backendSetDetails("web"), "api", backendSetDetails("api"),
+                "static", backendSetDetails("static")));
+        details.put("pathRouteSets", Map.of("prs", Map.of("pathRoutes",
+                List.of(pathRoute("/static", "PREFIX_MATCH", "static")))));
+        details.put("listeners", Map.of("http", Map.of("defaultBackendSetName", "web", "port", 80, "protocol", "HTTP",
+                "pathRouteSetName", "prs")));
+
+        String id = (String) service.getWorkRequest(service.createLoadBalancer(details)).get("loadBalancerId");
+
+        service.createRoutingPolicy(id, Map.of("name", "rp", "conditionLanguageVersion", "V1",
+                "rules", List.of(routingRule("apiRule", "http.request.url.path sw '/api'", "api"))), null);
+        Map<String, Object> routed = listenerDetails("http", "web", 80);
+        routed.put("routingPolicyName", "rp");
+        routed.put("pathRouteSetName", "prs");
+        service.updateListener(id, "http", routed, null);
+
+        Map<String, Object> wire = service.getLoadBalancer(id).toWire();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> listenerWire = (Map<String, Object>) ((Map<String, Object>) wire.get("listeners"))
+                .get("http");
+        assertEquals("rp", listenerWire.get("routingPolicyName"));
+        assertEquals("prs", listenerWire.get("pathRouteSetName"));
+        assertTrue(((Map<?, ?>) wire.get("routingPolicies")).containsKey("rp"));
+        assertTrue(((Map<?, ?>) wire.get("pathRouteSets")).containsKey("prs"));
+
+        service.updateListener(id, "http", listenerDetails("http", "web", 80), null);
+        Map<String, Object> updatedListenerWire = service.getLoadBalancer(id).getListeners().get("http").toWire();
+        assertFalse(updatedListenerWire.containsKey("routingPolicyName"));
+        assertFalse(updatedListenerWire.containsKey("pathRouteSetName"));
+    }
+
+    @Test
+    void routingPolicyValidationAndConflictsAreEnforced() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("web"), null);
+        service.createBackendSet(id, backendSetDetails("api"), null);
+
+        assertRefused(400, "MissingParameter", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "rules", List.of()), null));
+        assertRefused(400, "InvalidParameter", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V2", "rules", List.of()), null));
+        assertRefused(400, "InvalidParameter", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V1", "rules",
+                        List.of(routingRule("r1", "http.request.url.path eq '/a'", "missing"))), null));
+        assertRefused(400, "InvalidParameter", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V1", "rules",
+                        List.of(routingRule("dup", "http.request.url.path eq '/a'", "api"),
+                                routingRule("dup", "http.request.url.path eq '/b'", "api"))), null));
+        assertRefused(400, "InvalidParameter", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V1", "rules",
+                        List.of(Map.of("name", "r1", "condition", "http.request.url.path eq '/a'", "actions",
+                                List.of(Map.of("name", "REDIRECT", "backendSetName", "api"))))), null));
+        OciException badCond = assertThrows(OciException.class, () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V1", "rules",
+                        List.of(routingRule("r1", "http.request.headers['Host'] eq 'x'", "api"))), null));
+        assertEquals("InvalidParameter", badCond.getCode());
+        assertTrue(badCond.getMessage().contains("at position "), badCond.getMessage());
+
+        service.createRoutingPolicy(id, Map.of("name", "rp", "conditionLanguageVersion", "V1",
+                "rules", List.of(routingRule("r1", "http.request.url.path sw '/api'", "api"))), null);
+        assertRefused(409, "Conflict", () -> service.createRoutingPolicy(id,
+                Map.of("name", "rp", "conditionLanguageVersion", "V1", "rules", List.of()), null));
+        assertRefused(409, "Conflict", () -> service.deleteBackendSet(id, "api", null));
+
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id,
+                Map.of("name", "bad", "defaultBackendSetName", "web", "port", 80, "protocol", "HTTP",
+                        "routingPolicyName", "unknown"), null));
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id,
+                Map.of("name", "tcp", "defaultBackendSetName", "web", "port", 80, "protocol", "TCP",
+                        "routingPolicyName", "rp"), null));
+
+        service.createListener(id, Map.of("name", "http", "defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP", "routingPolicyName", "rp"), null);
+        assertRefused(409, "Conflict", () -> service.deleteRoutingPolicy(id, "rp", null));
+
+        service.updateRoutingPolicy(id, "rp", Map.of("rules",
+                List.of(routingRule("r2", "http.request.url.path sw '/v2'", "web"))), null);
+        service.deleteBackendSet(id, "api", null);
+        service.updateListener(id, "http", listenerDetails("http", "web", 80), null);
+        service.deleteRoutingPolicy(id, "rp", null);
+        assertRefused(404, "NotAuthorizedOrNotFound", () -> service.getRoutingPolicy(id, "rp"));
+    }
+
+    @Test
+    void pathRouteSetValidationAndConflictsAreEnforced() {
+        String id = createLoadBalancer();
+        service.createBackendSet(id, backendSetDetails("web"), null);
+        service.createBackendSet(id, backendSetDetails("static"), null);
+
+        assertRefused(400, "InvalidParameter", () -> service.createPathRouteSet(id,
+                Map.of("name", "prs", "pathRoutes", List.of(pathRoute("/a*", "PREFIX_MATCH", "static"))), null));
+        assertRefused(400, "InvalidParameter", () -> service.createPathRouteSet(id,
+                Map.of("name", "prs", "pathRoutes", List.of(pathRoute("/a", "PREFIX_MATCH", "missing"))), null));
+        assertRefused(400, "LimitExceeded", () -> service.createPathRouteSet(id,
+                Map.of("name", "prs", "pathRoutes",
+                        Collections.nCopies(21, pathRoute("/a", "PREFIX_MATCH", "static"))), null));
+
+        service.createPathRouteSet(id, Map.of("name", "prs", "pathRoutes",
+                List.of(pathRoute("/static", "PREFIX_MATCH", "static"))), null);
+        assertRefused(409, "Conflict", () -> service.createPathRouteSet(id,
+                Map.of("name", "prs", "pathRoutes", List.of()), null));
+        assertRefused(409, "Conflict", () -> service.deleteBackendSet(id, "static", null));
+
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id,
+                Map.of("name", "bad", "defaultBackendSetName", "web", "port", 80, "protocol", "HTTP",
+                        "pathRouteSetName", "unknown"), null));
+        assertRefused(400, "InvalidParameter", () -> service.createListener(id,
+                Map.of("name", "tcp", "defaultBackendSetName", "web", "port", 80, "protocol", "TCP",
+                        "pathRouteSetName", "prs"), null));
+
+        service.createListener(id, Map.of("name", "http", "defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP", "pathRouteSetName", "prs"), null);
+        assertRefused(409, "Conflict", () -> service.deletePathRouteSet(id, "prs", null));
+
+        service.updatePathRouteSet(id, "prs", Map.of("pathRoutes", List.of()), null);
+        service.deleteBackendSet(id, "static", null);
+        service.updateListener(id, "http", listenerDetails("http", "web", 80), null);
+        service.deletePathRouteSet(id, "prs", null);
+        assertRefused(404, "NotAuthorizedOrNotFound", () -> service.getPathRouteSet(id, "prs"));
+    }
+
+    @Test
+    void healthRollUpTreatsBackendSetsUsedThroughPolicyOrPathRouteSetAsUsed() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        lenient().when(config.defaultTenancyId()).thenReturn(TENANCY);
+        lenient().when(config.defaultRealm()).thenReturn("oc1");
+        lenient().when(config.defaultRegion()).thenReturn("us-ashburn-1");
+        lenient().when(config.hostname()).thenReturn(Optional.empty());
+        lenient().when(config.services().loadbalancer().mock()).thenReturn(false);
+        LoadBalancerDataPlane dataPlane = mock(LoadBalancerDataPlane.class);
+        LoadBalancerHealthChecker checker = mock(LoadBalancerHealthChecker.class);
+        LoadBalancerService liveService = new LoadBalancerService(new InMemoryStorage<>(), config, null,
+                new WorkRequestService(new InMemoryStorage<>(), config), OciContext.fromConfig(config), ONE_SUBNET,
+                dataPlane, checker, new MutableClock());
+
+        String id = (String) liveService.getWorkRequest(liveService.createLoadBalancer(createDetails()))
+                .get("loadBalancerId");
+        for (String name : List.of("web", "api", "static", "unused")) {
+            Map<String, Object> set = backendSetDetails(name);
+            set.put("backends", List.of(Map.of("ipAddress", "10.0.0.1", "port", 8080)));
+            liveService.createBackendSet(id, set, null);
+            lenient().when(checker.health(id, name, "10.0.0.1:8080")).thenReturn(Optional.of(
+                    new LoadBalancerHealthChecker.BackendHealth("OK", "OK", Instant.EPOCH)));
+        }
+        liveService.createRoutingPolicy(id, Map.of("name", "rp", "conditionLanguageVersion", "V1",
+                "rules", List.of(routingRule("r1", "http.request.url.path sw '/api'", "api"))), null);
+        liveService.createPathRouteSet(id, Map.of("name", "prs", "pathRoutes",
+                List.of(pathRoute("/static", "PREFIX_MATCH", "static"))), null);
+        liveService.createRoutingPolicy(id, Map.of("name", "unattached", "conditionLanguageVersion", "V1",
+                "rules", List.of(routingRule("r1", "http.request.url.path sw '/unused'", "unused"))), null);
+        liveService.createListener(id, Map.of("name", "http", "defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP", "routingPolicyName", "rp", "pathRouteSetName", "prs"), null);
+
+        assertEquals("OK", liveService.backendSetHealth(id, "web").get("status"));
+        assertEquals("OK", liveService.backendSetHealth(id, "api").get("status"));
+        assertEquals("OK", liveService.backendSetHealth(id, "static").get("status"));
+        assertEquals("UNKNOWN", liveService.backendSetHealth(id, "unused").get("status"));
     }
 }

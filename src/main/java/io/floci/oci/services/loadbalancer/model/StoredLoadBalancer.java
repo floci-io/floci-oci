@@ -35,6 +35,10 @@ public class StoredLoadBalancer {
     private Map<String, StoredCertificate> certificates = new LinkedHashMap<>();
     /** The rules of each rule set by its name, in their wire shape. They are replaced and never changed. */
     private Map<String, List<Map<String, Object>>> ruleSets = new LinkedHashMap<>();
+    /** The routes of each path route set by its name, in their wire shape. They are replaced and never changed. */
+    private Map<String, List<Map<String, Object>>> pathRouteSets = new LinkedHashMap<>();
+    /** Each routing policy by its name, in its wire shape. They are replaced and never changed. */
+    private Map<String, Map<String, Object>> routingPolicies = new LinkedHashMap<>();
     private Map<String, String> freeformTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> definedTags = new LinkedHashMap<>();
     private Map<String, Map<String, Object>> securityAttributes = new LinkedHashMap<>();
@@ -68,6 +72,8 @@ public class StoredLoadBalancer {
         other.certificates.forEach((key, certificate) ->
                 this.certificates.put(key, new StoredCertificate(certificate)));
         this.ruleSets = new LinkedHashMap<>(other.ruleSets);
+        this.pathRouteSets = new LinkedHashMap<>(other.pathRouteSets);
+        this.routingPolicies = new LinkedHashMap<>(other.routingPolicies);
         this.freeformTags = new LinkedHashMap<>(other.freeformTags);
         this.definedTags = new LinkedHashMap<>(other.definedTags);
         this.securityAttributes = new LinkedHashMap<>(other.securityAttributes);
@@ -115,7 +121,9 @@ public class StoredLoadBalancer {
         Map<String, Object> backendSetWire = new LinkedHashMap<>();
         backendSets.forEach((key, set) -> backendSetWire.put(key, set.toWire()));
         wire.put("backendSets", backendSetWire);
-        wire.put("pathRouteSets", Map.of());
+        Map<String, Object> pathRouteSetWire = new LinkedHashMap<>();
+        pathRouteSets.forEach((name, routes) -> pathRouteSetWire.put(name, pathRouteSetWire(name, routes)));
+        wire.put("pathRouteSets", pathRouteSetWire);
         wire.put("freeformTags", freeformTags);
         wire.put("definedTags", definedTags);
         wire.put("securityAttributes", securityAttributes);
@@ -123,7 +131,7 @@ public class StoredLoadBalancer {
         Map<String, Object> ruleSetWire = new LinkedHashMap<>();
         ruleSets.forEach((name, items) -> ruleSetWire.put(name, ruleSetWire(name, items)));
         wire.put("ruleSets", ruleSetWire);
-        wire.put("routingPolicies", Map.of());
+        wire.put("routingPolicies", new LinkedHashMap<>(routingPolicies));
         return wire;
     }
 
@@ -132,6 +140,14 @@ public class StoredLoadBalancer {
         Map<String, Object> wire = new LinkedHashMap<>();
         wire.put("name", name);
         wire.put("items", items);
+        return wire;
+    }
+
+    /** A PathRouteSet of oci-go-sdk/loadbalancer. */
+    public static Map<String, Object> pathRouteSetWire(String name, List<Map<String, Object>> pathRoutes) {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("name", name);
+        wire.put("pathRoutes", pathRoutes);
         return wire;
     }
 
@@ -285,6 +301,22 @@ public class StoredLoadBalancer {
 
     public void setRuleSets(Map<String, List<Map<String, Object>>> ruleSets) {
         this.ruleSets = ruleSets;
+    }
+
+    public Map<String, List<Map<String, Object>>> getPathRouteSets() {
+        return pathRouteSets;
+    }
+
+    public void setPathRouteSets(Map<String, List<Map<String, Object>>> pathRouteSets) {
+        this.pathRouteSets = pathRouteSets;
+    }
+
+    public Map<String, Map<String, Object>> getRoutingPolicies() {
+        return routingPolicies;
+    }
+
+    public void setRoutingPolicies(Map<String, Map<String, Object>> routingPolicies) {
+        this.routingPolicies = routingPolicies;
     }
 
     public Map<String, String> getFreeformTags() {

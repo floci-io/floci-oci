@@ -32,11 +32,6 @@ final class LoadBalancerRuleSets {
     static final String HTTP_HEADER = "HTTP_HEADER";
     static final String MAX_CONNECTIONS = "IP_BASED_MAX_CONNECTIONS";
 
-    static final String EXACT_MATCH = "EXACT_MATCH";
-    static final String LONGEST_PREFIX_MATCH = "FORCE_LONGEST_PREFIX_MATCH";
-    static final String PREFIX_MATCH = "PREFIX_MATCH";
-    static final String SUFFIX_MATCH = "SUFFIX_MATCH";
-
     static final int DEFAULT_METHOD_STATUS = 405;
     /** RedirectRule.responseCode: "The default value is `302` (Found)". */
     static final int DEFAULT_REDIRECT_STATUS = 302;
@@ -46,8 +41,6 @@ final class LoadBalancerRuleSets {
 
     private static final Set<Integer> REDIRECT_STATUSES = new TreeSet<>(Set.of(301, 302, 303, 307, 308));
     private static final Set<Integer> HEADER_SIZES = new TreeSet<>(Set.of(8, 16, 32, 64));
-    private static final List<String> MATCH_OPERATORS = List.of(EXACT_MATCH, LONGEST_PREFIX_MATCH, PREFIX_MATCH,
-            SUFFIX_MATCH);
     /** The default HTTP methods of managingrulesets.htm. */
     private static final Set<String> HTTP_METHODS = Set.of("ACL", "BASELINE-CONTROL", "BIND", "CHECKIN", "CHECKOUT",
             "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LABEL", "LINK", "LOCK", "MERGE", "MKACTIVITY", "MKCALENDAR",
@@ -192,9 +185,9 @@ final class LoadBalancerRuleSets {
             throw OciException.invalidParameter("Invalid attributeValue: a path cannot include a query");
         }
         String operator = LoadBalancerService.requireString(condition, "operator");
-        if (!MATCH_OPERATORS.contains(operator)) {
+        if (!LoadBalancerPathRouteSets.MATCH_TYPES.contains(operator)) {
             throw OciException.invalidParameter("Invalid operator: " + operator + "; expected one of "
-                    + MATCH_OPERATORS);
+                    + LoadBalancerPathRouteSets.MATCH_TYPES);
         }
         Map<String, Object> uri = LoadBalancerService.map(details, "redirectUri");
         if (uri == null) {
