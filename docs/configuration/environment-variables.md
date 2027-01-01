@@ -109,6 +109,7 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 | `FLOCI_OCI_SERVICES_REDIS_MAX_PORT` | `6478` | Last host port for cluster endpoints |
 | `FLOCI_OCI_SERVICES_REDIS_READY_TIMEOUT_SECONDS` | `60` | How long a cluster may take to serve clients (answer `PING` over TLS; for a sharded cluster, have every slot assigned) before it goes `FAILED` |
 | `FLOCI_OCI_SERVICES_RECOVERY_ENABLED` | `true` | Enable/disable Autonomous Recovery Service |
+| `FLOCI_OCI_SERVICES_INTEGRATION_ENABLED` | `true` | Enable/disable Oracle Integration |
 | `FLOCI_OCI_DOCKER_NETWORK` | – | Shared Docker network for sidecar containers |
 | `FLOCI_OCI_DOCKER_RESOURCE_NAMESPACE` | – | Namespace inserted into sidecar container/volume names (`floci-oci-<ns>-…`) so parallel emulator instances on one Docker host don't collide |
 | `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` | `300` | How long one sidecar image pull may take before the start fails. Raise it for large images on a slow connection, or pull the image beforehand |

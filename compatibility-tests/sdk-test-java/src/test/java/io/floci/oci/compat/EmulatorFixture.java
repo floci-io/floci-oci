@@ -13,6 +13,7 @@ import com.oracle.bmc.functions.FunctionsManagementClient;
 import com.oracle.bmc.functions.WorkRequestManagementClient;
 import com.oracle.bmc.governancerulescontrolplane.GovernanceRuleClient;
 import com.oracle.bmc.identity.IdentityClient;
+import com.oracle.bmc.integration.IntegrationInstanceClient;
 import com.oracle.bmc.keymanagement.KmsCryptoClient;
 import com.oracle.bmc.keymanagement.KmsManagementClient;
 import com.oracle.bmc.keymanagement.KmsVaultClient;
@@ -274,6 +275,13 @@ public final class EmulatorFixture {
 
     public static DatabaseRecoveryClient recovery() {
         DatabaseRecoveryClient client = DatabaseRecoveryClient.builder()
+                .region(Region.US_ASHBURN_1).build(AUTH);
+        client.setEndpoint(ENDPOINT);
+        return client;
+    }
+
+    public static IntegrationInstanceClient integration() {
+        IntegrationInstanceClient client = IntegrationInstanceClient.builder()
                 .region(Region.US_ASHBURN_1).build(AUTH);
         client.setEndpoint(ENDPOINT);
         return client;
