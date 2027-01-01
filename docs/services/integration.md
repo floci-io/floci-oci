@@ -19,17 +19,18 @@ endpoint or a Log Analytics log group. So does a create with `isDisasterRecovery
 
 ## Wire notes
 
-Recorded on real OCI (`us-ashburn-1`, a Standard instance of Integration 3) on 2026-12-31, except
-for what is listed under [Inferred behavior](#inferred-behavior).
+Recorded on real OCI (`us-ashburn-1`, Integration 3, mostly a Standard instance) on 2026-12-31
+and 2027-01-01, except for what is listed under [Inferred behavior](#inferred-behavior).
 
 - Create, update, delete and every action return `202` with an `opc-work-request-id` and no body.
   A client learns the new instance's OCID from the work request.
 - `displayName`, `compartmentId`, `integrationInstanceType`, `isByol` and `messagePacks` are
   required, and so is an identity domain, as `domainId` or `idcsAt`, although the SDK marks both
-  as optional. What is missing is `400 MissingParameter`, except a missing `compartmentId`, which
-  is `400 InvalidParameter`. An unknown compartment is `404 NotAuthorizedOrNotFound`.
+  as optional. A blank one counts as none. What is missing is `400 MissingParameter`, except a
+  missing `compartmentId`, which is `400 InvalidParameter`. An unknown compartment is
+  `404 NotAuthorizedOrNotFound`.
 - Without them in the create, `shape` is `PRODUCTION`, `consumptionModel` `UCM` and
-  `dataRetentionPeriod` `MONTHS_1`.
+  `dataRetentionPeriod` `MONTHS_1`, or `MONTHS_6` for a `HEALTHCARE` instance.
 - Names need not be unique. The list filters by `displayName` exactly, case included.
 - Lists are bare JSON arrays, not `{"items":[…]}`, paged with `opc-next-page`, and their entries
   have neither the tags nor `idcsInfo`. An unknown `sortBy` or a `limit` of 0 is a `404`, and an
@@ -43,6 +44,12 @@ for what is listed under [Inferred behavior](#inferred-behavior).
 - Moving an instance to the compartment it is in is a `400`.
 - A wrong `if-match` is `412 NoEtagMatch`, except on a delete, where it is
   `400 RelatedResourceNotAuthorizedOrNotFound`.
+- Data retention can be changed on a Standard instance as on an Enterprise one, to a shorter period
+  too, although Oracle's documentation allows it only for Enterprise. A change between
+  these two editions keeps the period. A Healthcare instance cannot have less than `MONTHS_6`
+  (`400 InvalidParameter`).
+- The errors and logs of a work request are the same whatever `compartmentId` is sent: another one,
+  an unknown one or none, although the SDK requires it.
 - A deleted instance is gone: get answers `404`, and no list has it, not even one for `DELETED`.
 
 From the Terraform provider:
@@ -60,9 +67,11 @@ These were not recorded, so they may differ from OCI:
 - Starting an instance that is not `INACTIVE`, or stopping one that is not `ACTIVE`, is
   `409 Conflict`, like an update of a stopped one. OCI answered a second stop with
   `400 LimitExceeded`, as it limits how often an instance is started and stopped. floci-oci does not.
-- A start reports `UPDATED`, as a stop does, and so do a change of compartment to another one and
-  ExtendDataRetention. A change of compartment is an `UPDATE_INTEGRATION_INSTANCE`.
+- A start reports `UPDATED`, as a stop does, and so does a change of compartment to another one. A
+  change of compartment is an `UPDATE_INTEGRATION_INSTANCE`.
 - The changes of network endpoint, compartment and data retention are accepted on a stopped instance.
+- An instance changed to or from `HEALTHCARE` keeps its data retention too. Oracle documents that a
+  Healthcare instance cannot be changed to another edition; floci-oci does not check that.
 - A `displayName` can have 255 characters. OCI refused 300.
 - An unknown `sortOrder` is a `404`, like an unknown `sortBy`. `TIMECREATED` sorts newest first and
   `DISPLAYNAME` alphabetically unless `sortOrder` says otherwise.

@@ -193,6 +193,34 @@ class IntegrationServiceTest {
     }
 
     @Test
+    void theNestedValuesOfWhatIsReadAreCopiesToo() {
+        Map<String, Object> details = details("oic");
+        details.put("freeformTags", Map.of("team", "a"));
+        details.put("definedTags", Map.of("ns", Map.of("key", "a")));
+        details.put("securityAttributes", Map.of("ns", Map.of("key", "a")));
+        details.put("customEndpoint", Map.of("hostname", "a.example.com"));
+        details.put("alternateCustomEndpoints", List.of(Map.of("hostname", "b.example.com")));
+        details.put("networkEndpointDetails", Map.of("networkEndpointType", "PUBLIC",
+                "allowlistedHttpIps", List.of("192.0.2.0/24")));
+        String id = create(details);
+        String before = service.get(id).toWire().toString();
+
+        for (StoredIntegrationInstance read : List.of(service.get(id),
+                service.list(COMPARTMENT, null, null, null, null).getFirst())) {
+            read.getFreeformTags().put("team", "b");
+            read.getDefinedTags().get("ns").put("key", "b");
+            read.getSecurityAttributes().get("ns").put("key", "b");
+            read.getCustomEndpoint().put("hostname", "changed");
+            read.getAlternateCustomEndpoints().getFirst().put("hostname", "changed");
+            read.getAlternateCustomEndpoints().clear();
+            ((List<?>) read.getNetworkEndpointDetails().get("allowlistedHttpIps")).clear();
+            read.getIdcsInfo().clear();
+
+            assertEquals(before, service.get(id).toWire().toString());
+        }
+    }
+
+    @Test
     void createRefusesValuesTheApiDoesNotHave() {
         for (Map.Entry<String, Object> bad : List.<Map.Entry<String, Object>>of(
                 Map.entry("integrationInstanceType", "BASIC"), Map.entry("shape", "TEST"),
@@ -215,6 +243,18 @@ class IntegrationServiceTest {
         assertRefused("InvalidParameter", 400, () -> service.create(both));
         assertDoesNotThrow(() -> service.create(details("oic")));
         assertDoesNotThrow(() -> service.create(token));
+    }
+
+    @Test
+    void aBlankIdentityDomainCountsAsNone() {
+        for (String blank : List.of("", " ")) {
+            Map<String, Object> token = details("idcsAt", blank);
+            token.remove("domainId");
+
+            assertRefused("MissingParameter", 400, () -> service.create(details("domainId", blank)));
+            assertRefused("MissingParameter", 400, () -> service.create(token));
+            assertDoesNotThrow(() -> service.create(details("idcsAt", blank)));
+        }
     }
 
     @Test
@@ -396,6 +436,33 @@ class IntegrationServiceTest {
         assertRefused("MissingParameter", 400, () -> service.extendDataRetention(id, Map.of(), null));
         assertRefused("InvalidParameter", 400,
                 () -> service.extendDataRetention(id, Map.of("dataRetentionPeriod", "MONTHS_2"), null));
+    }
+
+    @Test
+    void everyEditionButHealthcareCanKeepItsDataForAShorterTime() {
+        for (String type : List.of("STANDARD", "ENTERPRISE", "STANDARDX", "ENTERPRISEX")) {
+            String id = create(details("integrationInstanceType", type));
+            assertEquals("MONTHS_1", service.get(id).getDataRetentionPeriod());
+
+            for (String period : List.of("MONTHS_6", "MONTHS_3", "MONTHS_1")) {
+                service.extendDataRetention(id, Map.of("dataRetentionPeriod", period), null);
+                assertEquals(period, service.get(id).getDataRetentionPeriod());
+            }
+        }
+    }
+
+    @Test
+    void aHealthcareInstanceKeepsItsDataForSixMonths() {
+        String id = create(details("integrationInstanceType", "HEALTHCARE"));
+        assertEquals("MONTHS_6", service.get(id).getDataRetentionPeriod());
+
+        for (String shorter : List.of("MONTHS_1", "MONTHS_3")) {
+            assertRefused("InvalidParameter", 400,
+                    () -> service.extendDataRetention(id, Map.of("dataRetentionPeriod", shorter), null));
+        }
+        service.extendDataRetention(id, Map.of("dataRetentionPeriod", "MONTHS_6"), null);
+
+        assertEquals("MONTHS_6", service.get(id).getDataRetentionPeriod());
     }
 
     @Test

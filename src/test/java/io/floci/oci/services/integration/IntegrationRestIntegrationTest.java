@@ -284,8 +284,11 @@ class IntegrationRestIntegrationTest {
             given().queryParam("compartmentId", compartment)
                 .when().get(API + "/workRequests/" + deleted + "/" + part)
                 .then().statusCode(200).body("$", empty());
+            given().queryParam("compartmentId", UNKNOWN_COMPARTMENT)
+                .when().get(API + "/workRequests/" + deleted + "/" + part)
+                .then().statusCode(200).body("$", empty());
             given().when().get(API + "/workRequests/" + deleted + "/" + part)
-                .then().statusCode(400).body("code", equalTo("MissingParameter"));
+                .then().statusCode(200).body("$", empty());
             given().queryParam("compartmentId", compartment)
                 .when().get(API + "/workRequests/ocid1.coreservicesworkrequest.oc1..unknown/" + part)
                 .then().statusCode(404);

@@ -52,11 +52,13 @@ public class IntegrationService implements Resettable, CompartmentUsage {
             List.of("CREATING", ACTIVE, "FAILED", "UPDATING", INACTIVE, "DELETED", "DELETING");
     private static final Map<String, String> STATE_NAMES = Map.of(ACTIVE, "Active", INACTIVE, "InActive");
     private static final Set<String> SORT_FIELDS = Set.of("TIMECREATED", BY_NAME);
+    private static final String HEALTHCARE = "HEALTHCARE";
     private static final Set<String> TYPES =
-            Set.of("STANDARD", "ENTERPRISE", "STANDARDX", "ENTERPRISEX", "HEALTHCARE");
+            Set.of("STANDARD", "ENTERPRISE", "STANDARDX", "ENTERPRISEX", HEALTHCARE);
     private static final Set<String> SHAPES = Set.of("DEVELOPMENT", "PRODUCTION");
     private static final Set<String> CONSUMPTION_MODELS = Set.of("UCM", "GOV", "OIC4SAAS");
-    private static final Set<String> RETENTION_PERIODS = Set.of("MONTHS_1", "MONTHS_3", "MONTHS_6");
+    private static final String LONGEST_RETENTION = "MONTHS_6";
+    private static final Set<String> RETENTION_PERIODS = Set.of("MONTHS_1", "MONTHS_3", LONGEST_RETENTION);
 
     private final StorageBackend<String, StoredIntegrationInstance> instances;
     private final EmulatorConfig config;
@@ -116,8 +118,8 @@ public class IntegrationService implements Resettable, CompartmentUsage {
         String shape = IntegrationRequests.choice(details, "shape", SHAPES);
         String consumptionModel = IntegrationRequests.choice(details, "consumptionModel", CONSUMPTION_MODELS);
         Map<String, Object> networkEndpoint = IntegrationRequests.networkEndpoint(details);
-        String idcsAt = IntegrationRequests.string(details, "idcsAt");
-        String domainId = IntegrationRequests.string(details, "domainId");
+        String idcsAt = IntegrationRequests.textOrNull(details, "idcsAt");
+        String domainId = IntegrationRequests.textOrNull(details, "domainId");
         if (idcsAt != null && domainId != null) {
             throw OciException.invalidParameter("Only one of idcsAt and domainId can be specified");
         }
@@ -141,7 +143,7 @@ public class IntegrationService implements Resettable, CompartmentUsage {
         instance.setConsumptionModel(consumptionModel != null ? consumptionModel : "UCM");
         addUrls(instance);
         instance.setNetworkEndpointDetails(networkEndpoint);
-        instance.setDataRetentionPeriod("MONTHS_1");
+        instance.setDataRetentionPeriod(HEALTHCARE.equals(type) ? LONGEST_RETENTION : "MONTHS_1");
         applySettings(instance, details);
         instance.setLifecycleState(ACTIVE);
         instance.setTimeCreated(now);
@@ -241,11 +243,22 @@ public class IntegrationService implements Resettable, CompartmentUsage {
                 instance -> instance.setNetworkEndpointDetails(IntegrationRequests.requireNetworkEndpoint(details)));
     }
 
+    /**
+     * Oracle's documentation allows this only for Enterprise instances, but OCI also takes it for a Standard one. A
+     * Healthcare instance has the longest period and cannot have a shorter one.
+     */
     public String extendDataRetention(String instanceId, Map<String, Object> details, String ifMatch) {
-        return mutate(instanceId, ifMatch, "EXTEND_DATA_RETENTION", instance ->
-                instance.setDataRetentionPeriod(IntegrationRequests.require(
-                        IntegrationRequests.choice(details, "dataRetentionPeriod", RETENTION_PERIODS),
-                        "dataRetentionPeriod")));
+        return mutate(instanceId, ifMatch, "EXTEND_DATA_RETENTION", instance -> {
+            String period = IntegrationRequests.require(
+                    IntegrationRequests.choice(details, "dataRetentionPeriod", RETENTION_PERIODS),
+                    "dataRetentionPeriod");
+            if (HEALTHCARE.equals(instance.getIntegrationInstanceType()) && !LONGEST_RETENTION.equals(period)) {
+                throw OciException.invalidParameter("Unable to update data retention period. The data retention period "
+                        + "can not be set to below 6 months for a [HEALTHCARE] edition Integration instance. "
+                        + "The parameter [dataRetentionPeriod] contains invalid value.");
+            }
+            instance.setDataRetentionPeriod(period);
+        });
     }
 
     public String start(String instanceId, String ifMatch) {

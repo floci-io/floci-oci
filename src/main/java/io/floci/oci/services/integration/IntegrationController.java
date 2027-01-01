@@ -187,26 +187,26 @@ public class IntegrationController {
     @GET
     @Path("/workRequests/{workRequestId}/errors")
     public Response listWorkRequestErrors(@PathParam("workRequestId") String workRequestId,
-                                          @QueryParam("compartmentId") String compartmentId,
                                           @QueryParam("limit") Integer limit,
                                           @QueryParam("page") String page) {
-        return nothingOf(workRequestId, compartmentId, limit, page);
+        return nothingOf(workRequestId, limit, page);
     }
 
     @GET
     @Path("/workRequests/{workRequestId}/logs")
     public Response listWorkRequestLogs(@PathParam("workRequestId") String workRequestId,
-                                        @QueryParam("compartmentId") String compartmentId,
                                         @QueryParam("limit") Integer limit,
                                         @QueryParam("page") String page) {
-        return nothingOf(workRequestId, compartmentId, limit, page);
+        return nothingOf(workRequestId, limit, page);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
 
-    /** The errors and logs of a work request: no operation fails later than its answer, and no log is kept. */
-    private Response nothingOf(String workRequestId, String compartmentId, Integer limit, String page) {
-        requireCompartment(compartmentId);
+    /**
+     * The errors and logs of a work request: no operation fails later than its answer, and no log is kept. The SDK
+     * requires a {@code compartmentId} for both, but OCI does not look at it: another, an unknown or none is the same.
+     */
+    private Response nothingOf(String workRequestId, Integer limit, String page) {
         workRequest(workRequestId);
         return page(List.of(), limit, page);
     }

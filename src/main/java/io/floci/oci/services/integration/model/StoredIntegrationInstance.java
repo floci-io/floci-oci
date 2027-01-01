@@ -56,19 +56,35 @@ public class StoredIntegrationInstance {
         this.timeCreated = other.timeCreated;
         this.timeUpdated = other.timeUpdated;
         this.lifecycleState = other.lifecycleState;
-        this.freeformTags = other.freeformTags;
-        this.definedTags = other.definedTags;
-        this.securityAttributes = other.securityAttributes;
+        this.freeformTags = copyOf(other.freeformTags);
+        this.definedTags = copyOf(other.definedTags);
+        this.securityAttributes = copyOf(other.securityAttributes);
         this.fileServerEnabled = other.fileServerEnabled;
         this.visualBuilderEnabled = other.visualBuilderEnabled;
-        this.customEndpoint = other.customEndpoint;
-        this.alternateCustomEndpoints = other.alternateCustomEndpoints;
+        this.customEndpoint = copyOf(other.customEndpoint);
+        this.alternateCustomEndpoints = copyOf(other.alternateCustomEndpoints);
         this.consumptionModel = other.consumptionModel;
-        this.networkEndpointDetails = other.networkEndpointDetails;
-        this.idcsInfo = other.idcsInfo;
+        this.networkEndpointDetails = copyOf(other.networkEndpointDetails);
+        this.idcsInfo = copyOf(other.idcsInfo);
         this.shape = other.shape;
         this.dataRetentionPeriod = other.dataRetentionPeriod;
         this.etag = other.etag;
+    }
+
+    /** The maps and lists of a value all the way down, as new ones, so that a copy shares nothing that can change. */
+    @SuppressWarnings("unchecked")
+    private static <T> T copyOf(T value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, item) -> copy.put(key, copyOf(item)));
+            return (T) copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>();
+            list.forEach(item -> copy.add(copyOf(item)));
+            return (T) copy;
+        }
+        return value;
     }
 
     /**

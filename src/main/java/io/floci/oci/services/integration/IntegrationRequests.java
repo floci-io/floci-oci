@@ -55,9 +55,15 @@ final class IntegrationRequests {
         throw OciException.invalidParameter("Invalid " + key + ": expected a string");
     }
 
-    static String requireString(Map<String, Object> body, String key) {
+    /** A string that OCI takes as not sent when it is blank. */
+    static String textOrNull(Map<String, Object> body, String key) {
         String value = string(body, key);
-        if (value == null || value.isBlank()) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    static String requireString(Map<String, Object> body, String key) {
+        String value = textOrNull(body, key);
+        if (value == null) {
             throw missing(key);
         }
         return value;
