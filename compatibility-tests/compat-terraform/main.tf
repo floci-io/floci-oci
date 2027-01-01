@@ -1208,6 +1208,79 @@ output "adb_wallet_content" {
   sensitive = true
 }
 
+# ── Base Database ───────────────────────────────────────────────────────────
+
+resource "oci_database_db_system" "tf_db_system" {
+  compartment_id          = var.tenancy_ocid
+  availability_domain     = data.oci_identity_availability_domains.tf_ads.availability_domains[0].name
+  subnet_id               = oci_core_subnet.tf_private_subnet.id
+  display_name            = "tf-compat-db-system"
+  hostname                = "tfcompatdb"
+  shape                   = "VM.BaseDB.x86"
+  compute_model           = "ECPU"
+  compute_count           = 4
+  database_edition        = "STANDARD_EDITION"
+  data_storage_size_in_gb = 256
+  license_model           = "LICENSE_INCLUDED"
+  node_count              = 1
+  ssh_public_keys         = ["ssh-rsa AAAAB3NzaC1yc2E= tf-compat"]
+  freeform_tags           = { "team" = "dba" }
+
+  db_system_options {
+    storage_management = "LVM"
+  }
+
+  db_home {
+    db_version = data.oci_database_db_versions.tf_db_versions.db_versions[0].version
+
+    database {
+      db_name        = "TFDB"
+      admin_password = "TfCompat_Db#26"
+    }
+  }
+}
+
+data "oci_database_db_versions" "tf_db_versions" {
+  compartment_id     = var.tenancy_ocid
+  storage_management = "LVM"
+
+  filter {
+    name   = "version"
+    values = ["19.0.0.0"]
+  }
+}
+
+data "oci_database_db_homes" "tf_db_homes" {
+  compartment_id = var.tenancy_ocid
+  db_system_id   = oci_database_db_system.tf_db_system.id
+}
+
+data "oci_database_databases" "tf_databases" {
+  compartment_id = var.tenancy_ocid
+  db_home_id     = data.oci_database_db_homes.tf_db_homes.db_homes[0].db_home_id
+}
+
+data "oci_database_db_nodes" "tf_db_nodes" {
+  compartment_id = var.tenancy_ocid
+  db_system_id   = oci_database_db_system.tf_db_system.id
+}
+
+output "base_db_system_state" {
+  value = oci_database_db_system.tf_db_system.state
+}
+
+output "base_db_home_version" {
+  value = data.oci_database_db_homes.tf_db_homes.db_homes[0].db_version
+}
+
+output "base_db_connection_string" {
+  value = data.oci_database_databases.tf_databases.databases[0].connection_strings[0].cdb_default
+}
+
+output "base_db_node_hostname" {
+  value = data.oci_database_db_nodes.tf_db_nodes.db_nodes[0].hostname
+}
+
 # ── OCI Cache ───────────────────────────────────────────────────────────────
 
 resource "oci_redis_redis_cluster" "tf_redis_cluster" {

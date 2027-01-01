@@ -100,6 +100,21 @@ public interface NetworkReferences {
     /** Deletes a VNIC; one that is already gone is ignored. */
     void detachVnic(String vnicId);
 
+    /** Replaces the network security groups of a VNIC. Checks them like {@link #requireNsgs}. */
+    default void setVnicNsgs(String vnicId, List<String> nsgIds) {
+        requireNsgs(nsgIds);
+    }
+
+    /** The private address of a VNIC, or null when it has none or Networking cannot tell. */
+    default String vnicPrivateIp(String vnicId) {
+        return null;
+    }
+
+    /** The domain name the VCN resolver gives a subnet, or null when it has none or Networking cannot tell. */
+    default String subnetDomainName(String subnetId) {
+        return null;
+    }
+
     default void requireSubnet(String subnetId) {
         if (subnetId != null) {
             requireSubnets(List.of(subnetId));

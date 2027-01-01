@@ -1468,6 +1468,30 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         }
     }
 
+    @Override
+    public synchronized void setVnicNsgs(String vnicId, List<String> nsgIds) {
+        if (resources.get(vnicId).filter(r -> r.getKind() == NetworkKind.VNIC).isPresent()) {
+            updateVnic(vnicId, Map.of("nsgIds", nsgIds), null);
+        } else {
+            requireNsgs(nsgIds);
+        }
+    }
+
+    @Override
+    public synchronized String vnicPrivateIp(String vnicId) {
+        return textAttribute(NetworkKind.VNIC, vnicId, "privateIp");
+    }
+
+    @Override
+    public synchronized String subnetDomainName(String subnetId) {
+        return textAttribute(NetworkKind.SUBNET, subnetId, "subnetDomainName");
+    }
+
+    private String textAttribute(NetworkKind kind, String id, String key) {
+        return resources.get(id).filter(r -> r.getKind() == kind)
+                .map(r -> (String) r.getAttributes().get(key)).orElse(null);
+    }
+
     // ── Private IPs ────────────────────────────────────────────────────────────
 
     /**
