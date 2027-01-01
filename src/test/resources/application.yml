@@ -33,6 +33,8 @@ floci-oci:
       mock: true
     compute:
       mock: true
+    connectorhub:
+      default-batch-time-seconds: 1
     monitoring:
       # Alarm tests wait for a transition; set here rather than in a test profile, which would cost the
       # test JVM a Quarkus application of its own for the rest of the run.

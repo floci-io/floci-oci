@@ -670,6 +670,19 @@ public class StreamingService implements CompartmentUsage, Resettable {
         return new ConsumeResult(messages, nextCursor);
     }
 
+    /** Up to {@code max} messages of one partition from {@code offset} on, as GetMessages returns them. */
+    public List<Map<String, Object>> readPartition(String streamId, int partition, long offset, int max) {
+        StoredStream stream = getStream(streamId);
+        return logOf(stream).read(stream, partition, offset, max).stream()
+                .map(entry -> messageJson(stream, partition, entry)).toList();
+    }
+
+    /** Where an {@code AT_TIME} cursor starts: the first offset at or after {@code time}, or the partition's end. */
+    public long offsetAtTime(String streamId, int partition, Instant time) {
+        StoredStream stream = getStream(streamId);
+        return offsetAtTime(stream, logOf(stream), partition, time.toString());
+    }
+
     /**
      * Takes one message per partition per round, so no partition starves the others, and
      * advances {@code positions} past each one taken. A partition is read only when its buffer

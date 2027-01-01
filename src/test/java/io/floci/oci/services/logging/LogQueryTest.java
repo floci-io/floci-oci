@@ -132,4 +132,16 @@ class LogQueryTest {
             assertThrows(OciException.class, () -> LogQuery.parse(bad), bad);
         }
     }
+
+    @Test
+    void aConditionIsOneExpressionWithoutAQueryAroundIt() {
+        Map<String, Object> row = Map.of("datetime", 1L, "logContent", Map.of("type", "app", "data", "ERR 42"));
+
+        assertTrue(LogQuery.condition("logContent = '*ERR*' and type = 'app'").test(row));
+        assertFalse(LogQuery.condition("type != 'app'").test(row));
+        for (String invalid : List.of("type = 'app' | count", "search \"c\"", "type =", "top 1 by type")) {
+            assertEquals(400, assertThrows(OciException.class, () -> LogQuery.condition(invalid), invalid)
+                    .getHttpStatus());
+        }
+    }
 }

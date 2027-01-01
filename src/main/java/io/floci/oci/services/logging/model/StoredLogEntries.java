@@ -14,6 +14,8 @@ import java.util.Map;
 public class StoredLogEntries {
 
     private String logId;
+    /** When the newest entries were stored; null for a log written before floci-oci recorded it. */
+    private String lastIngested;
     private List<Map<String, Object>> entries = new ArrayList<>();
 
     public StoredLogEntries() {
@@ -25,6 +27,14 @@ public class StoredLogEntries {
 
     public void setLogId(String logId) {
         this.logId = logId;
+    }
+
+    public String getLastIngested() {
+        return lastIngested;
+    }
+
+    public void setLastIngested(String lastIngested) {
+        this.lastIngested = lastIngested;
     }
 
     public List<Map<String, Object>> getEntries() {
