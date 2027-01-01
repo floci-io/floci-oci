@@ -1,8 +1,8 @@
 package io.floci.oci.services.apigateway;
 
+import io.floci.oci.core.common.QueryText;
 import jakarta.ws.rs.core.HttpHeaders;
 
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -95,7 +95,7 @@ record ContextTables(Map<String, String> path, String rawQuery, HttpHeaders head
         if (rawQuery != null && !rawQuery.isEmpty()) {
             for (String pair : rawQuery.split("&")) {
                 int equals = pair.indexOf('=');
-                parameters.computeIfAbsent(decode(equals < 0 ? pair : pair.substring(0, equals)),
+                parameters.computeIfAbsent(QueryText.decode(equals < 0 ? pair : pair.substring(0, equals)),
                         name -> new ArrayList<>()).add(equals < 0 ? null : pair.substring(equals + 1));
             }
         }
@@ -139,9 +139,9 @@ record ContextTables(Map<String, String> path, String rawQuery, HttpHeaders head
         for (String pair : rawQuery.split("&")) {
             int equals = pair.indexOf('=');
             String name = equals < 0 ? pair : pair.substring(0, equals);
-            if (decode ? decode(name).equals(key) : name.equals(key)) {
+            if (decode ? QueryText.decode(name).equals(key) : name.equals(key)) {
                 String value = equals < 0 ? "" : pair.substring(equals + 1);
-                found.add(decode ? decode(value) : value);
+                found.add(decode ? QueryText.decode(value) : value);
             }
         }
         return found;
@@ -149,14 +149,6 @@ record ContextTables(Map<String, String> path, String rawQuery, HttpHeaders head
 
     private static String encode(String text) {
         return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
-    }
-
-    private static String decode(String text) {
-        try {
-            return URLDecoder.decode(text, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return text;
-        }
     }
 
     private static List<String> single(String value) {

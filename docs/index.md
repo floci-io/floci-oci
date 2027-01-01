@@ -36,7 +36,7 @@ It implements real OCI wire protocols so the official OCI SDKs, the OCI CLI, Ter
 | Connector Hub | `/20200909/…` | Connectors from Streaming and Logging to Object Storage, Functions and Streaming, log filters, work requests |
 | NoSQL Database | `/20190828/…` | Tables from DDL, indexes, rows with conditional writes and TTL, SQL SELECT queries |
 | DNS | `/20180115/…` | Zones, records and RRSets with PATCH preconditions, private views, VCN resolvers |
-| Load Balancer | `/20170115/…` | Load balancers, backend sets, health checkers, backends, listeners, rule sets, certificates, work requests; listeners forward HTTP and TCP on their own host ports, terminate TLS, and run health checks |
+| Load Balancer | `/20170115/…` | Load balancers, backend sets, health checkers, backends, listeners, rule sets, routing policies, path route sets, certificates, work requests; listeners forward HTTP and TCP on their own host ports, terminate TLS, and run health checks |
 | Monitoring | `/20180401/…` | Custom metrics, MQL queries, alarms notifying Notifications and Streaming, suppressions |
 | Notifications | `/20181201/…` | Topics, subscriptions, publish; HTTPS and Functions delivery, other protocols recorded |
 | Container Engine for Kubernetes (OKE) | `/20180222/…` | Clusters, node pools, options, kubeconfig generation, work requests, real k3s sidecar |

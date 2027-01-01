@@ -1,11 +1,12 @@
 # Load Balancer
 
 OCI Load Balancer, API version `20170115`. Load balancers, backend sets, health checkers,
-backends, listeners, rule sets and certificates are stored and read back the way the OCI SDKs, the OCI CLI and Terraform
-expect, and **listeners carry traffic**: each one binds a host port of its own, forwards HTTP or
-TCP to its backends by the backend set's policy, with TLS terminated by a certificate of the load
-balancer when it has an `sslConfiguration`, and health checks run so the health operations
-report `OK`, `WARNING` or `CRITICAL`. Everything runs in process: no sidecar container.
+backends, listeners, rule sets, routing policies, path route sets and certificates are stored and
+read back the way the OCI SDKs, the OCI CLI and Terraform expect, and **listeners carry traffic**:
+each one binds a host port of its own, forwards HTTP or TCP to its backends by the backend set's
+policy, with TLS terminated by a certificate of the load balancer when it has an
+`sslConfiguration`, and health checks run so the health operations report `OK`, `WARNING` or
+`CRITICAL`. Everything runs in process: no sidecar container.
 
 The real service lives on the `iaas.{region}.oraclecloud.com` host it shares with Networking
 (oci-go-sdk `loadbalancer_client.go`). floci-oci serves every service on one port, so point the
@@ -21,15 +22,16 @@ Load Balancer client at the emulator endpoint as you do for Networking.
 | Backends | CreateBackend, GetBackend, ListBackends, UpdateBackend, DeleteBackend |
 | Listeners | CreateListener, UpdateListener, DeleteListener, ListListenerRules |
 | Rule sets | CreateRuleSet, GetRuleSet, ListRuleSets, UpdateRuleSet, DeleteRuleSet |
+| Routing policies | CreateRoutingPolicy, GetRoutingPolicy, ListRoutingPolicies, UpdateRoutingPolicy, DeleteRoutingPolicy |
+| Path route sets | CreatePathRouteSet, GetPathRouteSet, ListPathRouteSets, UpdatePathRouteSet, DeletePathRouteSet |
 | Certificates | CreateCertificate, ListCertificates, DeleteCertificate |
 | Health | GetLoadBalancerHealth, GetBackendSetHealth, GetBackendHealth, ListLoadBalancerHealths |
 | Catalogs | ListShapes, ListPolicies, ListProtocols |
 | Work requests | GetWorkRequest, ListWorkRequests |
 
-Not emulated: hostnames, path route sets, routing policies and custom SSL cipher
-suites. Their paths answer `501 MethodNotImplemented`, and their embedded maps on a load
-balancer are always `{}`. TLS to the backends is not emulated either: an `sslConfiguration` on a
-backend set is a `501`.
+Not emulated: hostnames and custom SSL cipher suites. Their paths answer `501 MethodNotImplemented`,
+and their embedded maps on a load balancer are always `{}`. TLS to the backends is not emulated
+either: an `sslConfiguration` on a backend set is a `501`.
 
 ## Data plane
 
@@ -63,9 +65,10 @@ backend set is a `501`.
   backend and, once it answers `101`, relays bytes both ways until either side closes. Any other
   answer is relayed as a normal response. No other `Upgrade` is passed on. An open WebSocket counts
   as a connection of its backend for `LEAST_CONNECTIONS`. It is closed when its listener or load
-  balancer is deleted, when the settings of the listener or its backend set change, when its backend
-  is removed or set `offline`, and on a state reset. Draining its backend, or changing another
-  backend, leaves it open.
+  balancer is deleted, when the settings of the listener or its routed backend set change, when a
+  routing policy or path route set update sends its handshake request to a different backend set,
+  when its backend is removed or set `offline`, and on a state reset. Draining its backend, or
+  changing another backend or an unrelated routing rule, leaves it open.
 - **Session persistence** on HTTP and HTTP2 listeners, by one of two mutually exclusive
   configurations of the backend set. Set neither on UpdateBackendSet to turn it off.
     - `sessionPersistenceConfiguration` (application cookie): the session starts when a backend's
@@ -100,10 +103,10 @@ backend set is a `501`.
   GetBackendHealth carries the last check's `healthCheckStatus` (`OK`, `INVALID_STATUS_CODE`,
   `TIMED_OUT`, `REGEX_MISMATCH`, `CONNECT_FAILED`, `IO_ERROR`, `OFFLINE`).
 - **Health roll-up** follows the oci-go-sdk `backend_set_health.go` and
-  `load_balancer_health.go` rules: a backend set no listener uses, or with more than half its
-  backends `UNKNOWN`, is `UNKNOWN`; all `OK` is `OK`; at least half `OK` is `WARNING`; fewer is
-  `CRITICAL`. A load balancer is `CRITICAL` when any set is, `WARNING` when any set is, and `OK`
-  when all are.
+  `load_balancer_health.go` rules: a backend set no listener uses (directly or through a routing
+  policy or path route set), or with more than half its backends `UNKNOWN`, is `UNKNOWN`; all `OK`
+  is `OK`; at least half `OK` is `WARNING`; fewer is `CRITICAL`. A load balancer is `CRITICAL` when
+  any set is, `WARNING` when any set is, and `OK` when all are.
 - **Reaching backends**: `ipAddress` is dialled from the floci-oci process. A backend on
   `127.0.0.1` is the host when floci-oci runs on the host, and the floci-oci container when it
   runs in Docker: there, use an address or Compose service name the container can reach, and
@@ -156,6 +159,44 @@ The `port` of a redirect is sent as it is, so name the host port of the other li
 - **Limits**: 20 rules in a rule set and 50 in a load balancer (`400 LimitExceeded`). The rule sets of one listener
   can have one `CONTROL_ACCESS_USING_HTTP_METHODS` rule, one `HTTP_HEADER` rule and one redirect per path.
 - `SOURCE_VCN_ID` and `SOURCE_VCN_IP_ADDRESS` conditions are a `501`: clients do not reach floci-oci from a VCN.
+
+## Routing policies and path route sets
+
+HTTP and HTTP2 listeners choose a backend set per request using `routingPolicyName` and
+`pathRouteSetName`, falling back to `defaultBackendSetName`. Rule set rules (access control,
+methods, redirects) still run first on the original request. Updates to a routing policy or path
+route set take effect on the next request without rebinding the listener's host port. TCP listeners
+refuse both (`400 InvalidParameter`).
+
+```bash
+oci lb routing-policy create $E --load-balancer-id <loadBalancerId> --name api-routing \
+  --condition-language-version V1 --wait-for-state SUCCEEDED --rules '[{
+    "name": "api_rule",
+    "condition": "all(http.request.url.path sw '\''/api'\'', (i '\''X-Api'\'') in (http.request.headers))",
+    "actions": [{"name": "FORWARD_TO_BACKENDSET", "backendSetName": "api"}]}]'
+oci lb listener update $E --load-balancer-id <loadBalancerId> --listener-name http \
+  --default-backend-set-name web --port 80 --protocol HTTP --routing-policy-name api-routing \
+  --wait-for-state SUCCEEDED --force
+```
+
+- **Routing policies** use `conditionLanguageVersion` `V1` and ordered rules with unique names and
+  a single `FORWARD_TO_BACKENDSET` action. The first matching rule wins. Conditions support `any`,
+  `all`, `not any`, `not all`, nesting (up to depth 32), `eq`/`=`/`==`/`equal`/`equals`,
+  `not eq`/`!=`/`neq`/`not equal`/`not equals`, `sw`/`not sw`, `ew`/`not ew`, `in`/`not in`,
+  `'text'` and `(i 'text')` on either side, and the variables `http.request.url.path`,
+  `http.request.headers` (case-insensitive keys only), `http.request.url.query` (URL-unescaped) and
+  `http.request.cookies`. Invalid conditions are `400 InvalidParameter` with the character position.
+- **Path route sets** hold up to 20 path routes (`400 LimitExceeded` above 20). Asterisks in `path`
+  are rejected (`400 InvalidParameter`). Matching is case-insensitive with priority: `EXACT_MATCH`,
+  then the longest `FORCE_LONGEST_PREFIX_MATCH`, then the first `PREFIX_MATCH` or `SUFFIX_MATCH` in
+  rule order.
+- **Referential integrity**: every `backendSetName` referenced by a routing policy or path route
+  set must exist (`400 InvalidParameter`). A backend set referenced by a routing policy or path
+  route set cannot be deleted, and a routing policy or path route set attached to a listener cannot
+  be deleted (`409 Conflict`).
+- **ListRoutingPolicies** paginates with `limit`, `page` and `opc-next-page` and returns `etag`.
+  `pathRouteSets` is accepted on CreateLoadBalancer. `routingPolicies` is not part of that request,
+  so create the policy and then name it in the listener. GetLoadBalancer returns both.
 
 ## TLS listeners
 
@@ -281,6 +322,10 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   `FORCE_LONGEST_PREFIX_MATCH`, then the first other one. A `responseCode` that is not set is not read back, or the
   Terraform provider would plan a change at every run. The answers the load balancer gives itself do not
   get the response header rules.
+- Routing policies and path route sets: when a listener has both `routingPolicyName` and
+  `pathRouteSetName`, the routing policy is evaluated first and then the path route set; every
+  error code; the condition nesting depth cap of 32; accepting double-quoted strings in conditions
+  (as in Oracle's `eq` table example).
 - Work request ids are the shared `ocid1.coreservicesworkrequest` OCIDs.
 - Data plane: the host port per listener, the 60 s and 300 s idle timeouts, a backend's first
   health check deciding its status at once, traffic reaching a backend before its first check,

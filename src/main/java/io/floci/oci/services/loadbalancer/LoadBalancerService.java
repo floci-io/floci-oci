@@ -36,12 +36,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -56,9 +58,8 @@ import java.util.regex.Pattern;
  * backends, and to the {@link LoadBalancerHealthChecker}, whose results the health operations
  * report. In mock mode nothing listens and health reads UNKNOWN.
  *
- * <p>Hostnames, path route sets, routing policies and custom SSL cipher suites are not
- * emulated, and neither is TLS to backend sets: requests that need them answer 501
- * MethodNotImplemented.
+ * <p>Hostnames and custom SSL cipher suites are not emulated, and neither is TLS to backend sets:
+ * requests that need them answer 501 MethodNotImplemented.
  */
 @ApplicationScoped
 public class LoadBalancerService implements Resettable, CompartmentUsage, NetworkUsage {
@@ -77,8 +78,7 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     private static final Set<String> SORT_FIELDS = Set.of("TIMECREATED", "DISPLAYNAME");
     private static final Set<String> SORT_ORDERS = Set.of("ASC", "DESC");
     /** Embedded maps of CreateLoadBalancerDetails whose resources floci-oci does not emulate. */
-    private static final List<String> UNSUPPORTED_EMBEDDED = List.of("hostnames", "sslCipherSuites",
-            "pathRouteSets");
+    private static final List<String> UNSUPPORTED_EMBEDDED = List.of("hostnames", "sslCipherSuites");
 
     /** HealthChecker defaults for the fields HealthCheckerDetails leaves optional. */
     static final int DEFAULT_HEALTH_PORT = 0;
@@ -274,6 +274,14 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                         "ruleSets." + entry.getKey()), "ruleSets." + entry.getKey() + "."));
             }
         }
+        Map<String, Object> pathRouteSets = map(details, "pathRouteSets");
+        if (pathRouteSets != null) {
+            for (Map.Entry<String, Object> entry : pathRouteSets.entrySet()) {
+                lb.getPathRouteSets().put(entry.getKey(), LoadBalancerPathRouteSets.pathRoutes(
+                        asMap(entry.getValue(), "pathRouteSets." + entry.getKey()),
+                        lb.getBackendSets().keySet(), "pathRouteSets." + entry.getKey() + "."));
+            }
+        }
         Map<String, Object> listeners = map(details, "listeners");
         if (listeners != null) {
             for (Map.Entry<String, Object> entry : listeners.entrySet()) {
@@ -451,26 +459,20 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         return mutate(loadBalancerId, ifMatch, "UpdateBackendSet", lb -> {
             backendSet(lb, backendSetName);
             StoredBackendSet updated = backendSet(backendSetName, details);
-            for (StoredListener listener : lb.getListeners().values()) {
-                if (backendSetName.equals(listener.getDefaultBackendSetName())) {
-                    requireCookieFits(listener, updated);
-                }
-            }
             lb.getBackendSets().put(backendSetName, updated);
+            requireCookiesFit(lb);
         });
     }
 
     public String deleteBackendSet(String loadBalancerId, String backendSetName, String ifMatch) {
         return mutate(loadBalancerId, ifMatch, "DeleteBackendSet", lb -> {
             backendSet(lb, backendSetName);
-            List<String> users = lb.getListeners().values().stream()
-                    .filter(listener -> backendSetName.equals(listener.getDefaultBackendSetName()))
-                    .map(StoredListener::getName)
-                    .toList();
-            if (!users.isEmpty()) {
-                throw OciException.conflict("Backend set " + backendSetName + " is used by listeners " + users
-                        + "; delete or update them first");
-            }
+            refuseInUse("Backend set " + backendSetName, "listeners", lb.getListeners(),
+                    listener -> backendSetName.equals(listener.getDefaultBackendSetName()));
+            refuseInUse("Backend set " + backendSetName, "routing policies", lb.getRoutingPolicies(),
+                    policy -> LoadBalancerRoutingPolicies.backendSetNames(policy).contains(backendSetName));
+            refuseInUse("Backend set " + backendSetName, "path route sets", lb.getPathRouteSets(),
+                    routes -> LoadBalancerPathRouteSets.backendSetNames(routes).contains(backendSetName));
             lb.getBackendSets().remove(backendSetName);
         });
     }
@@ -612,14 +614,8 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     public String deleteRuleSet(String loadBalancerId, String ruleSetName, String ifMatch) {
         return mutate(loadBalancerId, ifMatch, "DeleteRuleSet", lb -> {
             ruleSet(lb, ruleSetName);
-            List<String> users = lb.getListeners().values().stream()
-                    .filter(listener -> listener.getRuleSetNames().contains(ruleSetName))
-                    .map(StoredListener::getName)
-                    .toList();
-            if (!users.isEmpty()) {
-                throw OciException.conflict("Rule set " + ruleSetName + " is used by listeners " + users
-                        + "; delete or update them first");
-            }
+            refuseInUse("Rule set " + ruleSetName, "listeners", lb.getListeners(),
+                    listener -> listener.getRuleSetNames().contains(ruleSetName));
             lb.getRuleSets().remove(ruleSetName);
         });
     }
@@ -631,6 +627,116 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                     + lb.getId());
         }
         return items;
+    }
+
+    public synchronized List<Map<String, Object>> listRoutingPolicies(String loadBalancerId) {
+        return new ArrayList<>(active(loadBalancerId).getRoutingPolicies().values());
+    }
+
+    public synchronized Map<String, Object> getRoutingPolicy(String loadBalancerId, String routingPolicyName) {
+        return new LinkedHashMap<>(routingPolicy(active(loadBalancerId), routingPolicyName));
+    }
+
+    public String createRoutingPolicy(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String name = requireString(details, "name");
+        return mutate(loadBalancerId, ifMatch, "CreateRoutingPolicy", lb -> {
+            if (lb.getRoutingPolicies().containsKey(name)) {
+                throw OciException.conflict("Routing policy " + name + " already exists in load balancer "
+                        + loadBalancerId);
+            }
+            lb.getRoutingPolicies().put(name, LoadBalancerRoutingPolicies.policy(name, details, true,
+                    lb.getBackendSets().keySet(), ""));
+        });
+    }
+
+    public String updateRoutingPolicy(String loadBalancerId, String routingPolicyName, Map<String, Object> details,
+                                      String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdateRoutingPolicy", lb -> {
+            routingPolicy(lb, routingPolicyName);
+            lb.getRoutingPolicies().put(routingPolicyName, LoadBalancerRoutingPolicies.policy(routingPolicyName,
+                    details, false, lb.getBackendSets().keySet(), ""));
+            requireCookiesFit(lb);
+        });
+    }
+
+    public String deleteRoutingPolicy(String loadBalancerId, String routingPolicyName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeleteRoutingPolicy", lb -> {
+            routingPolicy(lb, routingPolicyName);
+            refuseInUse("Routing policy " + routingPolicyName, "listeners", lb.getListeners(),
+                    listener -> routingPolicyName.equals(listener.getRoutingPolicyName()));
+            lb.getRoutingPolicies().remove(routingPolicyName);
+        });
+    }
+
+    private static Map<String, Object> routingPolicy(StoredLoadBalancer lb, String name) {
+        Map<String, Object> policy = lb.getRoutingPolicies().get(name);
+        if (policy == null) {
+            throw OciException.notAuthorizedOrNotFound("Routing policy " + name + " not found in load balancer "
+                    + lb.getId());
+        }
+        return policy;
+    }
+
+    public synchronized List<Map<String, Object>> listPathRouteSets(String loadBalancerId) {
+        return active(loadBalancerId).getPathRouteSets().entrySet().stream()
+                .map(entry -> StoredLoadBalancer.pathRouteSetWire(entry.getKey(), entry.getValue())).toList();
+    }
+
+    public synchronized Map<String, Object> getPathRouteSet(String loadBalancerId, String pathRouteSetName) {
+        return StoredLoadBalancer.pathRouteSetWire(pathRouteSetName,
+                pathRouteSet(active(loadBalancerId), pathRouteSetName));
+    }
+
+    public String createPathRouteSet(String loadBalancerId, Map<String, Object> details, String ifMatch) {
+        String name = requireString(details, "name");
+        return mutate(loadBalancerId, ifMatch, "CreatePathRouteSet", lb -> {
+            if (lb.getPathRouteSets().containsKey(name)) {
+                throw OciException.conflict("Path route set " + name + " already exists in load balancer "
+                        + loadBalancerId);
+            }
+            lb.getPathRouteSets().put(name, LoadBalancerPathRouteSets.pathRoutes(details,
+                    lb.getBackendSets().keySet(), ""));
+        });
+    }
+
+    public String updatePathRouteSet(String loadBalancerId, String pathRouteSetName, Map<String, Object> details,
+                                     String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "UpdatePathRouteSet", lb -> {
+            pathRouteSet(lb, pathRouteSetName);
+            lb.getPathRouteSets().put(pathRouteSetName, LoadBalancerPathRouteSets.pathRoutes(details,
+                    lb.getBackendSets().keySet(), ""));
+            requireCookiesFit(lb);
+        });
+    }
+
+    public String deletePathRouteSet(String loadBalancerId, String pathRouteSetName, String ifMatch) {
+        return mutate(loadBalancerId, ifMatch, "DeletePathRouteSet", lb -> {
+            pathRouteSet(lb, pathRouteSetName);
+            refuseInUse("Path route set " + pathRouteSetName, "listeners", lb.getListeners(),
+                    listener -> pathRouteSetName.equals(listener.getPathRouteSetName()));
+            lb.getPathRouteSets().remove(pathRouteSetName);
+        });
+    }
+
+    private static List<Map<String, Object>> pathRouteSet(StoredLoadBalancer lb, String name) {
+        List<Map<String, Object>> routes = lb.getPathRouteSets().get(name);
+        if (routes == null) {
+            throw OciException.notAuthorizedOrNotFound("Path route set " + name + " not found in load balancer "
+                    + lb.getId());
+        }
+        return routes;
+    }
+
+    /** Refuses to delete {@code resource} while one of {@code users} names it. */
+    private static <T> void refuseInUse(String resource, String usersKind, Map<String, T> users, Predicate<T> uses) {
+        List<String> names = users.entrySet().stream()
+                .filter(entry -> uses.test(entry.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (!names.isEmpty()) {
+            throw OciException.conflict(resource + " is used by " + usersKind + " " + names
+                    + "; delete or update them first");
+        }
     }
 
     // ── Certificates ───────────────────────────────────────────────────────────
@@ -654,15 +760,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
                 throw OciException.notAuthorizedOrNotFound("Certificate " + certificateName
                         + " not found in load balancer " + loadBalancerId);
             }
-            List<String> users = lb.getListeners().values().stream()
-                    .filter(listener -> listener.getSslConfiguration() != null && certificateName.equals(
-                            listener.getSslConfiguration().get(LoadBalancerSsl.CERTIFICATE_NAME)))
-                    .map(StoredListener::getName)
-                    .toList();
-            if (!users.isEmpty()) {
-                throw OciException.conflict("Certificate " + certificateName + " is used by listeners " + users
-                        + "; delete or update them first");
-            }
+            refuseInUse("Certificate " + certificateName, "listeners", lb.getListeners(),
+                    listener -> listener.getSslConfiguration() != null && certificateName.equals(
+                            listener.getSslConfiguration().get(LoadBalancerSsl.CERTIFICATE_NAME)));
         });
     }
 
@@ -740,7 +840,24 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
     /** A backend set no listener uses reads UNKNOWN (oci-go-sdk backend_set_health.go). */
     private static boolean hasListener(StoredLoadBalancer lb, StoredBackendSet set) {
         return lb.getListeners().values().stream()
-                .anyMatch(listener -> set.getName().equals(listener.getDefaultBackendSetName()));
+                .anyMatch(listener -> backendSetsOf(lb, listener).contains(set.getName()));
+    }
+
+    /** Every backend set {@code listener} can forward to: default, routing policy and path route set. */
+    static Set<String> backendSetsOf(StoredLoadBalancer lb, StoredListener listener) {
+        Set<String> names = new LinkedHashSet<>();
+        if (listener.getDefaultBackendSetName() != null) {
+            names.add(listener.getDefaultBackendSetName());
+        }
+        if (listener.getRoutingPolicyName() != null) {
+            names.addAll(LoadBalancerRoutingPolicies.backendSetNames(
+                    lb.getRoutingPolicies().get(listener.getRoutingPolicyName())));
+        }
+        if (listener.getPathRouteSetName() != null) {
+            names.addAll(LoadBalancerPathRouteSets.backendSetNames(
+                    lb.getPathRouteSets().get(listener.getPathRouteSetName())));
+        }
+        return names;
     }
 
     private static List<String> namesIn(Map<String, String> statuses, String status) {
@@ -1032,6 +1149,16 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         }
     }
 
+    private static void requireCookiesFit(StoredLoadBalancer lb) {
+        lb.getListeners().values().forEach(listener -> requireCookiesFit(lb, listener));
+    }
+
+    private static void requireCookiesFit(StoredLoadBalancer lb, StoredListener listener) {
+        for (String setName : backendSetsOf(lb, listener)) {
+            requireCookieFits(listener, lb.getBackendSets().get(setName));
+        }
+    }
+
     /**
      * "If you set this field to true, you cannot associate the corresponding backend set with an
      * HTTP listener" (oci-go-sdk lb_cookie_session_persistence_configuration_details.go, IsSecure). An HTTP
@@ -1133,9 +1260,26 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         if (details.get("hostnameNames") instanceof Collection<?> items && !items.isEmpty()) {
             throw OciException.notImplemented("Listener hostnameNames are not emulated by floci-oci");
         }
-        for (String field : List.of("pathRouteSetName", "routingPolicyName")) {
-            if (string(details, field) != null) {
-                throw OciException.notImplemented("Listener " + field + " is not emulated by floci-oci");
+        String routingPolicyName = string(details, "routingPolicyName");
+        if (routingPolicyName != null) {
+            if (!lb.getRoutingPolicies().containsKey(routingPolicyName)) {
+                throw OciException.invalidParameter("Listener " + name + ": routing policy " + routingPolicyName
+                        + " does not exist in this load balancer");
+            }
+            if ("TCP".equals(protocol)) {
+                throw OciException.invalidParameter("Listener " + name + ": routing policies apply only to HTTP "
+                        + "listeners");
+            }
+        }
+        String pathRouteSetName = string(details, "pathRouteSetName");
+        if (pathRouteSetName != null) {
+            if (!lb.getPathRouteSets().containsKey(pathRouteSetName)) {
+                throw OciException.invalidParameter("Listener " + name + ": path route set " + pathRouteSetName
+                        + " does not exist in this load balancer");
+            }
+            if ("TCP".equals(protocol)) {
+                throw OciException.invalidParameter("Listener " + name + ": path route sets apply only to HTTP "
+                        + "listeners");
             }
         }
         Map<String, Object> connection = map(details, "connectionConfiguration");
@@ -1151,7 +1295,9 @@ public class LoadBalancerService implements Resettable, CompartmentUsage, Networ
         listener.setSslConfiguration(ssl == null ? null
                 : LoadBalancerSsl.listenerConfiguration(name, ssl, lb.getCertificates()));
         listener.setRuleSetNames(ruleSetNames(lb, listener, details.get("ruleSetNames")));
-        requireCookieFits(listener, lb.getBackendSets().get(defaultBackendSetName));
+        listener.setRoutingPolicyName(routingPolicyName);
+        listener.setPathRouteSetName(pathRouteSetName);
+        requireCookiesFit(lb, listener);
         return listener;
     }
 

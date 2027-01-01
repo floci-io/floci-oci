@@ -277,8 +277,8 @@ class LoadBalancerRestIntegrationTest {
                 .statusCode(501)
                 .header("opc-request-id", notNullValue())
                 .body("code", equalTo("MethodNotImplemented"));
-        given().contentType("application/json").body(Map.of("name", "rp", "conditionLanguageVersion", "V1"))
-            .when().post(API + "/loadBalancers/" + id + "/routingPolicies")
+        given().contentType("application/json").body(Map.of("name", "example", "hostname", "example.com"))
+            .when().post(API + "/loadBalancers/" + id + "/hostnames")
             .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
         given().when().delete(API + "/loadBalancers/" + id + "/hostnames/example")
             .then().statusCode(501);
@@ -351,6 +351,154 @@ class LoadBalancerRestIntegrationTest {
         given().when().delete(API + ruleSets + "/https")
             .then().statusCode(204).header("opc-work-request-id", notNullValue());
         given().when().get(API + ruleSets).then().statusCode(200).body("size()", equalTo(0));
+    }
+
+    @Test
+    void routingPoliciesAreCreatedListedUpdatedAndDeleted() {
+        String id = create("it-routing-policy");
+        createBackendSet(id, "web");
+        createBackendSet(id, "api");
+        String policies = "/loadBalancers/" + id + "/routingPolicies";
+
+        Map<String, Object> rule = Map.of("name", "api_rule",
+                "condition", "any(http.request.url.path sw '/api')",
+                "actions", List.of(Map.of("name", "FORWARD_TO_BACKENDSET", "backendSetName", "api")));
+        mutate("POST", policies, Map.of("name", "rp1", "conditionLanguageVersion", "V1", "rules", List.of(rule)));
+        mutate("POST", policies, Map.of("name", "rp2", "conditionLanguageVersion", "V1", "rules", List.of()));
+
+        String etag = given().when().get(API + policies + "/rp1")
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("name", equalTo("rp1"))
+                .body("conditionLanguageVersion", equalTo("V1"))
+                .body("rules[0].name", equalTo("api_rule"))
+                .body("rules[0].actions[0].backendSetName", equalTo("api"))
+                .extract().header("etag");
+        String nextPage = given().queryParam("limit", 1).when().get(API + policies)
+            .then().statusCode(200)
+                .header("etag", notNullValue())
+                .header("opc-next-page", notNullValue())
+                .body("size()", equalTo(1))
+                .body("[0].name", equalTo("rp1"))
+                .extract().header("opc-next-page");
+        given().queryParam("limit", 1).queryParam("page", nextPage).when().get(API + policies)
+            .then().statusCode(200)
+                .header("opc-next-page", nullValue())
+                .body("size()", equalTo(1))
+                .body("[0].name", equalTo("rp2"));
+        given().when().get(API + policies + "/missing")
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+
+        given().contentType("application/json").body(Map.of("name", "bad", "conditionLanguageVersion", "V1",
+                "rules", List.of(Map.of("name", "r", "condition", "http.request.headers['Host'] eq 'x'",
+                        "actions", List.of(Map.of("name", "FORWARD_TO_BACKENDSET", "backendSetName", "api"))))))
+            .when().post(API + policies)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"))
+                .body("message", containsString("at position "));
+        given().contentType("application/json").body(Map.of("name", "rp1", "conditionLanguageVersion", "V1",
+                "rules", List.of()))
+            .when().post(API + policies)
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+        given().when().delete(API + "/loadBalancers/" + id + "/backendSets/api")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().contentType("application/json").body(Map.of("name", "bad", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "HTTP", "routingPolicyName", "unknown"))
+            .when().post(API + "/loadBalancers/" + id + "/listeners")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().contentType("application/json").body(Map.of("name", "tcp", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "TCP", "routingPolicyName", "rp1"))
+            .when().post(API + "/loadBalancers/" + id + "/listeners")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+
+        mutate("POST", "/loadBalancers/" + id + "/listeners", Map.of("name", "http", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "HTTP", "routingPolicyName", "rp1"));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200)
+                .body("listeners.http.routingPolicyName", equalTo("rp1"))
+                .body("routingPolicies.rp1.rules[0].name", equalTo("api_rule"));
+        given().when().delete(API + policies + "/rp1")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().contentType("application/json").header("if-match", etag).body(Map.of("rules", List.of()))
+            .when().put(API + policies + "/rp1")
+            .then().statusCode(412).body("code", equalTo("NoEtagMatch"));
+        mutate("PUT", policies + "/rp1", Map.of("rules", List.of()));
+
+        mutate("PUT", "/loadBalancers/" + id + "/listeners/http", Map.of("defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP"));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200).body("listeners.http", not(hasKey("routingPolicyName")));
+        given().when().delete(API + policies + "/rp1")
+            .then().statusCode(204).header("opc-work-request-id", notNullValue());
+    }
+
+    @Test
+    void pathRouteSetsAreCreatedListedUpdatedAndDeleted() {
+        String id = create("it-path-route-set");
+        createBackendSet(id, "web");
+        createBackendSet(id, "assets");
+        String routeSets = "/loadBalancers/" + id + "/pathRouteSets";
+
+        Map<String, Object> route = Map.of("path", "/static",
+                "pathMatchType", Map.of("matchType", "PREFIX_MATCH"), "backendSetName", "assets");
+        mutate("POST", routeSets, Map.of("name", "prs", "pathRoutes", List.of(route)));
+
+        String etag = given().when().get(API + routeSets + "/prs")
+            .then().statusCode(200)
+                .header("opc-request-id", notNullValue())
+                .body("name", equalTo("prs"))
+                .body("pathRoutes[0].path", equalTo("/static"))
+                .body("pathRoutes[0].pathMatchType.matchType", equalTo("PREFIX_MATCH"))
+                .body("pathRoutes[0].backendSetName", equalTo("assets"))
+                .extract().header("etag");
+        given().when().get(API + routeSets)
+            .then().statusCode(200).header("etag", notNullValue())
+                .body("size()", equalTo(1)).body("[0].name", equalTo("prs"));
+        given().when().get(API + routeSets + "/missing")
+            .then().statusCode(404).body("code", equalTo("NotAuthorizedOrNotFound"));
+
+        given().contentType("application/json").body(Map.of("name", "bad", "pathRoutes",
+                List.of(Map.of("path", "/static/*", "pathMatchType", Map.of("matchType", "PREFIX_MATCH"),
+                        "backendSetName", "assets"))))
+            .when().post(API + routeSets)
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().contentType("application/json").body(Map.of("name", "prs", "pathRoutes", List.of()))
+            .when().post(API + routeSets)
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+        given().when().delete(API + "/loadBalancers/" + id + "/backendSets/assets")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().contentType("application/json").body(Map.of("name", "bad", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "HTTP", "pathRouteSetName", "unknown"))
+            .when().post(API + "/loadBalancers/" + id + "/listeners")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+        given().contentType("application/json").body(Map.of("name", "tcp", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "TCP", "pathRouteSetName", "prs"))
+            .when().post(API + "/loadBalancers/" + id + "/listeners")
+            .then().statusCode(400).body("code", equalTo("InvalidParameter"));
+
+        mutate("POST", "/loadBalancers/" + id + "/listeners", Map.of("name", "http", "defaultBackendSetName", "web",
+                "port", 80, "protocol", "HTTP", "pathRouteSetName", "prs"));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200)
+                .body("listeners.http.pathRouteSetName", equalTo("prs"))
+                .body("pathRouteSets.prs.pathRoutes[0].path", equalTo("/static"));
+        given().when().delete(API + routeSets + "/prs")
+            .then().statusCode(409).body("code", equalTo("Conflict"));
+
+        given().contentType("application/json").header("if-match", etag).body(Map.of("pathRoutes", List.of()))
+            .when().put(API + routeSets + "/prs")
+            .then().statusCode(412).body("code", equalTo("NoEtagMatch"));
+        mutate("PUT", routeSets + "/prs", Map.of("pathRoutes", List.of()));
+
+        mutate("PUT", "/loadBalancers/" + id + "/listeners/http", Map.of("defaultBackendSetName", "web", "port", 80,
+                "protocol", "HTTP"));
+        given().when().get(API + "/loadBalancers/" + id)
+            .then().statusCode(200).body("listeners.http", not(hasKey("pathRouteSetName")));
+        given().when().delete(API + routeSets + "/prs")
+            .then().statusCode(204).header("opc-work-request-id", notNullValue());
+        given().when().get(API + routeSets).then().statusCode(200).body("size()", equalTo(0));
     }
 
     @Test

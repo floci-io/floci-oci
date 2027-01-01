@@ -126,9 +126,42 @@ def test_load_balancer_lifecycle(load_balancer, network):
                 ],
             ),
         )
+        load_balancer.create_routing_policy(
+            create_routing_policy_details=models.CreateRoutingPolicyDetails(
+                name="api_routing",
+                condition_language_version="V1",
+                rules=[
+                    models.RoutingRule(
+                        name="api_rule",
+                        condition="any(http.request.url.path sw '/api')",
+                        actions=[models.ForwardToBackendSet(backend_set_name="web")],
+                    )
+                ],
+            ),
+            load_balancer_id=load_balancer_id,
+        )
+        load_balancer.create_path_route_set(
+            create_path_route_set_details=models.CreatePathRouteSetDetails(
+                name="static_routes",
+                path_routes=[
+                    models.PathRoute(
+                        path="/static",
+                        path_match_type=models.PathMatchType(match_type="PREFIX_MATCH"),
+                        backend_set_name="web",
+                    )
+                ],
+            ),
+            load_balancer_id=load_balancer_id,
+        )
         load_balancer.create_listener(
             models.CreateListenerDetails(
-                name="http", default_backend_set_name="web", port=80, protocol="HTTP", rule_set_names=["to_https"]
+                name="http",
+                default_backend_set_name="web",
+                port=80,
+                protocol="HTTP",
+                rule_set_names=["to_https"],
+                routing_policy_name="api_routing",
+                path_route_set_name="static_routes",
             ),
             load_balancer_id,
         )
@@ -141,9 +174,36 @@ def test_load_balancer_lifecycle(load_balancer, network):
             load_balancer.delete_rule_set(load_balancer_id, "to_https")
         assert in_use.value.status == 409
 
+        policy = load_balancer.get_routing_policy(
+            load_balancer_id=load_balancer_id, routing_policy_name="api_routing"
+        ).data
+        assert (policy.condition_language_version, policy.rules[0].name) == ("V1", "api_rule")
+        assert [p.name for p in load_balancer.list_routing_policies(load_balancer_id=load_balancer_id).data] == [
+            "api_routing"
+        ]
+        with pytest.raises(oci.exceptions.ServiceError) as policy_in_use:
+            load_balancer.delete_routing_policy(load_balancer_id=load_balancer_id, routing_policy_name="api_routing")
+        assert policy_in_use.value.status == 409
+
+        route_set = load_balancer.get_path_route_set(
+            load_balancer_id=load_balancer_id, path_route_set_name="static_routes"
+        ).data
+        assert (route_set.path_routes[0].path, route_set.path_routes[0].path_match_type.match_type) == (
+            "/static",
+            "PREFIX_MATCH",
+        )
+        assert [s.name for s in load_balancer.list_path_route_sets(load_balancer_id=load_balancer_id).data] == [
+            "static_routes"
+        ]
+        with pytest.raises(oci.exceptions.ServiceError) as route_set_in_use:
+            load_balancer.delete_path_route_set(load_balancer_id=load_balancer_id, path_route_set_name="static_routes")
+        assert route_set_in_use.value.status == 409
+
         lb = load_balancer.get_load_balancer(load_balancer_id).data
         assert lb.lifecycle_state == "ACTIVE"
         assert lb.listeners["tcp"].port == 443
+        assert lb.listeners["http"].routing_policy_name == "api_routing"
+        assert lb.listeners["http"].path_route_set_name == "static_routes"
         assert lb.listeners["https"].ssl_configuration.certificate_name == "cert"
         assert lb.listeners["https"].ssl_configuration.protocols == ["TLSv1.2"]
         certificates = load_balancer.list_certificates(load_balancer_id).data
