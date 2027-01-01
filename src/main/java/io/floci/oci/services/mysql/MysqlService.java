@@ -434,6 +434,11 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                 ? MysqlCatalog.requireShape(MysqlRequests.string(details, "shapeName")).name() : system.getShapeName();
         String version = MysqlRequests.string(details, "mysqlVersion") != null
                 ? MysqlCatalog.resolveVersion(MysqlRequests.string(details, "mysqlVersion")) : null;
+        if (version != null && MysqlCatalog.skipsLongTermSupport(system.versionOfData(), version)) {
+            throw OciException.invalidParameter("DB system " + dbSystemId + " has data of MySQL "
+                    + system.versionOfData() + " and cannot be upgraded to " + version
+                    + " without an upgrade to a long-term-support version in between");
+        }
         String configurationId = MysqlRequests.string(details, "configurationId");
         if (configurationId != null) {
             configurations.requireUsable(configurationId, shapeName);
@@ -540,6 +545,9 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
         boolean newVersion = version != null && !version.equals(system.getMysqlVersion());
         if (version != null) {
+            if (realMode() && system.getDataVersion() == null) {
+                system.setDataVersion(system.getMysqlVersion());
+            }
             system.setMysqlVersion(version);
         }
         if (newVersion && realMode() && "ACTIVE".equals(system.getLifecycleState())) {
@@ -677,8 +685,8 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
 
     private void finishBackup(StoredMysqlBackup backup, long bytes, String failure) {
         partitions.runAs(backup.getTenancyId(), backup.getRegion(), () -> {
-            if (!backups.finishCreate(backup.getId(), bytes, failure)) {
-                removeBackupQuietly(backup);
+            if (!backups.finishCreate(backup.getId(), bytes, failure) && removeBackupQuietly(backup)) {
+                backups.forgetData(backup.getId());
             }
         });
     }
@@ -732,10 +740,28 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
     }
 
-    /** Finishes the deletions a restart interrupted, once no container of an interrupted restore is left. */
+    /**
+     * Finishes the deletions a restart interrupted, once no container of an interrupted restore is left. Data can
+     * also be left of a FAILED backup, and of one deleted in mock mode, which does not reach Docker.
+     */
     private void resumeBackupDeletions() {
-        backups.allBackups().stream().filter(backup -> "DELETING".equals(backup.getLifecycleState()))
-                .forEach(this::queueBackupRemoval);
+        for (StoredMysqlBackup backup : backups.allBackups()) {
+            switch (backup.getLifecycleState()) {
+                case "DELETING" -> queueBackupRemoval(backup);
+                case "FAILED", "DELETED" -> {
+                    if (backup.getVolumeName() != null) {
+                        lifecycle.execute(() -> removeLeftData(backup));
+                    }
+                }
+                default -> LOG.debugv("Backup {0} keeps its data", backup.getId());
+            }
+        }
+    }
+
+    private void removeLeftData(StoredMysqlBackup backup) {
+        if (removeBackupQuietly(backup)) {
+            partitions.runAs(backup.getTenancyId(), backup.getRegion(), () -> backups.forgetData(backup.getId()));
+        }
     }
 
     /** Removes the data of a backup that a reset forgot while a restore was reading it. */
@@ -745,11 +771,13 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
         }
     }
 
-    private void removeBackupQuietly(StoredMysqlBackup backup) {
+    private boolean removeBackupQuietly(StoredMysqlBackup backup) {
         try {
             containers.removeBackup(backup.getVolumeName());
+            return true;
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove the data of backup {0}: {1}", backup.getId(), e.getMessage());
+            return false;
         }
     }
 
@@ -989,6 +1017,7 @@ public class MysqlService implements Resettable, CompartmentUsage, NetworkUsage 
                 EndpointInfo endpoint = containers.clientEndpoint(system);
                 system.setEndpointHost(endpoint.host());
                 system.setEndpointPort(endpoint.port());
+                system.setDataVersion(system.getMysqlVersion());
                 system.setLifecycleState(waiting.targetState());
                 system.setLifecycleDetails(null);
                 touch(system);

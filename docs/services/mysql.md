@@ -30,10 +30,12 @@ connect to with the admin user it was created with. Real OCI serves the API on
 - **Version and image.** `mysqlVersion` takes a version from `ListVersions` (`8.4.4`) or a family
   (`8.4`, its newest version); without one a DB system runs `8.4.4`. The version picks the image
   through `FLOCI_OCI_SERVICES_MYSQL_IMAGE` (default `mysql:{version}`). A new `mysqlVersion` on
-  `UpdateDbSystem` restarts the server on the new image.
+  `UpdateDbSystem` restarts the server on the new image. Going from 8.0 to 9 in one step is refused with
+  `InvalidParameter`, because MySQL only [upgrades through 8.4](https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html);
+  a stopped DB system has to start on 8.4 in between.
 - **Admin user.** `adminUsername` and `adminPassword` are required when the sidecar runs. The admin
   is created with every privilege on the first start; the password is not stored. A new
-  `adminPassword` on `UpdateDbSystem` is accepted and not applied to the server.
+  `adminUsername` or `adminPassword` on `UpdateDbSystem` is accepted and not applied to the server.
 - **Endpoint.** MySQL's port is published on a host port from
   `FLOCI_OCI_SERVICES_MYSQL_BASE_PORT`..`MAX_PORT` (default `13306..13405`), one per DB system,
   and `endpoints[0]` carries the host and port to connect to: `localhost` and that port when
@@ -57,7 +59,8 @@ connect to with the admin user it was created with. Real OCI serves the API on
   of its own (`floci-oci-mysql-backup-<id>`), and the DB system is `UPDATING` until the copy is done, then
   goes back to the state it was in. A running server is paused for the copy, not stopped: clients
   wait, usually for a second or two, and keep their connections. The backup is what InnoDB recovers to at that
-  moment; other storage engines, such as MyISAM, have no such guarantee.
+  moment; other storage engines, such as MyISAM, have no such guarantee. Its `mysqlVersion` is the one that
+  wrote the data, also when a stopped DB system was set to another version and not started since.
 - **Restore.** `CreateDbSystem` with `source` `{"sourceType": "BACKUP", "backupId": "..."}` starts the new DB
   system on a copy of that data. As in
   [Oracle's guide](https://docs.oracle.com/en-us/iaas/mysql-database/doc/restoring-from-backup.html), it keeps

@@ -237,7 +237,7 @@ class MysqlBackupsServiceTest {
         assertTrue(failed.getLifecycleDetails().contains("disk full"));
         assertEquals("FAILED", workRequest(created.workRequestId()).getStatus());
         assertEquals("ACTIVE", state(system.getId()));
-        verify(containers).removeBackup(failed.getVolumeName());
+        verify(containers).removeBackup("mysql-backup-" + failed.getId());
         real.systems().deleteBackup(failed.getId(), null);
         assertEquals("DELETED", backup(failed.getId()).getLifecycleState());
     }
@@ -298,7 +298,7 @@ class MysqlBackupsServiceTest {
 
         assertEquals("CANCELED", workRequest(created.workRequestId()).getStatus());
         assertEquals("FAILED", backup(created.backup().getId()).getLifecycleState());
-        verify(containers).removeBackup(created.backup().getVolumeName());
+        verify(containers).removeBackup("mysql-backup-" + created.backup().getId());
         assertEquals("DELETED", state(system.getId()));
     }
 
@@ -348,7 +348,7 @@ class MysqlBackupsServiceTest {
             assertEquals("FAILED", backup(interrupted.backup().getId()).getLifecycleState());
             assertEquals(MysqlService.INTERRUPTED,
                     workRequest(interrupted.workRequestId()).getErrors().getFirst().getMessage());
-            verify(containers).removeBackup(interrupted.backup().getVolumeName());
+            verify(containers).removeBackup("mysql-backup-" + interrupted.backup().getId());
         }
         assertEquals("ACTIVE", state(active.getId()));
         assertEquals("INACTIVE", state(stopped.getId()));
@@ -381,6 +381,27 @@ class MysqlBackupsServiceTest {
         order.verify(containers).removeBackup("mysql-backup-" + backupId);
         assertEquals("FAILED", state(system.getId()));
         assertEquals("DELETED", backup(backupId).getLifecycleState());
+    }
+
+    /** A FAILED backup whose removal was cut short, and one deleted while the emulator ran in mock mode. */
+    @Test
+    void aStartRemovesTheDataLeftOfBackupsThatCannotBeRestored() {
+        StoredMysqlDbSystem system = activeSystem();
+        String kept = backUp(real, system, "kept").backup().getId();
+        String deleted = backUp(real, system, "deleted").backup().getId();
+        mock.systems().deleteBackup(deleted, null);
+        String failed = backUp(real, system, "failed").backup().getId();
+        backup(failed).setLifecycleState("FAILED");
+        doThrow(new IllegalStateException("Docker is not up")).doNothing().when(containers)
+                .removeBackup("mysql-backup-" + failed);
+
+        real.systems().restartPersistedSystems();
+        real.systems().restartPersistedSystems();
+        real.systems().restartPersistedSystems();
+
+        verify(containers, times(1)).removeBackup("mysql-backup-" + deleted);
+        verify(containers, times(2)).removeBackup("mysql-backup-" + failed);
+        verify(containers, never()).removeBackup("mysql-backup-" + kept);
     }
 
     // ── Restore ────────────────────────────────────────────────────────────────
@@ -430,6 +451,23 @@ class MysqlBackupsServiceTest {
 
         assertEquals("9.1.0", system.getMysqlVersion());
         assertEquals(100, system.getDataStorageSizeInGBs());
+    }
+
+    /** Its new version has not opened the data yet, so a restore starts on the one that wrote it. */
+    @Test
+    void aBackupOfAStoppedSystemHasTheVersionOfItsData() {
+        StoredMysqlDbSystem system = activeSystem();
+        real.systems().stopDbSystem(system.getId(), Map.of("shutdownType", "FAST"), null);
+        real.systems().updateDbSystem(system.getId(), Map.of("mysqlVersion", "9.1.0"), null);
+
+        String backupId = backUp(real, system, "before-upgrade").backup().getId();
+
+        assertEquals("8.4.3", backup(backupId).getMysqlVersion());
+        assertEquals("8.4.3", backup(backupId).getDbSystemSnapshot().get("mysqlVersion"));
+        assertEquals("8.4.3", restored(real.systems().createDbSystem(restoreDetails(backupId))).getMysqlVersion());
+        real.systems().startDbSystem(system.getId(), null);
+        real.systems().pollReadiness();
+        assertEquals("9.1.0", backUp(real, system, "after-upgrade").backup().getMysqlVersion());
     }
 
     @Test

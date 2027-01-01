@@ -55,6 +55,8 @@ public class StoredMysqlDbSystem {
     private int hostPort;
     private String containerName;
     private String volumeName;
+    /** The MySQL version that last started on the volume. A stopped system can be set to another one meanwhile. */
+    private String dataVersion;
     private String workRequestId;
     private String endpointHost;
     private int endpointPort;
@@ -147,7 +149,7 @@ public class StoredMysqlDbSystem {
         putIfPresent(wire, "availabilityDomain", availabilityDomain);
         wire.put("faultDomain", faultDomain);
         wire.put("shapeName", shapeName);
-        wire.put("mysqlVersion", mysqlVersion);
+        wire.put("mysqlVersion", versionOfData());
         putIfPresent(wire, "adminUsername", adminUsername);
         wire.put("backupPolicy", backupPolicy);
         wire.put("configurationId", configurationId);
@@ -517,6 +519,19 @@ public class StoredMysqlDbSystem {
 
     public void setVolumeName(String volumeName) {
         this.volumeName = volumeName;
+    }
+
+    public String getDataVersion() {
+        return dataVersion;
+    }
+
+    public void setDataVersion(String dataVersion) {
+        this.dataVersion = dataVersion;
+    }
+
+    /** The MySQL version that wrote the data: the requested one until a server has started. */
+    public String versionOfData() {
+        return dataVersion != null ? dataVersion : mysqlVersion;
     }
 
     public String getWorkRequestId() {
