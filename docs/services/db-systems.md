@@ -22,10 +22,10 @@ clients can connect to, use [Autonomous Database](autonomous-database.md) in rea
 | Catalogue | ListDbSystemShapes, ListDbVersions |
 | Work requests | GetWorkRequest on the core work-request client (`/20160918/workRequests/{id}`) |
 
-Launching from a backup, a database, another DB system or for Data Guard, patching
-(`version` in an update) and moving a database to another DB home answer
-`501 MethodNotImplemented`. Backups, Data Guard associations, pluggable databases, more DB homes
-or databases on a system, and Exadata are not emulated.
+Launching from a backup, a database, another DB system or for Data Guard, patching (`version` in an
+update), moving a database to another DB home and a dry run (`opc-dry-run: true`) of a launch or an
+update answer `501 MethodNotImplemented`. Backups, Data Guard associations, pluggable databases,
+more DB homes or databases on a system, and Exadata are not emulated.
 
 ## Terraform
 

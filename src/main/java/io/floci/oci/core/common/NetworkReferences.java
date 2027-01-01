@@ -110,6 +110,11 @@ public interface NetworkReferences {
         return null;
     }
 
+    /** The OCID of the primary private IP of a VNIC, or null when Networking cannot tell. */
+    default String primaryPrivateIpId(String vnicId) {
+        return null;
+    }
+
     /** The domain name the VCN resolver gives a subnet, or null when it has none or Networking cannot tell. */
     default String subnetDomainName(String subnetId) {
         return null;

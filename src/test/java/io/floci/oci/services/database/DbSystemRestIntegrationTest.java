@@ -204,6 +204,27 @@ class DbSystemRestIntegrationTest {
     }
 
     @Test
+    void aDryRunIsRefusedAndChangesNothing() {
+        given().contentType("application/json").header("opc-dry-run", "true").body(launchDetails("it-dry-launch"))
+                .when().post(API + "/dbSystems")
+                .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
+        get("/dbSystems?compartmentId=" + compartment).then().statusCode(200)
+                .body("displayName", not(hasItem("it-dry-launch")));
+
+        String id = launched("it-dry-update");
+        String etag = get("/dbSystems/" + id).getHeader("etag");
+        Map<String, Object> tags = Map.of("freeformTags", Map.of("dry", "run"));
+        given().contentType("application/json").header("opc-dry-run", "true").body(tags)
+                .when().put(API + "/dbSystems/" + id)
+                .then().statusCode(501).body("code", equalTo("MethodNotImplemented"));
+        get("/dbSystems/" + id).then().header("etag", equalTo(etag)).body("freeformTags", equalTo(Map.of()));
+
+        given().contentType("application/json").header("opc-dry-run", "false").body(tags)
+                .when().put(API + "/dbSystems/" + id)
+                .then().statusCode(200).body("freeformTags.dry", equalTo("run"));
+    }
+
+    @Test
     void listsNeedTheirParameters() {
         for (String path : List.of("/dbSystems", "/dbHomes", "/databases", "/dbNodes", "/dbSystemShapes",
                 "/dbVersions")) {

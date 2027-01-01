@@ -369,7 +369,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
             StoredDbSystemPart node = part("dbnode", now);
             node.getAttributes().put("hostname", hostname);
             node.getAttributes().put("vnicId", vnicId);
-            node.getAttributes().put("hostIpId", vnicId.replaceFirst("^ocid1\\.vnic\\.", "ocid1.privateip."));
+            node.getAttributes().put("hostIpId", networks.primaryPrivateIpId(vnicId));
             node.getAttributes().put("faultDomain",
                     faultDomains.isEmpty() ? null : faultDomains.get(i % faultDomains.size()));
             node.getAttributes().put("cpuCoreCount", attributes.get("cpuCoreCount"));

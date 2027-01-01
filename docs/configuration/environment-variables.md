@@ -95,7 +95,7 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 | `FLOCI_OCI_SERVICES_MYSQL_BASE_PORT` | `13306` | First host port for MySQL DB system endpoints |
 | `FLOCI_OCI_SERVICES_MYSQL_MAX_PORT` | `13405` | Last host port for MySQL DB system endpoints |
 | `FLOCI_OCI_SERVICES_MYSQL_READY_TIMEOUT_SECONDS` | `180` | How long a MySQL DB system may take to accept connections before it goes `FAILED` |
-| `FLOCI_OCI_SERVICES_DATABASE_ENABLED` | `true` | Enable/disable Autonomous Database |
+| `FLOCI_OCI_SERVICES_DATABASE_ENABLED` | `true` | Enable/disable Autonomous Database and Base Database DB systems |
 | `FLOCI_OCI_SERVICES_DATABASE_MOCK` | `false` | Emulate Autonomous Databases without containers: they become `AVAILABLE` at once. When `false`, each database runs in its own Autonomous Database Free container, which needs about 4 GB of memory |
 | `FLOCI_OCI_SERVICES_DATABASE_IMAGE` | `container-registry.oracle.com/database/adb-free:26.11.3.1-26ai` | Autonomous Database Free image each database runs (about 12 GB, amd64; raise `FLOCI_OCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS` for the first pull, or pull it beforehand) |
 | `FLOCI_OCI_SERVICES_DATABASE_BASE_PORT` | `11522` | First host port for Autonomous Database mTLS listeners (container port 1522) |

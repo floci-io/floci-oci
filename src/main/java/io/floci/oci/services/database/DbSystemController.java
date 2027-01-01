@@ -47,7 +47,8 @@ public class DbSystemController {
 
     @POST
     @Path("/dbSystems")
-    public Response launchDbSystem(Map<String, Object> body) {
+    public Response launchDbSystem(@HeaderParam("opc-dry-run") String dryRun, Map<String, Object> body) {
+        refuseDryRun(dryRun);
         Map<String, Object> details = body(body);
         String compartmentId = DbSystemRequests.text(details, "compartmentId");
         if (compartmentId == null || DbSystemRequests.text(details, "availabilityDomain") == null) {
@@ -83,7 +84,9 @@ public class DbSystemController {
     @PUT
     @Path("/dbSystems/{dbSystemId}")
     public Response updateDbSystem(@PathParam("dbSystemId") String dbSystemId,
-                                   @HeaderParam("if-match") String ifMatch, Map<String, Object> body) {
+                                   @HeaderParam("if-match") String ifMatch,
+                                   @HeaderParam("opc-dry-run") String dryRun, Map<String, Object> body) {
+        refuseDryRun(dryRun);
         return system(service.update(dbSystemId, body(body), ifMatch));
     }
 
@@ -229,6 +232,13 @@ public class DbSystemController {
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /** What OCI answers to a dry run that passes its checks is not recorded, so none is pretended. */
+    private static void refuseDryRun(String dryRun) {
+        if ("true".equalsIgnoreCase(dryRun)) {
+            throw OciException.notImplemented("floci-oci does not do dry runs (opc-dry-run) of DB systems");
+        }
+    }
 
     private void requireCompartment(String compartmentId) {
         if (compartmentId == null || compartmentId.isBlank()) {

@@ -1483,6 +1483,11 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
     }
 
     @Override
+    public String primaryPrivateIpId(String vnicId) {
+        return PRIVATE_IP_OCID_PREFIX + vnicId.substring(VNIC_OCID_PREFIX.length());
+    }
+
+    @Override
     public synchronized String subnetDomainName(String subnetId) {
         return textAttribute(NetworkKind.SUBNET, subnetId, "subnetDomainName");
     }
@@ -1780,7 +1785,7 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
             return Optional.empty();
         }
         StoredNetworkResource ip = new StoredNetworkResource();
-        ip.setId(PRIVATE_IP_OCID_PREFIX + vnic.getId().substring(VNIC_OCID_PREFIX.length()));
+        ip.setId(primaryPrivateIpId(vnic.getId()));
         ip.setKind(NetworkKind.PRIVATE_IP);
         ip.setCompartmentId(vnic.getCompartmentId());
         ip.setDisplayName(vnic.getDisplayName());
