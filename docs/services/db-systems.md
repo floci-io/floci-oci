@@ -90,9 +90,13 @@ system. Nothing is replicated, as no database runs: the association has roles an
 
 The rules come from Oracle's
 [Base Database guide](https://docs.oracle.com/en/cloud/paas/base-database/guide/dg-about.html) and
-API reference. **No answer was recorded from OCI**, so the messages, the error codes and the names
-of the work requests are inferred.
+API reference. What a create needs, its refusals and its work request were recorded from OCI on
+2027-01-02. There the standby was still `PROVISIONING` after four hours, when the recording ended, so
+what follows a create is inferred: the messages, error codes and work requests of a change, and what
+the association answers once it is `AVAILABLE`.
 
+- **Compute model.** The request has to send `computeModel` for `VM.BaseDB.x86`, also when it names no
+  shape. The primary's is not used, and a launch does not need it.
 - **Editions.** `STANDARD_EDITION` has no Data Guard. `isActiveDataGuardEnabled` needs
   `ENTERPRISE_EDITION_EXTREME_PERFORMANCE`.
 - **The standby's DB system** goes to the compartment of the primary and has its edition, version,

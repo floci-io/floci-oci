@@ -155,6 +155,7 @@ class DbSystemCompatibilityTest {
                         .availabilityDomain("FLOC:US-ASHBURN-AD-2")
                         .subnetId(subnetId)
                         .hostname("javastandby")
+                        .computeModel(CreateDataGuardAssociationWithNewDbSystemDetails.ComputeModel.Ecpu)
                         .build())
                 .build()).getDataGuardAssociation();
         String id = created.getId();

@@ -142,6 +142,7 @@ class DataGuardServiceTest {
         details.put("availabilityDomain", "TEST:US-ASHBURN-AD-2");
         details.put("subnetId", STANDBY_SUBNET);
         details.put("hostname", "standby");
+        details.put("computeModel", "ECPU");
         change(details, changes);
         return details;
     }
@@ -228,11 +229,13 @@ class DataGuardServiceTest {
         assertEquals(primary.getEtag(), systems.get(primary.getId()).getEtag());
 
         StoredWorkRequest work = workRequests.get(created.workRequestId());
-        assertEquals("Create Data Guard Association", work.getOperationType());
-        assertEquals(List.of("dataGuardAssociation", "dbSystem", "dbHome", "database", "node"),
+        assertEquals("Create Data Guard", work.getOperationType());
+        assertEquals(List.of("primaryDBSystem", "dataGuardAssociation", "standbyDBSystem"),
                 work.getResources().stream().map(StoredWorkRequest.Resource::getEntityType).toList());
-        assertEquals("/20160918/databases/" + databaseId(primary) + "/dataGuardAssociations/" + wire.get("id"),
-                work.getResources().getFirst().getEntityUri());
+        assertEquals(List.of("/20160918/dbSystems/" + primary.getId(),
+                "/20160918/databases/" + databaseId(primary) + "/dataGuardAssociations/" + wire.get("id"),
+                "/20160918/standbyDBSystems/" + standby.getId()),
+                work.getResources().stream().map(StoredWorkRequest.Resource::getEntityUri).toList());
     }
 
     @Test
@@ -332,6 +335,37 @@ class DataGuardServiceTest {
         invalid(() -> service.create(primary, request(field, null)));
         assertEquals(List.of(), service.list(primary));
         assertEquals(1, network.attached.size());
+    }
+
+    /** As recorded, but for the edition that has no Data Guard. */
+    @Test
+    void createIsRefusedInOcisWords() {
+        String primary = databaseId(primary());
+        String feature = "You are attempting to use a feature not currently enabled for the shape category "
+                + "VIRTUALMACHINE.";
+        for (List<Object> refusal : List.<List<Object>>of(
+                List.of("creationType", "", "Invalid typeId provided "),
+                List.of("creationType", "Nope", "Invalid typeId provided Nope"),
+                List.of("databaseAdminPassword", "", "The database admin password cannot be null."),
+                List.of("protectionMode", "", "The protection mode cannot be null."),
+                List.of("transportType", "", "The transport type cannot be null."),
+                List.of("protectionMode", "NOPE", "Unable to process JSON input"),
+                List.of("isActiveDataGuardEnabled", true, feature),
+                List.of("shape", "NOPE", "Failed to locate db-sys-shape with customer visible name: NOPE"),
+                List.of("computeModel", "", "Invalid computeModel null for shape VM.BaseDB.x86"))) {
+            Map<String, Object> request = request((String) refusal.get(0), refusal.get(1));
+            assertEquals(refusal.get(2), invalid(() -> service.create(primary, request)).getMessage());
+        }
+        // The compute model is checked before these.
+        for (Map<String, Object> request : List.of(request("transportType", "SYNC", "computeModel", null),
+                request("databaseAdminPassword", "short", "computeModel", null),
+                request("hostname", null, "computeModel", null),
+                request("subnetId", OTHER_VCN_SUBNET, "computeModel", null))) {
+            assertEquals("Invalid computeModel null for shape VM.BaseDB.x86",
+                    invalid(() -> service.create(primary, request)).getMessage());
+        }
+        assertEquals(feature, invalid(() -> service.create(primary,
+                request("isActiveDataGuardEnabled", true, "computeModel", null))).getMessage());
     }
 
     @ParameterizedTest

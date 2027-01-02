@@ -761,7 +761,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         return List.of("dbSystem", "dbSystems", system.getId());
     }
 
-    static List<List<String>> everything(StoredDbSystem system) {
+    private static List<List<String>> everything(StoredDbSystem system) {
         List<List<String>> entities = new ArrayList<>(List.of(entity(system),
                 List.of("dbHome", "dbHomes", system.getDbHome().getId()),
                 List.of("database", "databases", system.getDatabase().getId())));

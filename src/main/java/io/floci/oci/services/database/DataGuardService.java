@@ -11,7 +11,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,7 +22,8 @@ import java.util.Objects;
  * DB system with the standby database; a switchover, a failover and a reinstate change the roles. Nothing is
  * replicated, as no database runs. Each system stores its database's side, so every change stores both systems.
  *
- * <p>The rules come from Oracle's Base Database guide and API reference. The messages are inferred.
+ * <p>What a create needs and how it is refused was recorded from OCI, up to the standby's launch. The other rules
+ * come from Oracle's Base Database guide and API reference, and their messages are inferred.
  */
 @ApplicationScoped
 public class DataGuardService {
@@ -86,11 +86,13 @@ public class DataGuardService {
             throw OciException.conflict("The Database with ID " + databaseId
                     + " already has a Data Guard association: " + primary.getDataGuard().getId());
         }
-        String mode = requiredChoice(details, "protectionMode", PROTECTION_MODES);
-        String transport = requiredChoice(details, "transportType", TRANSPORT_TYPES);
-        requireTransport(mode, transport);
+        DbSystemRequests.require(details, "databaseAdminPassword", "The database admin password");
+        String mode = requiredChoice(details, "protectionMode", "The protection mode", PROTECTION_MODES);
+        String transport = requiredChoice(details, "transportType", "The transport type", TRANSPORT_TYPES);
         boolean active = Boolean.TRUE.equals(flag(details, "isActiveDataGuardEnabled"));
         requireActiveEdition(active, edition);
+        requireComputeModel(primary, details);
+        requireTransport(mode, transport);
         for (String key : List.of("databaseSoftwareImageId", "sourceEncryptionKeyLocationDetails")) {
             if (details.get(key) != null) {
                 throw OciException.notImplemented("floci-oci does not create a standby database with " + key);
@@ -107,21 +109,36 @@ public class DataGuardService {
         setRoles(new Pair(primary, standby), PRIMARY, STANDBY);
         systems.save(primary);
         systems.save(standby);
-        List<List<String>> entities = new ArrayList<>(List.of(entity(primary)));
-        entities.addAll(DbSystemService.everything(standby));
-        return result(new Pair(primary, standby),
-                systems.record("Create Data Guard Association", "CREATED", primary, entities));
+        return result(new Pair(primary, standby), systems.record("Create Data Guard", "CREATED", primary, List.of(
+                List.of("primaryDBSystem", "dbSystems", primary.getId()),
+                entity(primary),
+                List.of("standbyDBSystem", "standbyDBSystems", standby.getId()))));
     }
 
     private static void requireCreationType(Map<String, Object> details) {
-        String creationType = DbSystemRequests.require(details, "creationType", "creationType");
-        if (OTHER_CREATION_TYPES.contains(creationType)) {
+        String creationType = DbSystemRequests.text(details, "creationType");
+        if (creationType != null && OTHER_CREATION_TYPES.contains(creationType)) {
             throw OciException.notImplemented("floci-oci creates a standby database in a new DB system only, not with "
                     + "creationType " + creationType);
         }
         if (!NEW_DB_SYSTEM.equals(creationType)) {
-            throw DbSystemRequests.badJson();
+            throw OciException.invalidParameter(
+                    "Invalid typeId provided " + Objects.requireNonNullElse(creationType, ""));
         }
+    }
+
+    /** A launch can leave the model of an ECPU shape out, but a standby does not take it from its primary. */
+    private static void requireComputeModel(StoredDbSystem primary, Map<String, Object> details) {
+        String shape = shape(primary, details);
+        DbSystemCatalog.requireShape(shape);
+        if (DbSystemCatalog.countsEcpus(shape) && DbSystemRequests.text(details, "computeModel") == null) {
+            throw OciException.invalidParameter("Invalid computeModel null for shape " + shape);
+        }
+    }
+
+    private static String shape(StoredDbSystem primary, Map<String, Object> details) {
+        String shape = DbSystemRequests.text(details, "shape");
+        return shape == null ? (String) primary.getAttributes().get("shape") : shape;
     }
 
     private void requireSameVcn(StoredDbSystem primary, String subnetId) {
@@ -152,7 +169,7 @@ public class DataGuardService {
             details.put(key, from.get(key));
         }
         details.put("initialDataStorageSizeInGB", from.get("dataStorageSizeInGBs"));
-        addShape(details, request, from);
+        addShape(details, request, primary);
         details.put("freeformTags", request.get("dbSystemFreeformTags"));
         details.put("definedTags", request.get("dbSystemDefinedTags"));
         details.put("securityAttributes", request.get("dbSystemSecurityAttributes"));
@@ -161,16 +178,16 @@ public class DataGuardService {
     }
 
     /** The primary's shape when the request names none, with the primary's size when it names no size either. */
-    private static void addShape(Map<String, Object> details, Map<String, Object> request, Map<String, Object> from) {
+    private static void addShape(Map<String, Object> details, Map<String, Object> request, StoredDbSystem primary) {
+        Map<String, Object> from = primary.getAttributes();
         String primaryShape = (String) from.get("shape");
-        String shape = Objects.requireNonNullElse(DbSystemRequests.text(request, "shape"), primaryShape);
+        String shape = shape(primary, request);
         if (shape.startsWith(ARM_SHAPE_PREFIX) != primaryShape.startsWith(ARM_SHAPE_PREFIX)) {
             throw OciException.invalidParameter("shape " + shape + " does not support Data Guard with a DB system of "
                     + "shape " + primaryShape);
         }
         details.put("shape", shape);
         if (shape.equals(primaryShape) && request.get("computeCount") == null && request.get("cpuCoreCount") == null) {
-            details.put("computeModel", from.get("computeModel"));
             details.put("computeCount", from.get("computeCount"));
             details.put("cpuCoreCount", from.get("cpuCoreCount"));
         }
@@ -381,8 +398,8 @@ public class DataGuardService {
 
     private static void requireActiveEdition(boolean active, String edition) {
         if (active && !DbSystemService.EXTREME_PERFORMANCE.equals(edition)) {
-            throw OciException.invalidParameter("isActiveDataGuardEnabled needs databaseEdition "
-                    + DbSystemService.EXTREME_PERFORMANCE + ".");
+            throw OciException.invalidParameter("You are attempting to use a feature not currently enabled for the "
+                    + "shape category VIRTUALMACHINE.");
         }
     }
 
@@ -391,8 +408,9 @@ public class DataGuardService {
                 DbSystemRequests.require(details, "databaseAdminPassword", "The database admin password"));
     }
 
-    private static String requiredChoice(Map<String, Object> details, String key, List<String> allowed) {
-        DbSystemRequests.require(details, key, key);
+    private static String requiredChoice(Map<String, Object> details, String key, String subject,
+                                         List<String> allowed) {
+        DbSystemRequests.require(details, key, subject);
         return DbSystemRequests.choice(details, key, allowed);
     }
 

@@ -1475,6 +1475,7 @@ resource "oci_database_data_guard_association" "tf_data_guard" {
   subnet_id                        = oci_core_subnet.tf_private_subnet.id
   display_name                     = "tf-compat-db-standby"
   hostname                         = "tfcompatstandby"
+  compute_model                    = "ECPU"
 }
 
 data "oci_database_data_guard_associations" "tf_data_guards" {

@@ -45,7 +45,8 @@ class DataGuardRestIntegrationTest {
     private static Map<String, Object> standby(String subnetId) {
         return new HashMap<>(Map.of("creationType", "NewDbSystem", "databaseAdminPassword", PASSWORD,
                 "protectionMode", "MAXIMUM_PERFORMANCE", "transportType", "ASYNC",
-                "availabilityDomain", "FLOC:US-ASHBURN-AD-2", "subnetId", subnetId, "hostname", "standby"));
+                "availabilityDomain", "FLOC:US-ASHBURN-AD-2", "subnetId", subnetId, "hostname", "standby",
+                "computeModel", "ECPU"));
     }
 
     @Test
@@ -72,8 +73,8 @@ class DataGuardRestIntegrationTest {
         String peerSystemId = created.path("peerDbSystemId");
         get("/workRequests/" + created.getHeader("opc-work-request-id")).then().statusCode(200)
                 .body("status", equalTo("SUCCEEDED"))
-                .body("resources.entityType", contains("dataGuardAssociation", "dbSystem", "dbHome", "database",
-                        "node"));
+                .body("resources.entityType", contains("primaryDBSystem", "dataGuardAssociation",
+                        "standbyDBSystem"));
         get(associations).then().body("id", contains(id));
         get("/dbSystems/" + peerSystemId).then().statusCode(200).body("hostname", equalTo("standby"))
                 .body("compartmentId", equalTo(compartment));
