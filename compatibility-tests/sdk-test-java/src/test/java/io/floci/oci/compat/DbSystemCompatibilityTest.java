@@ -8,23 +8,38 @@ import com.oracle.bmc.core.requests.CreateVcnRequest;
 import com.oracle.bmc.core.requests.DeleteSubnetRequest;
 import com.oracle.bmc.core.requests.DeleteVcnRequest;
 import com.oracle.bmc.database.DatabaseClient;
+import com.oracle.bmc.database.model.CreateDataGuardAssociationDetails;
+import com.oracle.bmc.database.model.CreateDataGuardAssociationWithNewDbSystemDetails;
 import com.oracle.bmc.database.model.CreateDatabaseDetails;
 import com.oracle.bmc.database.model.CreateDbHomeDetails;
+import com.oracle.bmc.database.model.DataGuardAssociation;
+import com.oracle.bmc.database.model.DataGuardAssociationSummary;
 import com.oracle.bmc.database.model.Database;
 import com.oracle.bmc.database.model.DbNode;
 import com.oracle.bmc.database.model.DbSystem;
 import com.oracle.bmc.database.model.DbSystemOptions;
+import com.oracle.bmc.database.model.FailoverDataGuardAssociationDetails;
 import com.oracle.bmc.database.model.LaunchDbSystemBase;
 import com.oracle.bmc.database.model.LaunchDbSystemDetails;
+import com.oracle.bmc.database.model.ReinstateDataGuardAssociationDetails;
+import com.oracle.bmc.database.model.SwitchoverDataGuardAssociationDetails;
+import com.oracle.bmc.database.model.UpdateDataGuardAssociationDetails;
 import com.oracle.bmc.database.model.UpdateDbSystemDetails;
+import com.oracle.bmc.database.requests.CreateDataGuardAssociationRequest;
 import com.oracle.bmc.database.requests.DbNodeActionRequest;
+import com.oracle.bmc.database.requests.FailoverDataGuardAssociationRequest;
+import com.oracle.bmc.database.requests.GetDataGuardAssociationRequest;
 import com.oracle.bmc.database.requests.GetDatabaseRequest;
 import com.oracle.bmc.database.requests.GetDbSystemRequest;
 import com.oracle.bmc.database.requests.LaunchDbSystemRequest;
+import com.oracle.bmc.database.requests.ListDataGuardAssociationsRequest;
 import com.oracle.bmc.database.requests.ListDatabasesRequest;
 import com.oracle.bmc.database.requests.ListDbHomesRequest;
 import com.oracle.bmc.database.requests.ListDbNodesRequest;
+import com.oracle.bmc.database.requests.ReinstateDataGuardAssociationRequest;
+import com.oracle.bmc.database.requests.SwitchoverDataGuardAssociationRequest;
 import com.oracle.bmc.database.requests.TerminateDbSystemRequest;
+import com.oracle.bmc.database.requests.UpdateDataGuardAssociationRequest;
 import com.oracle.bmc.database.requests.UpdateDbSystemRequest;
 import com.oracle.bmc.database.responses.LaunchDbSystemResponse;
 import com.oracle.bmc.workrequests.WorkRequestClient;
@@ -40,7 +55,7 @@ import java.util.List;
 import static io.floci.oci.compat.EmulatorFixture.TENANCY;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Validates Base Database DB systems, their home, database and node against the real oci-java-sdk. */
+/** Validates Base Database DB systems, what is in them and a Data Guard association against the real oci-java-sdk. */
 class DbSystemCompatibilityTest {
 
     private static DatabaseClient database;
@@ -81,7 +96,7 @@ class DbSystemCompatibilityTest {
                         .computeModel(LaunchDbSystemBase.ComputeModel.Ecpu)
                         .computeCount(4)
                         .initialDataStorageSizeInGB(256)
-                        .databaseEdition(LaunchDbSystemDetails.DatabaseEdition.StandardEdition)
+                        .databaseEdition(LaunchDbSystemDetails.DatabaseEdition.EnterpriseEdition)
                         .sshPublicKeys(List.of("ssh-rsa AAAAB3NzaC1yc2E= java"))
                         .dbSystemOptions(DbSystemOptions.builder()
                                 .storageManagement(DbSystemOptions.StorageManagement.Lvm).build())
@@ -120,11 +135,66 @@ class DbSystemCompatibilityTest {
                 .build()).getDbSystem();
         assertThat(updated.getDataStorageSizeInGBs()).isEqualTo(512);
 
+        dataGuardLifecycle(databaseId, subnetId);
+
         database.terminateDbSystem(TerminateDbSystemRequest.builder().dbSystemId(id).build());
         assertThat(database.getDbSystem(GetDbSystemRequest.builder().dbSystemId(id).build()).getDbSystem()
                 .getLifecycleState()).isEqualTo(DbSystem.LifecycleState.Terminated);
         network.deleteSubnet(DeleteSubnetRequest.builder().subnetId(subnetId).build());
         network.deleteVcn(DeleteVcnRequest.builder().vcnId(vcnId).build());
+    }
+
+    private static void dataGuardLifecycle(String databaseId, String subnetId) {
+        String password = "JavaSdk_Db#26";
+        DataGuardAssociation created = database.createDataGuardAssociation(CreateDataGuardAssociationRequest.builder()
+                .databaseId(databaseId)
+                .createDataGuardAssociationDetails(CreateDataGuardAssociationWithNewDbSystemDetails.builder()
+                        .databaseAdminPassword(password)
+                        .protectionMode(CreateDataGuardAssociationDetails.ProtectionMode.MaximumPerformance)
+                        .transportType(CreateDataGuardAssociationDetails.TransportType.Async)
+                        .availabilityDomain("FLOC:US-ASHBURN-AD-2")
+                        .subnetId(subnetId)
+                        .hostname("javastandby")
+                        .build())
+                .build()).getDataGuardAssociation();
+        String id = created.getId();
+        String standbyId = created.getPeerDatabaseId();
+        String peerId = created.getPeerDataGuardAssociationId();
+        assertThat(created.getRole()).isEqualTo(DataGuardAssociation.Role.Primary);
+        assertThat(created.getPeerRole()).isEqualTo(DataGuardAssociation.PeerRole.Standby);
+        assertThat(database.listDataGuardAssociations(ListDataGuardAssociationsRequest.builder()
+                .databaseId(standbyId).build()).getItems()).extracting(DataGuardAssociationSummary::getId)
+                .containsExactly(peerId);
+
+        assertThat(database.updateDataGuardAssociation(UpdateDataGuardAssociationRequest.builder()
+                .databaseId(databaseId).dataGuardAssociationId(id)
+                .updateDataGuardAssociationDetails(UpdateDataGuardAssociationDetails.builder()
+                        .databaseAdminPassword(password)
+                        .protectionMode(UpdateDataGuardAssociationDetails.ProtectionMode.MaximumAvailability)
+                        .transportType(UpdateDataGuardAssociationDetails.TransportType.Sync).build())
+                .build()).getDataGuardAssociation().getProtectionMode())
+                .isEqualTo(DataGuardAssociation.ProtectionMode.MaximumAvailability);
+        assertThat(database.switchoverDataGuardAssociation(SwitchoverDataGuardAssociationRequest.builder()
+                .databaseId(databaseId).dataGuardAssociationId(id)
+                .switchoverDataGuardAssociationDetails(SwitchoverDataGuardAssociationDetails.builder()
+                        .databaseAdminPassword(password).build())
+                .build()).getDataGuardAssociation().getRole()).isEqualTo(DataGuardAssociation.Role.Standby);
+        assertThat(database.failoverDataGuardAssociation(FailoverDataGuardAssociationRequest.builder()
+                .databaseId(databaseId).dataGuardAssociationId(id)
+                .failoverDataGuardAssociationDetails(FailoverDataGuardAssociationDetails.builder()
+                        .databaseAdminPassword(password).build())
+                .build()).getDataGuardAssociation().getPeerRole())
+                .isEqualTo(DataGuardAssociation.PeerRole.DisabledStandby);
+        assertThat(database.reinstateDataGuardAssociation(ReinstateDataGuardAssociationRequest.builder()
+                .databaseId(standbyId).dataGuardAssociationId(peerId)
+                .reinstateDataGuardAssociationDetails(ReinstateDataGuardAssociationDetails.builder()
+                        .databaseAdminPassword(password).build())
+                .build()).getDataGuardAssociation().getRole()).isEqualTo(DataGuardAssociation.Role.Standby);
+
+        database.terminateDbSystem(TerminateDbSystemRequest.builder().dbSystemId(created.getPeerDbSystemId()).build());
+        assertThat(database.getDataGuardAssociation(GetDataGuardAssociationRequest.builder()
+                .databaseId(databaseId).dataGuardAssociationId(id).build()).getDataGuardAssociation()
+                .getLifecycleState()).isEqualTo(DataGuardAssociation.LifecycleState.Terminated);
     }
 
     private static DbNode.LifecycleState nodeAction(String nodeId, String action) {

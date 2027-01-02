@@ -19,13 +19,17 @@ clients can connect to, use [Autonomous Database](autonomous-database.md) in rea
 | DB homes | GetDbHome, ListDbHomes |
 | Databases | GetDatabase, ListDatabases, UpdateDatabase |
 | DB nodes | GetDbNode, ListDbNodes, DbNodeAction |
+| Data Guard | CreateDataGuardAssociation (`creationType` `NewDbSystem`), GetDataGuardAssociation, ListDataGuardAssociations, UpdateDataGuardAssociation, SwitchoverDataGuardAssociation, FailoverDataGuardAssociation, ReinstateDataGuardAssociation |
 | Catalogue | ListDbSystemShapes, ListDbVersions |
 | Work requests | GetWorkRequest on the core work-request client (`/20160918/workRequests/{id}`) |
 
 Launching from a backup, a database, another DB system or for Data Guard, patching (`version` in an
 update), moving a database to another DB home and a dry run (`opc-dry-run: true`) of a launch or an
-update answer `501 MethodNotImplemented`. Backups, Data Guard associations, pluggable databases,
-more DB homes or databases on a system, and Exadata are not emulated.
+update answer `501 MethodNotImplemented`. So do a standby database in an existing DB system or VM
+cluster, a standby from a database software image or with keys in another place, and
+MigrateDataGuardAssociationToMultiDataGuards. Backups, Data Guard groups (several standby databases
+and snapshot standbys), pluggable databases, more DB homes or databases on a system, and Exadata are
+not emulated.
 
 ## Terraform
 
@@ -35,6 +39,10 @@ between, and the data sources `oci_database_db_homes`, `oci_database_databases`,
 an update of `admin_password`, which the API never returns. The provider waits on its core
 work-request client, which has no host override, see
 [how the IaC suites reach the emulator](https://github.com/floci-io/floci-oci/tree/main/compatibility-tests#how-the-iac-suites-reach-the-emulator).
+
+`oci_database_data_guard_association` with `creation_type = "NewDbSystem"` creates and destroys
+without drift, and `oci_database_data_guard_associations` lists it. The provider destroys it by
+terminating the DB system of the standby.
 
 !!! warning "Updates that keep the compute count fail, as on OCI"
     Provider 9.12.1 sends the current `compute_count` with every `UpdateDbSystem`. For
@@ -75,6 +83,40 @@ Recorded from OCI in `us-ashburn-1` on 2027-01-01, in a tenancy with one `VM.Bas
 - **Network.** Each node has a VNIC on the subnet, so the subnet cannot be deleted while the system
   exists (`409 Conflict`).
 
+## Data Guard
+
+A Data Guard association pairs a primary database with a standby. Creating one launches a second DB
+system. Nothing is replicated, as no database runs: the association has roles and settings only.
+
+The rules come from Oracle's
+[Base Database guide](https://docs.oracle.com/en/cloud/paas/base-database/guide/dg-about.html) and
+API reference. **No answer was recorded from OCI**, so the messages, the error codes and the names
+of the work requests are inferred.
+
+- **Editions.** `STANDARD_EDITION` has no Data Guard. `isActiveDataGuardEnabled` needs
+  `ENTERPRISE_EDITION_EXTREME_PERFORMANCE`.
+- **The standby's DB system** goes to the compartment of the primary and has its edition, version,
+  storage and SSH keys, its `dbName`, and a `dbUniqueName` of its own. `shape`, the compute count,
+  `nodeCount` and `licenseModel` are those of the primary unless the request names others. An Arm
+  shape does not pair with another kind.
+- **Network.** The subnet of the standby must be in the VCN of the primary. Another region is not
+  emulated.
+- **Protection.** `MAXIMUM_PERFORMANCE` goes with `ASYNC`, `MAXIMUM_AVAILABILITY` with `SYNC` or
+  `FASTSYNC`. `MAXIMUM_PROTECTION` is refused. Both can be changed later.
+- **One standby.** A database that has an association, as primary or as standby, gets no second one
+  (`409 Conflict`).
+- **Both databases have the association**, each under an OCID of its own that names the other as
+  `peerDataGuardAssociationId`.
+- **Roles.** A switchover reverses them, and either database can be named in the request. A failover
+  is sent to the standby, which becomes `PRIMARY`; the old primary becomes `DISABLED_STANDBY` until a
+  reinstate is sent to it.
+- **The end.** The DB system of the standby is terminated first, which makes the association
+  `TERMINATED` on both sides. Before that, terminating the system of the primary is `409 Conflict`. A
+  new standby then replaces the ended association, whose OCID is no longer found on the primary.
+- **The admin password** is checked for its length only. OCI also compares it with that of the
+  primary, which floci-oci does not store.
+- `applyLag`, `applyRate` and the `dataGuardGroup` of a database are not returned.
+
 ## Emulator choices
 
 - **Operations complete at once.** On OCI a create took 48 minutes, a resize 14 and a change of
@@ -107,4 +149,11 @@ oci db system launch $E --compartment-id "$COMPARTMENT" --subnet-id "$SUBNET" \
   --storage-management LVM --db-version 19.0.0.0 --db-name ORCL --admin-password "$PASSWORD" \
   --ssh-authorized-keys-file ~/.ssh/id_rsa.pub
 oci db node list $E --compartment-id "$COMPARTMENT" --db-system-id "$DB_SYSTEM"
+
+# A standby needs a primary of another edition, such as ENTERPRISE_EDITION.
+oci db data-guard-association create with-new-db-system $E --database-id "$DATABASE" \
+  --creation-type NewDbSystem --database-admin-password "$PASSWORD" \
+  --protection-mode MAXIMUM_PERFORMANCE --transport-type ASYNC --availability-domain "$AD" \
+  --subnet-id "$SUBNET" --hostname dbstandby --display-name standby
+oci db data-guard-association list $E --database-id "$DATABASE"
 ```

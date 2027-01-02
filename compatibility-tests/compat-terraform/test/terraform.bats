@@ -18,7 +18,7 @@ setup() {
 @test "apply creates identity and object storage resources" {
     run "$TF_BIN" apply -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Apply complete! Resources: 83 added"* ]]
+    [[ "$output" == *"Apply complete! Resources: 84 added"* ]]
 }
 
 @test "outputs reflect emulator state" {
@@ -224,6 +224,12 @@ setup() {
     run "$TF_BIN" output -raw base_db_node_hostname
     [ "$output" = "tfcompatdb" ]
 
+    run "$TF_BIN" output -raw base_db_data_guard_roles
+    [ "$output" = "PRIMARY,STANDBY" ]
+
+    run "$TF_BIN" output -raw base_db_standby_name
+    [ "$output" = "TFDB" ]
+
     run "$TF_BIN" output -raw redis_cluster_state
     [ "$output" = "ACTIVE" ]
 
@@ -309,7 +315,7 @@ setup() {
 @test "destroy removes every resource" {
     run "$TF_BIN" destroy -auto-approve -input=false -no-color
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Destroy complete! Resources: 83 destroyed"* ]]
+    [[ "$output" == *"Destroy complete! Resources: 84 destroyed"* ]]
 
     run curl -s -o /dev/null -w '%{http_code}' \
         "${FLOCI_OCI_ENDPOINT:-http://localhost:4599}/n/floci-local/b/tf-compat-bucket"

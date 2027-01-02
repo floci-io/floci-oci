@@ -15,6 +15,7 @@ import io.floci.oci.core.common.Timestamps;
 import io.floci.oci.core.storage.TenancyAwareStorageBackend;
 import io.floci.oci.core.workrequest.StoredWorkRequest;
 import io.floci.oci.core.workrequest.WorkRequestService;
+import io.floci.oci.services.database.model.StoredDataGuardAssociation;
 import io.floci.oci.services.database.model.StoredDbSystem;
 import io.floci.oci.services.database.model.StoredDbSystemPart;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Base Database DB systems (oci-go-sdk/database DatabaseClient) with the DB home, database and nodes each is launched
@@ -45,11 +47,11 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsage {
 
-    private static final String AVAILABLE = "AVAILABLE";
+    static final String AVAILABLE = "AVAILABLE";
     private static final String STOPPED = "STOPPED";
     private static final String TERMINATED = "TERMINATED";
     private static final int MAX_NODES = 2;
-    private static final String EXTREME_PERFORMANCE = "ENTERPRISE_EDITION_EXTREME_PERFORMANCE";
+    static final String EXTREME_PERFORMANCE = "ENTERPRISE_EDITION_EXTREME_PERFORMANCE";
     private static final List<String> EDITIONS = List.of("STANDARD_EDITION", "ENTERPRISE_EDITION",
             "ENTERPRISE_EDITION_HIGH_PERFORMANCE", EXTREME_PERFORMANCE, "ENTERPRISE_EDITION_DEVELOPER");
     private static final List<String> LICENSE_MODELS = List.of("LICENSE_INCLUDED", "BRING_YOUR_OWN_LICENSE");
@@ -117,7 +119,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
                 system -> networkIds(system.getAttributes()), system -> "DB system " + system.getId()).toList();
     }
 
-    private static Set<String> networkIds(Map<String, Object> body) {
+    static Set<String> networkIds(Map<String, Object> body) {
         return NetworkUsage.ids(body.get("subnetId"), body.get("backupSubnetId"), body.get("nsgIds"),
                 body.get("backupNetworkNsgIds"));
     }
@@ -132,6 +134,13 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
     }
 
     private synchronized Result launchSystem(Map<String, Object> details) {
+        StoredDbSystem system = build(details);
+        save(system);
+        return new Result(new StoredDbSystem(system), record("Create DB System", "CREATED", system, everything(system)));
+    }
+
+    /** A new system with everything in it, its VNICs attached. The caller stores it. */
+    synchronized StoredDbSystem build(Map<String, Object> details) {
         // OCI ignores a source it does not know and launches a new system.
         if (OTHER_SOURCES.contains(String.valueOf(details.get("source")))) {
             throw OciException.notImplemented("floci-oci launches DB systems with a new database only, not from source "
@@ -194,8 +203,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         system.setDatabase(database);
         addNodes(system, details, now);
         addConnectionStrings(system);
-        systems.put(system.getId(), system);
-        return new Result(new StoredDbSystem(system), record("Create DB System", "CREATED", system, everything(system)));
+        return system;
     }
 
     /** OCI answers 500 InternalError when the edition is missing; this names the field instead. */
@@ -618,13 +626,28 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         if (TERMINATED.equals(system.getLifecycleState())) {
             return null;
         }
+        DataGuardService.requireNoStandby(system);
         system.setLifecycleState(TERMINATED);
         system.getDbHome().setLifecycleState(TERMINATED);
         system.getDatabase().setLifecycleState(TERMINATED);
         system.getNodes().forEach(node -> node.setLifecycleState(TERMINATED));
         detachVnics(system.getNodes());
+        endDataGuard(system);
         store(system);
         return record("Terminate DB System", "DELETED", system, everything(system));
+    }
+
+    /** Terminating the system of a standby ends the association for both databases. */
+    private void endDataGuard(StoredDbSystem system) {
+        if (!DataGuardService.isLive(system.getDataGuard())) {
+            return;
+        }
+        StoredDbSystem peer = get(system.getDataGuard().getPeerDbSystemId());
+        for (StoredDataGuardAssociation side : List.of(system.getDataGuard(), peer.getDataGuard())) {
+            side.setLifecycleState(TERMINATED);
+            side.setEtag(Etags.newEtag());
+        }
+        save(peer);
     }
 
     /** Tags change at once, without a work request; the other fields have one, which is inferred. */
@@ -686,7 +709,17 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         }
     }
 
-    private String ocid(String type) {
+    /** Runs {@code work}, which reads and changes more than one system, without a change by others in between. */
+    synchronized <T> T exclusively(Supplier<T> work) {
+        return work.get();
+    }
+
+    /** Stores a system whose own fields, and so its etag, have not changed. */
+    synchronized void save(StoredDbSystem system) {
+        systems.put(system.getId(), system);
+    }
+
+    String ocid(String type) {
         return Ocids.generate(type, ociContext.realm(), ociContext.regionCode());
     }
 
@@ -705,14 +738,14 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
     }
 
     /** The Database service answers 409 Conflict to another etag, not the 412 NoEtagMatch of other services. */
-    private static void requireEtag(String ifMatch, String etag, String entity, String id) {
+    static void requireEtag(String ifMatch, String etag, String entity, String id) {
         if (!Etags.satisfiesIfMatch(ifMatch, etag)) {
             throw OciException.conflict("Entity " + entity + " with ID " + id + " has a computed tag of " + etag
                     + ", but is passed a tag of " + ifMatch);
         }
     }
 
-    private static void requireState(String state, String required, String entity, String id) {
+    static void requireState(String state, String required, String entity, String id) {
         if (!required.equals(state)) {
             throw OciException.incorrectState("The operation cannot be performed because the " + entity + " with ID "
                     + id + " is in the " + state + " state.");
@@ -728,7 +761,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         return List.of("dbSystem", "dbSystems", system.getId());
     }
 
-    private static List<List<String>> everything(StoredDbSystem system) {
+    static List<List<String>> everything(StoredDbSystem system) {
         List<List<String>> entities = new ArrayList<>(List.of(entity(system),
                 List.of("dbHome", "dbHomes", system.getDbHome().getId()),
                 List.of("database", "databases", system.getDatabase().getId())));
@@ -737,7 +770,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
     }
 
     /** Each entity is its type, its collection in the API and its OCID. */
-    private String record(String operationType, String action, StoredDbSystem system, List<List<String>> entities) {
+    String record(String operationType, String action, StoredDbSystem system, List<List<String>> entities) {
         List<StoredWorkRequest.Resource> resources = entities.stream()
                 .map(entity -> WorkRequestService.resource(entity.get(0), action, entity.get(2),
                         AutonomousDatabaseService.API_PREFIX + "/" + entity.get(1) + "/" + entity.get(2)))

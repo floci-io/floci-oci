@@ -24,6 +24,7 @@ public class StoredDbSystem {
     private StoredDbSystemPart dbHome;
     private StoredDbSystemPart database;
     private List<StoredDbSystemPart> nodes = new ArrayList<>();
+    private StoredDataGuardAssociation dataGuard;
 
     public StoredDbSystem() {
     }
@@ -40,6 +41,7 @@ public class StoredDbSystem {
         this.dbHome = new StoredDbSystemPart(other.dbHome);
         this.database = new StoredDbSystemPart(other.database);
         other.nodes.forEach(node -> this.nodes.add(new StoredDbSystemPart(node)));
+        this.dataGuard = other.dataGuard == null ? null : new StoredDataGuardAssociation(other.dataGuard);
     }
 
     /** The DbSystem body, which DbSystemSummary shares field for field. */
@@ -151,5 +153,14 @@ public class StoredDbSystem {
 
     public void setNodes(List<StoredDbSystemPart> nodes) {
         this.nodes = nodes;
+    }
+
+    /** The database's side of its last Data Guard association, or null when it never had one. */
+    public StoredDataGuardAssociation getDataGuard() {
+        return dataGuard;
+    }
+
+    public void setDataGuard(StoredDataGuardAssociation dataGuard) {
+        this.dataGuard = dataGuard;
     }
 }

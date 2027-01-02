@@ -1492,6 +1492,12 @@ public class NetworkingService implements CompartmentUsage, NetworkReferences {
         return textAttribute(NetworkKind.SUBNET, subnetId, "subnetDomainName");
     }
 
+    @Override
+    public synchronized String subnetVcnId(String subnetId) {
+        return resources.get(subnetId).filter(r -> r.getKind() == NetworkKind.SUBNET)
+                .map(StoredNetworkResource::getVcnId).orElse(null);
+    }
+
     private String textAttribute(NetworkKind kind, String id, String key) {
         return resources.get(id).filter(r -> r.getKind() == kind)
                 .map(r -> (String) r.getAttributes().get(key)).orElse(null);
