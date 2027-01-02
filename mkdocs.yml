@@ -72,6 +72,7 @@ nav:
     - Networking (VCN): services/networking.md
     - DNS: services/dns.md
     - Load Balancer: services/load-balancer.md
+    - Network Load Balancer: services/network-load-balancer.md
     - Queue: services/queue.md
     - Vault, KMS & Secrets: services/kms-vault.md
     - Streaming: services/streaming.md

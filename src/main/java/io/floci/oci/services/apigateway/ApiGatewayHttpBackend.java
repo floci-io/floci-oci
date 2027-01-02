@@ -1,22 +1,15 @@
 package io.floci.oci.services.apigateway;
 
+import io.floci.oci.core.tls.TrustingTls;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLEngine;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509ExtendedTrustManager;
 import java.io.IOException;
-import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
-import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -146,7 +139,7 @@ public class ApiGatewayHttpBackend {
                     .connectTimeout(connect)
                     .followRedirects(HttpClient.Redirect.NEVER);
             if (insecure) {
-                builder.sslContext(trustingEverything());
+                builder.sslContext(TrustingTls.context());
             }
             return builder.build();
         });
@@ -155,57 +148,5 @@ public class ApiGatewayHttpBackend {
     private static Duration seconds(Object value, double fallback) {
         double seconds = value instanceof Number number && number.doubleValue() > 0 ? number.doubleValue() : fallback;
         return Duration.ofMillis(Math.round(seconds * 1000));
-    }
-
-    /**
-     * A TLS context that accepts any certificate for any host: an X509ExtendedTrustManager does the
-     * endpoint identification itself, so one that checks nothing skips the hostname check too.
-     */
-    private static SSLContext trustingEverything() {
-        try {
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, new TrustManager[] {new TrustingTrustManager()}, new SecureRandom());
-            return context;
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot build a TLS context for isSslVerifyDisabled", e);
-        }
-    }
-
-    private static final class TrustingTrustManager extends X509ExtendedTrustManager {
-
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType) {
-            // isSslVerifyDisabled: every certificate is accepted.
-        }
-
-        @Override
-        public X509Certificate[] getAcceptedIssuers() {
-            return new X509Certificate[0];
-        }
     }
 }

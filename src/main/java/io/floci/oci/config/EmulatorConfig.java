@@ -244,6 +244,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         LoadBalancerServiceConfig loadbalancer();
 
+        NetworkLoadBalancerServiceConfig networkloadbalancer();
+
         ComputeServiceConfig compute();
 
         interface IdentityServiceConfig {
@@ -386,6 +388,27 @@ public interface EmulatorConfig extends FlociCoreConfig {
             /** How long an idle pooled backend connection stays open, in seconds; 0 keeps it open. */
             @WithDefault("60")
             int backendKeepAliveTimeoutSeconds();
+        }
+
+        interface NetworkLoadBalancerServiceConfig {
+            @WithDefault("true")
+            boolean enabled();
+
+            /**
+             * When true, listeners bind no host port and no health check runs: network load balancers
+             * are management-plane only and health reads UNKNOWN.
+             * Env: FLOCI_OCI_SERVICES_NETWORKLOADBALANCER_MOCK.
+             */
+            @WithDefault("false")
+            boolean mock();
+
+            /** First host port a listener binds, for TCP, UDP or both; each listener gets its own. */
+            @WithDefault("14200")
+            int listenerBasePort();
+
+            /** Last host port a listener binds. */
+            @WithDefault("14299")
+            int listenerMaxPort();
         }
 
         interface ComputeServiceConfig {

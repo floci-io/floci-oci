@@ -145,6 +145,11 @@ floci-oci:
       listener-max-port: 14179
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+    networkloadbalancer:
+      enabled: true
+      mock: false            # true = no listener ports and no health checks; health reads UNKNOWN
+      listener-base-port: 14200  # host ports listeners bind for TCP, UDP or both, one per listener
+      listener-max-port: 14299
     kms:
       enabled: true
     vault:

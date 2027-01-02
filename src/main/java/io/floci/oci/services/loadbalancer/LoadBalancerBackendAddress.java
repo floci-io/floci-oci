@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  * Docker Compose service name, say). A link-local or wildcard address is refused, so a backend
  * cannot point the load balancer at an instance metadata service such as 169.254.169.254.
  */
-final class LoadBalancerBackendAddress {
+public final class LoadBalancerBackendAddress {
 
     private static final Pattern IPV4_LITERAL = Pattern.compile("[0-9.]+");
 
@@ -31,7 +31,7 @@ final class LoadBalancerBackendAddress {
         return vertx.executeBlocking(() -> checked(host), false);
     }
 
-    static String checked(String host) throws IOException {
+    public static String checked(String host) throws IOException {
         InetAddress[] addresses = InetAddress.getAllByName(host);
         for (InetAddress address : addresses) {
             if (address.isLinkLocalAddress() || address.isAnyLocalAddress()) {

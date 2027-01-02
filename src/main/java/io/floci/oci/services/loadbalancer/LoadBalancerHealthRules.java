@@ -8,12 +8,12 @@ import java.util.Collection;
  * runs one load balancer node, not a primary and a standby, so a backend is OK or CRITICAL from
  * its own checks alone.
  */
-final class LoadBalancerHealthRules {
+public final class LoadBalancerHealthRules {
 
-    static final String OK = "OK";
-    static final String WARNING = "WARNING";
-    static final String CRITICAL = "CRITICAL";
-    static final String UNKNOWN = "UNKNOWN";
+    public static final String OK = "OK";
+    public static final String WARNING = "WARNING";
+    public static final String CRITICAL = "CRITICAL";
+    public static final String UNKNOWN = "UNKNOWN";
 
     private LoadBalancerHealthRules() {
     }
@@ -23,7 +23,7 @@ final class LoadBalancerHealthRules {
      * backend is; WARNING when at least half are; CRITICAL otherwise. A set with no backends is
      * UNKNOWN (inferred: nothing reports for it).
      */
-    static String backendSetStatus(Collection<String> backendStatuses, boolean hasListener) {
+    public static String backendSetStatus(Collection<String> backendStatuses, boolean hasListener) {
         int total = backendStatuses.size();
         if (!hasListener || total == 0) {
             return UNKNOWN;
@@ -44,7 +44,7 @@ final class LoadBalancerHealthRules {
      * UNKNOWN when more than half are; OK when all are. A mix of OK and at most half UNKNOWN is
      * WARNING (inferred: the SDK leaves that case open).
      */
-    static String loadBalancerStatus(Collection<String> setStatuses, boolean active) {
+    public static String loadBalancerStatus(Collection<String> setStatuses, boolean active) {
         int total = setStatuses.size();
         if (!active || total == 0) {
             return UNKNOWN;
