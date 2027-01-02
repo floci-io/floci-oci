@@ -102,7 +102,7 @@ the association answers once it is `AVAILABLE`.
 - **The standby's DB system** goes to the compartment of the primary and has its edition, version,
   storage and SSH keys, its `dbName`, and a `dbUniqueName` of its own. `shape`, the compute count,
   `nodeCount` and `licenseModel` are those of the primary unless the request names others. An Arm
-  shape does not pair with another kind.
+  shape does not pair with another kind, which also holds for a later resize of either DB system.
 - **Network.** The subnet of the standby must be in the VCN of the primary. Another region is not
   emulated.
 - **Protection.** `MAXIMUM_PERFORMANCE` goes with `ASYNC`, `MAXIMUM_AVAILABILITY` with `SYNC` or

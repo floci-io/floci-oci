@@ -529,6 +529,7 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         if (details.isEmpty()) {
             return new Result(system, null);
         }
+        requirePeerShape(system, DbSystemRequests.text(details, "shape"));
         resize(attributes, details);
         boolean scaled = scaleStorage(attributes, details);
         putIfSent(attributes, "sshPublicKeys", DbSystemRequests.sshPublicKeys(details));
@@ -555,6 +556,14 @@ public class DbSystemService implements Resettable, CompartmentUsage, NetworkUsa
         store(system);
         return new Result(new StoredDbSystem(system),
                 record(scaled ? "Scale Storage" : "Update DB System", "UPDATED", system, List.of(entity(system))));
+    }
+
+    /** A new shape still has to pair with that of the other DB system of a Data Guard association. */
+    private void requirePeerShape(StoredDbSystem system, String shape) {
+        if (shape != null && DataGuardService.isLive(system.getDataGuard())) {
+            StoredDbSystem peer = get(system.getDataGuard().getPeerDbSystemId());
+            DataGuardService.requireShapePair(shape, (String) peer.getAttributes().get("shape"));
+        }
     }
 
     private static void resize(Map<String, Object> attributes, Map<String, Object> details) {

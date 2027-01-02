@@ -164,7 +164,8 @@ public class DataGuardService {
         for (String key : List.of("nodeCount", "licenseModel", "storageVolumePerformanceMode")) {
             details.put(key, Objects.requireNonNullElse(request.get(key), from.get(key)));
         }
-        for (String key : List.of("databaseEdition", "sshPublicKeys", "dbSystemOptions", "diskRedundancy")) {
+        for (String key : List.of("databaseEdition", "sshPublicKeys", "dbSystemOptions", "diskRedundancy",
+                "dataStoragePercentage")) {
             details.put(key, from.get(key));
         }
         details.put("initialDataStorageSizeInGB", from.get("dataStorageSizeInGBs"));
@@ -181,14 +182,19 @@ public class DataGuardService {
         Map<String, Object> from = primary.getAttributes();
         String primaryShape = (String) from.get("shape");
         String shape = shape(primary, request);
-        if (shape.startsWith(ARM_SHAPE_PREFIX) != primaryShape.startsWith(ARM_SHAPE_PREFIX)) {
-            throw OciException.invalidParameter("shape " + shape + " does not support Data Guard with a DB system of "
-                    + "shape " + primaryShape);
-        }
+        requireShapePair(shape, primaryShape);
         details.put("shape", shape);
         if (shape.equals(primaryShape) && request.get("computeCount") == null && request.get("cpuCoreCount") == null) {
             details.put("computeCount", from.get("computeCount"));
             details.put("cpuCoreCount", from.get("cpuCoreCount"));
+        }
+    }
+
+    /** The two DB systems of an association are both of an Arm shape, or neither is. */
+    static void requireShapePair(String shape, String peerShape) {
+        if (shape.startsWith(ARM_SHAPE_PREFIX) != peerShape.startsWith(ARM_SHAPE_PREFIX)) {
+            throw OciException.invalidParameter("shape " + shape + " does not support Data Guard with a DB system of "
+                    + "shape " + peerShape);
         }
     }
 

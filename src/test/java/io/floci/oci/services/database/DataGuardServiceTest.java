@@ -240,13 +240,14 @@ class DataGuardServiceTest {
 
     @Test
     void theStandbyIsLikeThePrimaryWhereTheRequestSaysNothing() {
-        StoredDbSystem primary = primary();
+        StoredDbSystem primary = primary("dataStoragePercentage", 40);
         StoredDbSystem standby = standbyOf(primary, request());
 
+        assertEquals(40, standby.getAttributes().get("dataStoragePercentage"));
         assertEquals(COMPARTMENT, standby.getCompartmentId());
         for (String key : List.of("shape", "computeModel", "computeCount", "cpuCoreCount", "nodeCount",
                 "databaseEdition", "licenseModel", "sshPublicKeys", "dbSystemOptions", "dataStorageSizeInGBs",
-                "storageVolumePerformanceMode", "diskRedundancy")) {
+                "storageVolumePerformanceMode", "diskRedundancy", "dataStoragePercentage")) {
             assertEquals(primary.getAttributes().get(key), standby.getAttributes().get(key), key);
         }
         assertEquals("TEST:US-ASHBURN-AD-2", standby.getAttributes().get("availabilityDomain"));
@@ -326,6 +327,22 @@ class DataGuardServiceTest {
         String arm = databaseId(primary("shape", "VM.Standard.A1.Flex", "cpuCoreCount", 2));
         invalid(() -> service.create(arm, request("shape", "VM.Standard.E4.Flex")));
         assertEquals("PRIMARY", service.create(arm, request()).wire().get("role"));
+    }
+
+    @Test
+    void aResizeKeepsThePairOfShapes() {
+        StoredDbSystem primary = primary("shape", "VM.Standard.E4.Flex", "computeCount", null, "cpuCoreCount", 2);
+        StoredDbSystem standby = standbyOf(primary, request());
+        for (String id : List.of(primary.getId(), standby.getId())) {
+            invalid(() -> systems.update(id, Map.of("shape", "VM.Standard.A1.Flex"), null));
+            assertEquals("VM.Standard.E4.Flex", systems.get(id).getAttributes().get("shape"));
+            assertEquals("VM.Standard.E5.Flex", systems.update(id, Map.of("shape", "VM.Standard.E5.Flex"), null)
+                    .system().getAttributes().get("shape"));
+            systems.update(id, Map.of("shape", "VM.Standard.E4.Flex"), null);
+        }
+        systems.terminate(standby.getId(), null);
+        assertEquals("VM.Standard.A1.Flex", systems.update(primary.getId(),
+                Map.of("shape", "VM.Standard.A1.Flex"), null).system().getAttributes().get("shape"));
     }
 
     @ParameterizedTest
