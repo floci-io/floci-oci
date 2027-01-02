@@ -120,6 +120,11 @@ public interface NetworkReferences {
         return null;
     }
 
+    /** The VCN of a subnet, or null when Networking cannot tell. */
+    default String subnetVcnId(String subnetId) {
+        return null;
+    }
+
     default void requireSubnet(String subnetId) {
         if (subnetId != null) {
             requireSubnets(List.of(subnetId));

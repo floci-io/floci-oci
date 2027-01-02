@@ -1401,7 +1401,7 @@ resource "oci_database_db_system" "tf_db_system" {
   shape                   = "VM.BaseDB.x86"
   compute_model           = "ECPU"
   compute_count           = 4
-  database_edition        = "STANDARD_EDITION"
+  database_edition        = "ENTERPRISE_EDITION"
   data_storage_size_in_gb = 256
   license_model           = "LICENSE_INCLUDED"
   node_count              = 1
@@ -1461,6 +1461,40 @@ output "base_db_connection_string" {
 
 output "base_db_node_hostname" {
   value = data.oci_database_db_nodes.tf_db_nodes.db_nodes[0].hostname
+}
+
+# The standby gets a DB system of its own, which the destroy of the association terminates.
+resource "oci_database_data_guard_association" "tf_data_guard" {
+  database_id                      = data.oci_database_databases.tf_databases.databases[0].id
+  creation_type                    = "NewDbSystem"
+  database_admin_password          = "TfCompat_Db#26"
+  protection_mode                  = "MAXIMUM_PERFORMANCE"
+  transport_type                   = "ASYNC"
+  delete_standby_db_home_on_delete = "true"
+  availability_domain              = data.oci_identity_availability_domains.tf_ads.availability_domains[1].name
+  subnet_id                        = oci_core_subnet.tf_private_subnet.id
+  display_name                     = "tf-compat-db-standby"
+  hostname                         = "tfcompatstandby"
+  compute_model                    = "ECPU"
+}
+
+data "oci_database_data_guard_associations" "tf_data_guards" {
+  database_id = oci_database_data_guard_association.tf_data_guard.database_id
+}
+
+data "oci_database_database" "tf_standby" {
+  database_id = oci_database_data_guard_association.tf_data_guard.peer_database_id
+}
+
+output "base_db_data_guard_roles" {
+  value = join(",", [
+    data.oci_database_data_guard_associations.tf_data_guards.data_guard_associations[0].role,
+    data.oci_database_data_guard_associations.tf_data_guards.data_guard_associations[0].peer_role,
+  ])
+}
+
+output "base_db_standby_name" {
+  value = data.oci_database_database.tf_standby.db_name
 }
 
 # ── OCI Cache ───────────────────────────────────────────────────────────────
