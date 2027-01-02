@@ -124,12 +124,21 @@ certificate names the new compartment.
   no `FAILED` instance state; the mapping is inferred.
 - **Terminate.** The instance is `TERMINATING` until its container and SSH port are gone, then
   `TERMINATED`. Its VNIC is deleted, its attachments are `DETACHED` and its boot volume is
-  `TERMINATED`, or stays `AVAILABLE` with `preserveBootVolume=true`. When Docker refuses to remove
+  `TERMINATED`, or stays `AVAILABLE` with `preserveBootVolume=true`. A data volume the launch
+  created also stays, unless `preserveDataVolumesCreatedAtLaunch=false`: it is then deleted as
+  `DeleteVolume` does, if it is still on the attachment the launch made, no other instance has it,
+  and no replica or active backup holds it (the last is inferred). When Docker refuses to remove
   the container, or to commit it for a preserved boot volume, the instance stays `TERMINATING` with the Docker error in `lifecycleDetails`,
   keeps its VNIC and SSH port, and the work request is `FAILED` with that error; sending
   `TerminateInstance` again retries. A container that is already gone terminates cleanly. A `TERMINATED` instance stays
   readable for `terminated-retention-seconds` (3600), as the Terraform provider's destroy waits for
   that state, and is then forgotten.
+- **Volumes at launch.** `launchVolumeAttachments` attaches an existing `volumeId` or a volume the
+  launch creates from `launchCreateVolumeDetails`, in the instance's availability domain. The
+  volumes are mounted on the instance's first container, so it is not recreated. An attachment is
+  `ATTACHING` until the instance is `RUNNING`, with no work request or `attachvolume` event of its
+  own (inferred). A launch that fails detaches the volumes and leaves them `AVAILABLE` (inferred).
+  `isVolumeCreatedDuringLaunch` is `true` only on the attachment whose volume the launch created.
 - **Block volumes.** A volume is a Docker named volume, created the first time the volume is
   attached and removed once it is deleted and no instance container mounts it: a volume detached
   from a `STOPPED` instance stays in that container until its next `START` or its termination, and
@@ -456,6 +465,10 @@ volume with `CreateVolumeBackupPolicyAssignment`, or to a new volume with `backu
   volume that is not attached already, unless both attachments are `isShareable`
   (`409 Conflict`). An attached volume cannot be deleted, nor a boot volume attached to an instance
   (`409 IncorrectState`). Terminating an instance detaches its volumes.
+- A `launchVolumeAttachments` entry is checked as `AttachVolume` checks its body, before anything is
+  created. It needs one of `volumeId` and `launchCreateVolumeDetails` (`400 MissingParameter` for
+  none, `400 InvalidParameter` for both; inferred), and `volumeCreationType` must be `ATTRIBUTES`.
+  One `volumeId` in two entries is a `409 Conflict` unless both are `isShareable` (inferred).
 - The subnet and NSGs must exist in Networking (`400 RelatedResourceNotAuthorizedOrNotFound`), the
   NSGs in the subnet's VCN.
 - `if-match` is checked on update, instance actions and terminate (`412 NoEtagMatch`).

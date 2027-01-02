@@ -199,6 +199,9 @@ setup() {
     run "$TF_BIN" output -raw volume_attachment_device
     [ "$output" = "/dev/oracleoci/oraclevdb" ]
 
+    run "$TF_BIN" output -raw launch_volume_created_during_launch
+    [ "$output" = "true" ]
+
     run "$TF_BIN" output -raw volume_backup_policy_assigned
     [ "$output" = "true" ]
 

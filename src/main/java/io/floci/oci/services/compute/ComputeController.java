@@ -27,6 +27,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,14 +71,36 @@ public class ComputeController {
     @POST
     @Path("/instances")
     public Response launch(Map<String, Object> body) {
-        String compartmentId = ComputeRequests.string(body, "compartmentId");
-        try (CompartmentValidator.Use ignored = compartments.useInBody(compartmentId)) {
+        try (CompartmentValidator.Use ignored = useAllInBody(LaunchVolumes.compartmentIds(body))) {
             ComputeService.Changed launched = service.launch(body);
             return Response.ok(instanceWire(launched.instance()))
                     .header("etag", launched.instance().getEtag())
                     .header(WORK_REQUEST_ID, launched.workRequestId())
                     .build();
         }
+    }
+
+    private CompartmentValidator.Use useAllInBody(List<String> compartmentIds) {
+        List<CompartmentValidator.Use> held = new ArrayList<>(compartmentIds.size());
+        try {
+            for (String compartmentId : compartmentIds) {
+                held.add(compartments.useInBody(compartmentId));
+            }
+        } catch (RuntimeException e) {
+            for (int i = held.size() - 1; i >= 0; i--) {
+                try {
+                    held.get(i).close();
+                } catch (RuntimeException closeFailure) {
+                    e.addSuppressed(closeFailure);
+                }
+            }
+            throw e;
+        }
+        return () -> {
+            for (int i = held.size() - 1; i >= 0; i--) {
+                held.get(i).close();
+            }
+        };
     }
 
     @GET
@@ -125,8 +148,11 @@ public class ComputeController {
     @DELETE
     @Path("/instances/{instanceId}")
     public Response terminate(@PathParam("instanceId") String instanceId, @HeaderParam("if-match") String ifMatch,
-                              @QueryParam("preserveBootVolume") Boolean preserveBootVolume) {
-        return Response.noContent().header(WORK_REQUEST_ID, service.terminate(instanceId, ifMatch, preserveBootVolume))
+                              @QueryParam("preserveBootVolume") Boolean preserveBootVolume,
+                              @QueryParam("preserveDataVolumesCreatedAtLaunch") Boolean preserveDataVolumesCreatedAtLaunch) {
+        return Response.noContent()
+                .header(WORK_REQUEST_ID, service.terminate(instanceId, ifMatch, preserveBootVolume,
+                        preserveDataVolumesCreatedAtLaunch))
                 .build();
     }
 
@@ -660,7 +686,7 @@ public class ComputeController {
         json.put("isShareable", attachment.shareable());
         json.put("isPvEncryptionInTransitEnabled", attachment.pvEncryptionInTransitEnabled());
         json.put("isMultipath", false);
-        json.put("isVolumeCreatedDuringLaunch", false);
+        json.put("isVolumeCreatedDuringLaunch", attachment.volumeCreatedDuringLaunch());
         json.put("lifecycleState", attachment.lifecycleState());
         json.put("timeCreated", attachment.timeCreated());
         if ("iscsi".equals(attachment.attachmentType())) {
