@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -591,6 +592,7 @@ class LoadBalancerDataPlaneTest {
         private final AtomicInteger open = new AtomicInteger();
         private volatile String setCookies = "";
         private volatile String lastHead = "";
+        private volatile String lastBody = "";
 
         private RawBackend(String name) throws IOException {
             this.name = name;
@@ -623,6 +625,7 @@ class LoadBalancerDataPlaneTest {
                     return;
                 }
                 lastHead = head;
+                lastBody = readBody(head, in);
                 open.incrementAndGet();
                 try {
                     answer(head.split(" ")[1], in, out);
@@ -632,6 +635,55 @@ class LoadBalancerDataPlaneTest {
             } catch (IOException ignored) {
                 // The load balancer closed the connection, which is what several tests wait for.
             }
+        }
+
+        private static String readBody(String head, InputStream in) throws IOException {
+            String transfer = header(head, "Transfer-Encoding");
+            if (transfer != null && transfer.toLowerCase(Locale.ROOT).contains("chunked")) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream();
+                while (true) {
+                    String sizeLine = readLine(in);
+                    int size = Integer.parseInt(sizeLine.split(";", 2)[0].trim(), 16);
+                    if (size == 0) {
+                        while (!readLine(in).isEmpty()) {
+                            // Skip trailers.
+                        }
+                        break;
+                    }
+                    body.write(in.readNBytes(size));
+                    readLine(in);
+                }
+                return body.toString(StandardCharsets.UTF_8);
+            }
+            String length = header(head, "Content-Length");
+            if (length != null) {
+                return new String(in.readNBytes(Integer.parseInt(length)), StandardCharsets.UTF_8);
+            }
+            return "";
+        }
+
+        private static String header(String head, String name) {
+            for (String line : head.split("\r\n")) {
+                int colon = line.indexOf(':');
+                if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(name)) {
+                    return line.substring(colon + 1).trim();
+                }
+            }
+            return null;
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            int b;
+            while ((b = in.read()) != -1) {
+                if (b == '\n') {
+                    break;
+                }
+                if (b != '\r') {
+                    line.write(b);
+                }
+            }
+            return line.toString(StandardCharsets.UTF_8);
         }
 
         private void answer(String path, InputStream in, OutputStream out) throws IOException {
@@ -1108,6 +1160,44 @@ class LoadBalancerDataPlaneTest {
             }
             assertEquals(Map.of(), cutShort);
             mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    @Test
+    @Order(23)
+    void aBodylessGetReachesTheBackendWithoutChunkedEncodingAndBodiesStillArrive() throws Exception {
+        try (RawBackend backend = new RawBackend("a")) {
+            String lbId = createHttpLoadBalancer("ROUND_ROBIN", Map.of(), null, backend);
+            int port = dataPlane.hostPort(lbId, "http").orElseThrow();
+
+            rawExchange(port, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+            await().atMost(WAIT).until(() -> backend.lastHead.contains("GET /hello"));
+            assertFalse(backend.lastHead.toLowerCase(Locale.ROOT).contains("transfer-encoding"), backend.lastHead);
+            assertEquals("", backend.lastBody);
+
+            rawExchange(port, "POST /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n"
+                    + "Connection: close\r\n\r\nhello");
+            await().atMost(WAIT).until(() -> backend.lastHead.contains("POST /hello"));
+            assertTrue(backend.lastHead.toLowerCase(Locale.ROOT).contains("content-length: 5"), backend.lastHead);
+            assertEquals("hello", backend.lastBody);
+
+            rawExchange(port, "POST /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n"
+                    + "Connection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+            await().atMost(WAIT).until(() -> backend.lastHead.toLowerCase(Locale.ROOT).contains("transfer-encoding"));
+            assertTrue(backend.lastHead.toLowerCase(Locale.ROOT).contains("transfer-encoding: chunked"), backend.lastHead);
+            assertEquals("hello", backend.lastBody);
+            mutate("DELETE", "/loadBalancers/" + lbId, Map.of());
+        }
+    }
+
+    private static void rawExchange(int port, String request) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            assertTrue(readHead(socket.getInputStream()).startsWith("HTTP/1.1 200 "));
+            socket.getInputStream().readNBytes(1);
         }
     }
 

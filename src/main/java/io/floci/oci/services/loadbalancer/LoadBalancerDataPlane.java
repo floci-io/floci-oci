@@ -687,13 +687,23 @@ public class LoadBalancerDataPlane {
                                     request.response().setStatusCode(502).end();
                                 }
                             });
-                    backendRequest.send(request);
+                    if (isBodylessHttp1Request(request)) {
+                        backendRequest.end();
+                    } else {
+                        backendRequest.send(request);
+                    }
                     request.resume();
                 })
                 .onFailure(error -> {
                     request.resume();
                     request.response().setStatusCode(isTimeout(error) ? 504 : 502).end();
                 });
+    }
+
+    private static boolean isBodylessHttp1Request(HttpServerRequest request) {
+        return request.version() == HttpVersion.HTTP_1_1
+                && request.getHeader("Content-Length") == null
+                && request.getHeader("Transfer-Encoding") == null;
     }
 
     private static RequestOptions backendRequestOptions(HttpServerRequest request, String address, int port) {
