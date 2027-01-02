@@ -181,7 +181,10 @@ oci lb listener update $E --load-balancer-id <loadBalancerId> --listener-name ht
 
 - **Routing policies** use `conditionLanguageVersion` `V1` and ordered rules with unique names and
   a single `FORWARD_TO_BACKENDSET` action. The first matching rule wins. Conditions support `any`,
-  `all`, `not any`, `not all`, nesting (up to depth 32), `eq`/`=`/`==`/`equal`/`equals`,
+  `all`, `not any`, `not all`, nesting (up to depth 32; Oracle's
+  [Creating a Routing Policy](https://docs.oracle.com/en-us/iaas/Content/Balance/Tasks/create_routing-policy.htm)
+  page lists up to 200 conditions total and single-level nesting, neither of which floci-oci enforces),
+  `eq`/`=`/`==`/`equal`/`equals`,
   `not eq`/`!=`/`neq`/`not equal`/`not equals`, `sw`/`not sw`, `ew`/`not ew`, `in`/`not in`,
   `'text'` and `(i 'text')` on either side, and the variables `http.request.url.path`,
   `http.request.headers` (case-insensitive keys only), `http.request.url.query` (URL-unescaped) and
@@ -324,7 +327,9 @@ These are not stated by the oci-go-sdk or oci-python-sdk models and are floci-oc
   get the response header rules.
 - Routing policies and path route sets: when a listener has both `routingPolicyName` and
   `pathRouteSetName`, the routing policy is evaluated first and then the path route set; every
-  error code; the condition nesting depth cap of 32; accepting double-quoted strings in conditions
+  error code; the condition nesting depth cap of 32 and not enforcing Oracle's
+  [Creating a Routing Policy](https://docs.oracle.com/en-us/iaas/Content/Balance/Tasks/create_routing-policy.htm)
+  limits (200 conditions total, single-level nesting); accepting double-quoted strings in conditions
   (as in Oracle's `eq` table example).
 - Work request ids are the shared `ocid1.coreservicesworkrequest` OCIDs.
 - Data plane: the host port per listener, the 60 s and 300 s idle timeouts, a backend's first
