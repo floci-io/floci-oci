@@ -44,7 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * a slow function holds up only its own connector.
  *
  * <p>Delivery is "at least once", as in OCI: what was delivered is recorded after the target took it, and a batch the
- * target refuses is sent again before any other. An unfinished batch is only in memory, so a restart reads it again.
+ * target refuses is sent again before any other, until its items are older than the source's retention period. An
+ * unfinished batch is only in memory, so a restart reads it again.
  */
 @ApplicationScoped
 public class ConnectorRunner {
@@ -161,6 +162,9 @@ public class ConnectorRunner {
             requireEnabled((String) connector.getTarget().get("kind"));
             ConnectorTarget.Limits limits = target.limits(connector);
             run.readsLeft = MAX_READS_PER_STEP;
+            if (run.failures > 0) {
+                dropExpired(connector, run);
+            }
             boolean full = fill(connector, run, limits);
             while (full || isDue(run, limits)) {
                 if (!connectors.runs(connector.getId(), run.generation)) {
@@ -181,6 +185,31 @@ public class ConnectorRunner {
             LOG.warnv("Connector {0} ({1}) could not move its data, trying again in {2} s: {3}",
                     connector.getDisplayName(), connector.getId(), delay, e.getMessage());
         }
+    }
+
+    /**
+     * "If the move operation continues to fail beyond the source's retention period, then that batch of data isn't
+     * delivered." The position moves past what is dropped, unless newer items of the batch still have to be sent.
+     */
+    private void dropExpired(StoredServiceConnector connector, Run run) {
+        Instant retainedAfter = source.retainedAfter(connector);
+        int dropped = run.batch.size();
+        run.batch.removeIf(item -> !item.stored().isAfter(retainedAfter));
+        dropped -= run.batch.size();
+        while (!run.pending.isEmpty() && !run.pending.peek().stored().isAfter(retainedAfter)) {
+            Item item = run.pending.remove();
+            run.batched.put(item.position(), item.next());
+            dropped += item.json() == null ? 0 : 1;
+        }
+        if (dropped == 0) {
+            return;
+        }
+        run.batchBytes = run.batch.stream().mapToLong(item -> item.json().length + 1L).sum();
+        if (run.batch.isEmpty()) {
+            connectors.delivered(connector.getId(), run.generation, run.batched);
+        }
+        LOG.warnv("Connector {0} ({1}) dropped {2} items that it could not move within the retention period",
+                connector.getDisplayName(), connector.getId(), dropped);
     }
 
     /**

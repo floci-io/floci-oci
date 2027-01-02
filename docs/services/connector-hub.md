@@ -43,8 +43,10 @@ Connector Hub moves data between services: a connector reads a source and writes
   not forbid it and floci-oci does not refuse it. The same messages then go round, and the stream grows, until a
   connector of the loop is deactivated.
 - **At least once.** A batch that fails is sent again, after 2 seconds and then up to 60, before any later one. The
-  log shows a warning with the reason. After a restart in a persistent storage mode a connector goes on after the
-  last batch it delivered.
+  log shows a warning with the reason. Items that still fail after the
+  [retention period](https://docs.oracle.com/en-us/iaas/Content/connector-hub/overview.htm) of the source (24 hours
+  for logs, `retentionInHours` for a stream) are dropped with a warning, and the connector goes on with later ones.
+  After a restart in a persistent storage mode a connector goes on after the last batch it delivered.
 - **Updates.** A new source, task or target resets the connector as if it were new, as on OCI. A new name,
   description or tags do not. Deactivating keeps the place where it stopped.
 

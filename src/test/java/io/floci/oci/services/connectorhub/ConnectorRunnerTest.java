@@ -84,6 +84,7 @@ class ConnectorRunnerTest {
         streaming = mock(StreamingService.class);
         StoredStream one = new StoredStream();
         one.setPartitions(1);
+        one.setRetentionInHours(48);
         lenient().when(streaming.getStream(STREAM)).thenReturn(one);
         lenient().when(streaming.offsetAtTime(eq(STREAM), eq(0), any())).thenAnswer(call -> (long) stream.size());
         lenient().when(streaming.readPartition(eq(STREAM), eq(0), anyLong(), anyInt())).thenAnswer(call -> {
@@ -278,6 +279,40 @@ class ConnectorRunnerTest {
     }
 
     @Test
+    void aBatchThatFailsBeyondTheRetentionOfItsStreamIsDroppedForGood() {
+        String id = connectStream("TRIM_HORIZON", Map.of("batchSizeInNum", 1));
+        stream.addAll(List.of("a", "b"));
+        functionFails = true;
+        runner.poll();
+        pollAfter(Duration.ofHours(47));
+        assertEquals(Map.of(), connectors.get(id).getPositions());
+        functionFails = false;
+
+        pollAfter(Duration.ofHours(1));
+
+        assertEquals(List.of(), invocations);
+        assertEquals(Map.of("0", 2L), connectors.get(id).getPositions());
+        start(Runnable::run);
+        stream.add("c");
+        runner.poll();
+        assertEquals(List.of(List.of("c")), invocations);
+    }
+
+    @Test
+    void aRetentionShorterThanAStreamCanHaveDropsNothingEarly() {
+        streaming.getStream(STREAM).setRetentionInHours(0);
+        connectStream("TRIM_HORIZON", Map.of("batchSizeInNum", 1));
+        stream.add("a");
+        functionFails = true;
+        runner.poll();
+        functionFails = false;
+
+        pollAfter(Duration.ofHours(23));
+
+        assertEquals(List.of(List.of("a")), invocations);
+    }
+
+    @Test
     void aReadThatFailsHalfwayLosesNothing() {
         StoredStream two = new StoredStream();
         two.setPartitions(2);
@@ -391,6 +426,28 @@ class ConnectorRunnerTest {
         assertEquals(List.of("d"), invocations.getLast());
         assertEquals(4, invocations.size());
         assertTrue(connectors.get(id).getPositions().get(logId) > delivered);
+    }
+
+    /** The entries say they are two days old. What counts is when they were stored. */
+    @Test
+    void logEntriesThatFailFor24HoursAreDroppedAndLaterOnesMove() {
+        String logId = log();
+        syncClock();
+        connect(Map.of("kind", "logging", "logSources", List.of(Map.of("compartmentId", COMPARTMENT))),
+                Map.of("batchSizeInNum", 1), List.of());
+        syncClock();
+        put(logId, "a", "b");
+        syncClock();
+        functionFails = true;
+        runner.poll();
+        put(logId, "c");
+        pollAfter(Duration.ofHours(23));
+        assertEquals(List.of(), invocations);
+        functionFails = false;
+
+        pollAfter(Duration.ofHours(1).minusMillis(10));
+
+        assertEquals(List.of(List.of("c")), invocations);
     }
 
     /** Moves the clock to the real time, which stamps log entries, and lets that pass the clock's again. */

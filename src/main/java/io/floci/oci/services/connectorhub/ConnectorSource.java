@@ -17,8 +17,11 @@ import java.util.function.Predicate;
 /** Reads what a connector has not delivered yet from its stream or its logs. */
 final class ConnectorSource {
 
-    /** "The retention period for the Logging source in Connector Hub is 24 hours" (overview.htm). */
-    private static final Duration LOG_RETENTION = Duration.ofHours(24);
+    /**
+     * "The retention period for the Logging source in Connector Hub is 24 hours" (overview.htm), which is also the
+     * shortest one a stream can have.
+     */
+    private static final int LOG_RETENTION_HOURS = 24;
     /** How many items one read takes of each partition or log. */
     static final int READ = 1000;
 
@@ -27,11 +30,12 @@ final class ConnectorSource {
      *
      * @param position which of a connector's positions it moves: a stream partition or a log
      * @param next     that position once the item is delivered
+     * @param stored   when the source stored it, which its retention period counts from
      * @param json     the item as a target gets it, or null when a log filter leaves it out
      * @param key      its message key in base64, or null
      * @param value    its message value in base64
      */
-    record Item(String position, long next, Instant time, byte[] json, String key, String value) {
+    record Item(String position, long next, Instant time, Instant stored, byte[] json, String key, String value) {
     }
 
     private final StreamingService streaming;
@@ -53,6 +57,15 @@ final class ConnectorSource {
                 : readLogs(connector, positions);
     }
 
+    /** The start of the retention period of the source: 24 hours for logs, what the stream sets for a stream. */
+    Instant retainedAfter(StoredServiceConnector connector) {
+        int hours = "streaming".equals(connector.getSource().get("kind"))
+                ? Math.max(LOG_RETENTION_HOURS, streaming.getStream(
+                        (String) connector.getSource().get("streamId")).getRetentionInHours())
+                : LOG_RETENTION_HOURS;
+        return clock.instant().minus(Duration.ofHours(hours));
+    }
+
     private List<Item> readStream(StoredServiceConnector connector, Map<String, Long> positions) {
         String streamId = (String) connector.getSource().get("streamId");
         int partitions = streaming.getStream(streamId).getPartitions();
@@ -65,8 +78,9 @@ final class ConnectorSource {
                 positions.put(position, from);
             }
             for (Map<String, Object> message : streaming.readPartition(streamId, partition, from, READ)) {
+                Instant time = Instant.parse((String) message.get("timestamp"));
                 items.add(new Item(position, ((Number) message.get("offset")).longValue() + 1,
-                        Instant.parse((String) message.get("timestamp")), mapper.writeValueAsBytes(message),
+                        time, time, mapper.writeValueAsBytes(message),
                         (String) message.get("key"), (String) message.get("value")));
                 positions.put(position, items.getLast().next());
             }
@@ -94,7 +108,7 @@ final class ConnectorSource {
     private List<Item> readLogs(StoredServiceConnector connector, Map<String, Long> positions) {
         List<Predicate<Map<String, Object>>> filters = connector.getTasks().stream()
                 .map(task -> LoggingService.condition((String) task.get("condition"))).toList();
-        Instant retained = clock.instant().minus(LOG_RETENTION);
+        Instant retained = retainedAfter(connector);
         Instant created = Instant.parse(connector.getReadFrom());
         long start = nanos(created.isAfter(retained) ? created : retained);
         List<Item> items = new ArrayList<>();
@@ -117,11 +131,12 @@ final class ConnectorSource {
 
     private Item item(LoggingService.Ingested entry, long next, List<Predicate<Map<String, Object>>> filters) {
         Instant time = Instant.ofEpochMilli(((Number) entry.row().get("datetime")).longValue());
+        Instant stored = Instant.ofEpochSecond(0, entry.at());
         if (!filters.stream().allMatch(filter -> filter.test(entry.row()))) {
-            return new Item(entry.logId(), next, time, null, null, null);
+            return new Item(entry.logId(), next, time, stored, null, null, null);
         }
         byte[] json = mapper.writeValueAsBytes(entry.row().get("logContent"));
-        return new Item(entry.logId(), next, time, json, null, Base64.getEncoder().encodeToString(json));
+        return new Item(entry.logId(), next, time, stored, json, null, Base64.getEncoder().encodeToString(json));
     }
 
     private static long nanos(Instant instant) {
