@@ -14,6 +14,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ComputeAttachmentStorageTest {
 
@@ -35,9 +36,27 @@ class ComputeAttachmentStorageTest {
     void aVolumeAttachmentSurvivesARestart() throws IOException {
         StoredVolumeAttachment attachment = new StoredVolumeAttachment("attachment", "instance", "volume",
                 "compartment", "ad-1", "paravirtualized", "/dev/oracleoci/oraclevdb", null, false, false, false,
-                "/mnt/volume", "ATTACHED", "2026-12-29T10:00:00Z", null);
+                "/mnt/volume", "ATTACHED", "2026-12-29T10:00:00Z", null, true);
 
-        assertEquals(attachment, reloaded(VOLUMES, attachment));
+        StoredVolumeAttachment reloaded = reloaded(VOLUMES, attachment);
+        assertEquals(attachment, reloaded);
+        assertTrue(reloaded.volumeCreatedDuringLaunch());
+    }
+
+    @Test
+    void anOldVolumeAttachmentWithoutLaunchFlagLoadsAsFalse() throws IOException {
+        Path file = tempDir.resolve("old-volume-attachments.json");
+        Files.writeString(file, """
+                {"attachment": {"id": "attachment", "instanceId": "instance", "volumeId": "volume",
+                 "compartmentId": "compartment", "availabilityDomain": "ad-1", "attachmentType": "paravirtualized",
+                 "device": "/dev/oracleoci/oraclevdb", "displayName": null, "readOnly": false, "shareable": false,
+                 "pvEncryptionInTransitEnabled": false, "mountPath": "/mnt/oraclevdb", "lifecycleState": "ATTACHED",
+                 "timeCreated": "2026-12-29T10:00:00Z", "workRequestId": null}}
+                """);
+
+        StoredVolumeAttachment loaded = load(file, VOLUMES).get("attachment").orElseThrow();
+        assertFalse(loaded.volumeCreatedDuringLaunch());
+        assertEquals("volume", loaded.volumeId());
     }
 
     @Test

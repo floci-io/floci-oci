@@ -1253,9 +1253,37 @@ resource "oci_core_instance" "tf_instance" {
     hostname_label   = "tfcompat"
   }
 
+  launch_volume_attachments {
+    type         = "paravirtualized"
+    device       = "/dev/oracleoci/oraclevdc"
+    display_name = "tf-compat-launch-volume-attachment"
+
+    launch_create_volume_details {
+      volume_creation_type = "ATTRIBUTES"
+      size_in_gbs          = 50
+      display_name         = "tf-compat-launch-volume"
+    }
+  }
+
+  preserve_data_volumes_created_at_launch = false
+
   metadata = {
     ssh_authorized_keys = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHf1oCi6xaRyEY4sgbTVdgDkPVYvpOOUW4Ne4QGbVD5l tf-compat"
   }
+}
+
+data "oci_core_volume_attachments" "tf_launch_volume_attachments" {
+  compartment_id = var.tenancy_ocid
+  instance_id    = oci_core_instance.tf_instance.id
+
+  filter {
+    name   = "display_name"
+    values = ["tf-compat-launch-volume-attachment"]
+  }
+}
+
+output "launch_volume_created_during_launch" {
+  value = data.oci_core_volume_attachments.tf_launch_volume_attachments.volume_attachments[0].is_volume_created_during_launch
 }
 
 output "instance_state" {

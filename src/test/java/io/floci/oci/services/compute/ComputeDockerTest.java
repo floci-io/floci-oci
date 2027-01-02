@@ -579,6 +579,70 @@ class ComputeDockerTest {
     }
 
     @Test
+    @Order(85)
+    void launchCreatedVolumeIsMountedAtBootKeptOnTerminateAndReadByASecondInstance() throws Exception {
+        String imageId = given().queryParam("compartmentId", compartment)
+                .queryParam("operatingSystem", "Oracle Linux").queryParam("operatingSystemVersion", "9")
+            .when().get("/20160918/images").then().statusCode(200).extract().path("[0].id");
+
+        Map<String, Object> firstDetails = new HashMap<>();
+        firstDetails.put("compartmentId", compartment);
+        firstDetails.put("availabilityDomain", AD);
+        firstDetails.put("displayName", "compute-docker-launch-vol-1");
+        firstDetails.put("shape", "VM.Standard.E4.Flex");
+        firstDetails.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        firstDetails.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        firstDetails.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        firstDetails.put("launchVolumeAttachments", List.of(Map.of(
+                "type", "paravirtualized",
+                "displayName", "docker-launch-created",
+                "launchCreateVolumeDetails", Map.of(
+                        "volumeCreationType", "ATTRIBUTES",
+                        "sizeInGBs", 50,
+                        "displayName", "docker-launch-data"))));
+
+        instanceId = given().contentType("application/json").body(firstDetails)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+
+        Response attachments = given().queryParam("compartmentId", compartment).queryParam("instanceId", instanceId)
+            .when().get("/20160918/volumeAttachments").then().statusCode(200).extract().response();
+        String launchVolumeId = attachments.path("[0].volumeId");
+        assertEquals("ATTACHED", attachments.path("[0].lifecycleState"));
+        assertEquals(Boolean.TRUE, attachments.path("[0].isVolumeCreatedDuringLaunch"));
+
+        docker("exec", container(), "sh", "-c", "echo launch-persisted > /mnt/oraclevdb/marker");
+
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+        given().when().get("/20160918/volumes/" + launchVolumeId)
+            .then().statusCode(200).body("lifecycleState", equalTo("AVAILABLE"));
+
+        Map<String, Object> secondDetails = new HashMap<>();
+        secondDetails.put("compartmentId", compartment);
+        secondDetails.put("availabilityDomain", AD);
+        secondDetails.put("displayName", "compute-docker-launch-vol-2");
+        secondDetails.put("shape", "VM.Standard.E4.Flex");
+        secondDetails.put("shapeConfig", Map.of("ocpus", 1, "memoryInGBs", 2));
+        secondDetails.put("sourceDetails", Map.of("sourceType", "image", "imageId", imageId));
+        secondDetails.put("createVnicDetails", Map.of("subnetId", network.subnetId()));
+        secondDetails.put("launchVolumeAttachments", List.of(Map.of(
+                "type", "paravirtualized",
+                "displayName", "docker-launch-reattach",
+                "volumeId", launchVolumeId)));
+
+        instanceId = given().contentType("application/json").body(secondDetails)
+            .when().post("/20160918/instances").then().statusCode(200).extract().path("id");
+        awaitState("RUNNING", 600);
+
+        String content = docker("exec", container(), "cat", "/mnt/oraclevdb/marker").trim();
+        assertEquals("launch-persisted", content);
+
+        given().when().delete("/20160918/instances/" + instanceId).then().statusCode(204);
+        awaitState("TERMINATED", 120);
+    }
+
+    @Test
     @Order(100)
     void cleanUp() throws Exception {
         for (String id : docker("ps", "-aq", "--filter", "label=io.floci.service=compute").lines().toList()) {

@@ -363,4 +363,68 @@ class ComputeVolumeRestIntegrationTest {
             .then().statusCode(400).body("code", equalTo("InvalidParameter"))
                 .body("message", equalTo("availabilityDomain of volume replica is invalid or incorrectly formatted."));
     }
+
+    @Test
+    void launchWithCreatedAndExistingVolumesListsBothAndTerminatesWithPreserveFlag() {
+        String existingVolumeId = createVolume("it-launch-existing");
+        String secondCompartment = TestCompartments.create("itlaunchvol");
+
+        Map<String, Object> badCompartment = launchDetails(Map.of("sourceType", "image", "imageId", imageId));
+        badCompartment.put("launchVolumeAttachments", List.of(Map.of(
+                "type", "paravirtualized",
+                "launchCreateVolumeDetails", Map.of(
+                        "volumeCreationType", "ATTRIBUTES",
+                        "sizeInGBs", 50,
+                        "compartmentId", "ocid1.compartment.oc1..doesnotexist"))));
+        given().contentType("application/json").body(badCompartment)
+            .when().post("/20160918/instances")
+            .then().statusCode(400).body("code", equalTo("RelatedResourceNotAuthorizedOrNotFound"));
+
+        Map<String, Object> details = launchDetails(Map.of("sourceType", "image", "imageId", imageId));
+        details.put("launchVolumeAttachments", List.of(
+                Map.of("type", "paravirtualized", "displayName", "it-launch-created-att",
+                        "launchCreateVolumeDetails", Map.of(
+                                "volumeCreationType", "ATTRIBUTES",
+                                "sizeInGBs", 60,
+                                "compartmentId", secondCompartment,
+                                "displayName", "it-launch-created")),
+                Map.of("type", "paravirtualized", "displayName", "it-launch-existing-att",
+                        "volumeId", existingVolumeId)));
+
+        String instanceId = given().contentType("application/json").body(details)
+            .when().post("/20160918/instances")
+            .then().statusCode(200).body("lifecycleState", equalTo("RUNNING")).extract().path("id");
+
+        Response listed = given().queryParam("compartmentId", compartment).queryParam("instanceId", instanceId)
+            .when().get("/20160918/volumeAttachments")
+            .then()
+                .statusCode(200)
+                .body("$", hasSize(2))
+                .body("lifecycleState", everyItem(equalTo("ATTACHED")))
+                .extract().response();
+
+        String createdVolumeId = listed.path("find { it.displayName == 'it-launch-created-att' }.volumeId");
+        assertThat(listed.path("find { it.displayName == 'it-launch-created-att' }.isVolumeCreatedDuringLaunch"),
+                equalTo(true));
+        assertThat(listed.path("find { it.displayName == 'it-launch-existing-att' }.isVolumeCreatedDuringLaunch"),
+                equalTo(false));
+        assertThat(listed.path("find { it.displayName == 'it-launch-existing-att' }.volumeId"),
+                equalTo(existingVolumeId));
+
+        given().when().get("/20160918/volumes/" + createdVolumeId)
+            .then().statusCode(200)
+                .body("compartmentId", equalTo(secondCompartment))
+                .body("sizeInGBs", equalTo(60))
+                .body("displayName", equalTo("it-launch-created"))
+                .body("lifecycleState", equalTo("AVAILABLE"));
+
+        given().queryParam("preserveDataVolumesCreatedAtLaunch", false)
+            .when().delete("/20160918/instances/" + instanceId)
+            .then().statusCode(204).header("opc-work-request-id", notNullValue());
+
+        given().when().get("/20160918/volumes/" + createdVolumeId)
+            .then().statusCode(200).body("lifecycleState", equalTo("TERMINATED"));
+        given().when().get("/20160918/volumes/" + existingVolumeId)
+            .then().statusCode(200).body("lifecycleState", equalTo("AVAILABLE"));
+    }
 }

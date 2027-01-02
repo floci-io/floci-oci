@@ -17,16 +17,23 @@ import io.floci.oci.services.compute.model.StoredVnicAttachment;
 import io.floci.oci.services.compute.model.StoredVolume;
 import io.floci.oci.services.compute.model.StoredVolumeAttachment;
 import io.floci.oci.testing.MutableClock;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -50,16 +57,16 @@ class ComputeVolumeServiceTest {
     private final List<OciEvents.Event> events = new ArrayList<>();
     private EmulatorConfig config;
     private WorkRequestService workRequests;
+    private NetworkReferences network;
     private ComputeInstanceManager manager;
     private ComputeService mock;
     private ComputeService real;
-    // Shared by both services, so a test can make state in mock mode and recover it in real mode.
-    private final InMemoryStorage<String, StoredInstance> instances = new InMemoryStorage<>();
+    private final FailingSaves<StoredInstance> instances = new FailingSaves<>();
     private final InMemoryStorage<String, StoredVnicAttachment> vnicAttachments = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredBootVolume> bootVolumes = new InMemoryStorage<>();
     private final InMemoryStorage<String, StoredBootVolumeAttachment> bootVolumeAttachments = new InMemoryStorage<>();
     private final FailingSaves<StoredVolume> volumes = new FailingSaves<>();
-    private final InMemoryStorage<String, StoredVolumeAttachment> volumeAttachments = new InMemoryStorage<>();
+    private final FailingSaves<StoredVolumeAttachment> volumeAttachments = new FailingSaves<>();
     private final FailingSaves<StoredBlockVolumeReplica> replicas = new FailingSaves<>();
     // The region requests address; a test switches it to read a replica where it lives.
     private String region = "us-ashburn-1";
@@ -74,7 +81,7 @@ class ComputeVolumeServiceTest {
         lenient().when(config.services().compute().mock()).thenReturn(false);
         lenient().when(config.services().compute().terminatedRetentionSeconds()).thenReturn(3600L);
         workRequests = new WorkRequestService(new InMemoryStorage<>(), config);
-        NetworkReferences network = mock(NetworkReferences.class);
+        network = mock(NetworkReferences.class);
         lenient().when(network.attachVnic(any())).thenReturn("ocid1.vnic.oc1.iad.unittestvnic");
         manager = mock(ComputeInstanceManager.class);
         lenient().when(manager.start(any(), any(), anyMap(), anyList()))
@@ -460,10 +467,10 @@ class ComputeVolumeServiceTest {
         // floci-oci stopped after the new container started (mounts recorded) and before the settle.
         volumeAttachments.put("va-attaching", new StoredVolumeAttachment("va-attaching", instance.getId(), attaching,
                 COMPARTMENT, AD, "paravirtualized", "/dev/oracleoci/oraclevdb", null, false, false, false,
-                "/mnt/oraclevdb", "ATTACHING", "2026-12-01T10:00:00Z", attachWorkRequest));
+                "/mnt/oraclevdb", "ATTACHING", "2026-12-01T10:00:00Z", attachWorkRequest, false));
         volumeAttachments.put("va-detaching", new StoredVolumeAttachment("va-detaching", instance.getId(), detaching,
                 COMPARTMENT, AD, "paravirtualized", "/dev/oracleoci/oraclevdc", null, false, false, false,
-                "/mnt/oraclevdc", "DETACHING", "2026-12-01T10:00:00Z", detachWorkRequest));
+                "/mnt/oraclevdc", "DETACHING", "2026-12-01T10:00:00Z", detachWorkRequest, false));
         StoredInstance stored = real.get(instance.getId());
         stored.setMountedAttachmentIds(new ArrayList<>(List.of("va-attaching")));
         instances.put(stored.getId(), stored);
@@ -1054,14 +1061,532 @@ class ComputeVolumeServiceTest {
         return listed.stream().map(StoredBlockVolumeReplica::displayName).toList();
     }
 
+    private static Map<String, Object> launchCreateEntry(long sizeInGBs) {
+        Map<String, Object> create = new HashMap<>();
+        create.put("volumeCreationType", "ATTRIBUTES");
+        create.put("sizeInGBs", sizeInGBs);
+        Map<String, Object> entry = new HashMap<>();
+        entry.put("type", "paravirtualized");
+        entry.put("launchCreateVolumeDetails", create);
+        return entry;
+    }
+
+    private static Map<String, Object> launchVolumeEntry(String volumeId) {
+        Map<String, Object> entry = new HashMap<>();
+        entry.put("type", "paravirtualized");
+        entry.put("volumeId", volumeId);
+        return entry;
+    }
+
+    private ComputeService asyncReal(Executor executor) {
+        return new ComputeService(instances, vnicAttachments, bootVolumes, bootVolumeAttachments, volumes,
+                volumeAttachments, new InMemoryStorage<>(), config, null, workRequests,
+                manager, OciContext.fromConfig(config), network, vnicId -> "10.0.1.2",
+                ad -> regionOf(ad).filter(r -> r.equals(region)).isPresent(), replicas,
+                ad -> resolver.apply(ad), (tenancy, r, task) -> task.run(),
+                new MutableClock(), executor, events::add);
+    }
+
+    @Test
+    void launchCreatesAndAttachesExistingVolumesTogether() {
+        String otherCompartment = "ocid1.compartment.oc1..other";
+        StoredVolume existing = mock.createVolume(volumeDetails());
+        events.clear();
+
+        Map<String, Object> createDetails = new HashMap<>();
+        createDetails.put("volumeCreationType", "ATTRIBUTES");
+        createDetails.put("sizeInGBs", 80);
+        createDetails.put("compartmentId", otherCompartment);
+        createDetails.put("displayName", "created-at-launch");
+        createDetails.put("kmsKeyId", "ocid1.key.oc1.iad.k1");
+        createDetails.put("vpusPerGB", 20);
+        Map<String, Object> createdEntry = new HashMap<>();
+        createdEntry.put("type", "service_determined");
+        createdEntry.put("displayName", "attach-created");
+        createdEntry.put("isReadOnly", false);
+        createdEntry.put("isShareable", true);
+        createdEntry.put("isPvEncryptionInTransitEnabled", true);
+        createdEntry.put("launchCreateVolumeDetails", createDetails);
+
+        Map<String, Object> existingEntry = launchVolumeEntry(existing.getId());
+        existingEntry.put("type", "iscsi");
+        existingEntry.put("displayName", "attach-existing");
+        existingEntry.put("isReadOnly", true);
+
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(createdEntry, existingEntry));
+
+        StoredInstance instance = mock.launch(details).instance();
+        List<StoredVolumeAttachment> attachments = mock.listVolumeAttachments(COMPARTMENT, AD, instance.getId(), null);
+        assertEquals(2, attachments.size());
+
+        StoredVolumeAttachment createdAtt = attachments.stream()
+                .filter(a -> "attach-created".equals(a.displayName())).findFirst().orElseThrow();
+        StoredVolumeAttachment existingAtt = attachments.stream()
+                .filter(a -> "attach-existing".equals(a.displayName())).findFirst().orElseThrow();
+
+        assertEquals("paravirtualized", createdAtt.attachmentType());
+        assertEquals("ATTACHED", createdAtt.lifecycleState());
+        assertNull(createdAtt.workRequestId());
+        assertTrue(createdAtt.volumeCreatedDuringLaunch());
+        assertTrue(createdAtt.shareable());
+        assertFalse(createdAtt.readOnly());
+        assertTrue(createdAtt.pvEncryptionInTransitEnabled());
+        assertEquals(COMPARTMENT, createdAtt.compartmentId());
+        assertEquals(true, ComputeController.volumeAttachmentWire(createdAtt).get("isVolumeCreatedDuringLaunch"));
+
+        StoredVolume createdVolume = mock.getVolume(createdAtt.volumeId());
+        assertEquals(otherCompartment, createdVolume.getCompartmentId());
+        assertEquals(AD, createdVolume.getAvailabilityDomain());
+        assertEquals("created-at-launch", createdVolume.getDisplayName());
+        assertEquals(80L, createdVolume.getSizeInGBs());
+        assertEquals(20L, createdVolume.getVpusPerGB());
+        assertEquals("ocid1.key.oc1.iad.k1", createdVolume.getKmsKeyId());
+        assertEquals("AVAILABLE", createdVolume.getLifecycleState());
+
+        assertEquals("iscsi", existingAtt.attachmentType());
+        assertEquals(existing.getId(), existingAtt.volumeId());
+        assertEquals("ATTACHED", existingAtt.lifecycleState());
+        assertNull(existingAtt.workRequestId());
+        assertFalse(existingAtt.volumeCreatedDuringLaunch());
+        assertTrue(existingAtt.readOnly());
+        assertEquals(false, ComputeController.volumeAttachmentWire(existingAtt).get("isVolumeCreatedDuringLaunch"));
+
+        assertEquals(List.of("blockvolumes.createvolume.begin", "blockvolumes.createvolume.end",
+                "computeapi.launchinstance.begin", "computeapi.launchinstance.end"), emitted());
+
+        mock.detachVolume(createdAtt.id(), null);
+        StoredVolumeAttachment reattached = mock.attachVolume(attach(instance.getId(), createdVolume.getId())).attachment();
+        assertFalse(reattached.volumeCreatedDuringLaunch());
+        assertEquals(false, ComputeController.volumeAttachmentWire(reattached).get("isVolumeCreatedDuringLaunch"));
+    }
+
+    @Test
+    void launchCreateVolumeDefaultsCompartmentNameAndVpusFromInstanceAndCreateVolume() {
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(launchCreateEntry(60)));
+
+        StoredInstance instance = mock.launch(details).instance();
+        StoredVolumeAttachment attachment = mock.listVolumeAttachments(COMPARTMENT, AD, instance.getId(), null).get(0);
+        StoredVolume volume = mock.getVolume(attachment.volumeId());
+
+        assertEquals(COMPARTMENT, volume.getCompartmentId());
+        assertEquals(AD, volume.getAvailabilityDomain());
+        assertEquals(60L, volume.getSizeInGBs());
+        assertEquals(10L, volume.getVpusPerGB());
+        assertTrue(volume.getDisplayName().startsWith("volume"));
+    }
+
+    @Test
+    void launchAssignsAutoDevicesAroundExplicitlyNamedDevices() {
+        Map<String, Object> first = launchCreateEntry(50);
+        first.put("displayName", "auto-1");
+        Map<String, Object> second = launchCreateEntry(50);
+        second.put("displayName", "named-b");
+        second.put("device", "/dev/oracleoci/oraclevdb");
+        Map<String, Object> third = launchCreateEntry(50);
+        third.put("displayName", "auto-2");
+        Map<String, Object> fourth = launchCreateEntry(50);
+        fourth.put("displayName", "named-d");
+        fourth.put("device", "/dev/oracleoci/oraclevdd");
+
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(first, second, third, fourth));
+
+        StoredInstance instance = mock.launch(details).instance();
+        Map<String, String> byName = new HashMap<>();
+        for (StoredVolumeAttachment att : mock.listVolumeAttachments(COMPARTMENT, AD, instance.getId(), null)) {
+            byName.put(att.displayName(), att.device());
+        }
+
+        assertEquals("/dev/oracleoci/oraclevdc", byName.get("auto-1"));
+        assertEquals("/dev/oracleoci/oraclevdb", byName.get("named-b"));
+        assertEquals("/dev/oracleoci/oraclevde", byName.get("auto-2"));
+        assertEquals("/dev/oracleoci/oraclevdd", byName.get("named-d"));
+    }
+
+    @Test
+    void launchRefusalsValidateEverythingBeforeCreatingAnything() {
+        StoredVolume existing = mock.createVolume(volumeDetails());
+        Map<String, Object> farDetails = volumeDetails();
+        farDetails.put("availabilityDomain", AD2);
+        StoredVolume otherAd = mock.createVolume(farDetails);
+        StoredVolume provisioning = mock.createVolume(volumeDetails());
+        provisioning.setLifecycleState("PROVISIONING");
+        volumes.put(provisioning.getId(), provisioning);
+
+        StoredInstance holder = mock.launch(launchDetails()).instance();
+        StoredVolume busy = mock.createVolume(volumeDetails());
+        mock.attachVolume(attach(holder.getId(), busy.getId()));
+
+        int instancesBefore = instances.scan(k -> true).size();
+        int vnicsBefore = vnicAttachments.scan(k -> true).size();
+        int bootVolumesBefore = bootVolumes.scan(k -> true).size();
+        int volumesBefore = volumes.scan(k -> true).size();
+        int attachmentsBefore = volumeAttachments.scan(k -> true).size();
+        clearInvocations(network);
+
+        Map<String, Object> notAList = launchDetails();
+        notAList.put("launchVolumeAttachments", "bad");
+        refused(400, "InvalidParameter", () -> mock.launch(notAList));
+
+        Map<String, Object> both = launchCreateEntry(50);
+        both.put("volumeId", existing.getId());
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), both));
+
+        Map<String, Object> neither = new HashMap<>();
+        neither.put("type", "paravirtualized");
+        assertLaunchRefused(400, "MissingParameter", List.of(launchCreateEntry(50), neither));
+
+        Map<String, Object> badType = launchCreateEntry(50);
+        badType.put("type", "usb");
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), badType));
+
+        Map<String, Object> nvme = launchCreateEntry(50);
+        nvme.put("type", "nvme");
+        assertLaunchRefused(501, "MethodNotImplemented", List.of(launchCreateEntry(50), nvme));
+
+        Map<String, Object> badCreationType = launchCreateEntry(50);
+        ((Map<String, Object>) badCreationType.get("launchCreateVolumeDetails")).put("volumeCreationType", "SNAPSHOT");
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), badCreationType));
+
+        Map<String, Object> noSize = launchCreateEntry(50);
+        ((Map<String, Object>) noSize.get("launchCreateVolumeDetails")).remove("sizeInGBs");
+        assertLaunchRefused(400, "MissingParameter", List.of(launchCreateEntry(50), noSize));
+
+        Map<String, Object> tinySize = launchCreateEntry(10);
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), tinySize));
+
+        Map<String, Object> badVpus = launchCreateEntry(50);
+        ((Map<String, Object>) badVpus.get("launchCreateVolumeDetails")).put("vpusPerGB", 15);
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), badVpus));
+
+        assertLaunchRefused(400, "RelatedResourceNotAuthorizedOrNotFound",
+                List.of(launchCreateEntry(50), launchVolumeEntry("ocid1.volume.oc1.iad.missing")));
+
+        assertLaunchRefused(400, "InvalidParameter",
+                List.of(launchCreateEntry(50), launchVolumeEntry(otherAd.getId())));
+
+        assertLaunchRefused(409, "IncorrectState",
+                List.of(launchCreateEntry(50), launchVolumeEntry(provisioning.getId())));
+
+        assertLaunchRefused(409, "Conflict",
+                List.of(launchCreateEntry(50), launchVolumeEntry(busy.getId())));
+
+        Map<String, Object> shareableOnBusy = launchVolumeEntry(busy.getId());
+        shareableOnBusy.put("isShareable", true);
+        assertLaunchRefused(409, "Conflict", List.of(launchCreateEntry(50), shareableOnBusy));
+
+        assertLaunchRefused(409, "Conflict",
+                List.of(launchVolumeEntry(existing.getId()), launchVolumeEntry(existing.getId())));
+
+        Map<String, Object> firstShareable = launchVolumeEntry(existing.getId());
+        firstShareable.put("isShareable", true);
+        assertLaunchRefused(409, "Conflict",
+                List.of(firstShareable, launchVolumeEntry(existing.getId())));
+
+        Map<String, Object> badDevice = launchCreateEntry(50);
+        badDevice.put("device", "/dev/sdb");
+        assertLaunchRefused(400, "InvalidParameter", List.of(launchCreateEntry(50), badDevice));
+
+        Map<String, Object> dup1 = launchCreateEntry(50);
+        dup1.put("device", "/dev/oracleoci/oraclevdb");
+        Map<String, Object> dup2 = launchCreateEntry(50);
+        dup2.put("device", "/dev/oracleoci/oraclevdb");
+        assertLaunchRefused(409, "Conflict", List.of(dup1, dup2));
+
+        assertEquals(instancesBefore, instances.scan(k -> true).size());
+        assertEquals(vnicsBefore, vnicAttachments.scan(k -> true).size());
+        assertEquals(bootVolumesBefore, bootVolumes.scan(k -> true).size());
+        assertEquals(volumesBefore, volumes.scan(k -> true).size());
+        assertEquals(attachmentsBefore, volumeAttachments.scan(k -> true).size());
+        verify(network, never()).attachVnic(any());
+
+        Map<String, Object> secondShareable = launchVolumeEntry(existing.getId());
+        secondShareable.put("isShareable", true);
+        Map<String, Object> bothShareable = launchDetails();
+        bothShareable.put("launchVolumeAttachments", List.of(firstShareable, secondShareable));
+        StoredInstance launched = mock.launch(bothShareable).instance();
+        assertEquals(2, mock.listVolumeAttachments(COMPARTMENT, AD, launched.getId(), null).size());
+    }
+
+    private void assertLaunchRefused(int status, String code, List<Map<String, Object>> attachments) {
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", attachments);
+        refused(status, code, () -> mock.launch(details));
+    }
+
+    @Test
+    void launchUndoesEarlierCreationsWhenALaterSaveFails() {
+        volumes.failOnCall = 2;
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(launchCreateEntry(50), launchCreateEntry(60)));
+
+        assertThrows(StorageException.class, () -> mock.launch(details));
+        volumes.failOnCall = 0;
+
+        verify(network).detachVnic("ocid1.vnic.oc1.iad.unittestvnic");
+        assertEquals(List.of(), instances.scan(k -> true));
+        assertEquals(List.of(), vnicAttachments.scan(k -> true));
+        assertEquals(List.of(), bootVolumes.scan(k -> true));
+        assertEquals(List.of(), bootVolumeAttachments.scan(k -> true));
+        assertEquals(List.of(), volumes.scan(k -> true));
+        assertEquals(List.of(), volumeAttachments.scan(k -> true));
+
+        clearInvocations(network);
+        instances.failing = true;
+        assertThrows(StorageException.class, () -> mock.launch(details));
+        instances.failing = false;
+
+        verify(network).detachVnic("ocid1.vnic.oc1.iad.unittestvnic");
+        assertEquals(List.of(), instances.scan(k -> true));
+        assertEquals(List.of(), vnicAttachments.scan(k -> true));
+        assertEquals(List.of(), bootVolumes.scan(k -> true));
+        assertEquals(List.of(), bootVolumeAttachments.scan(k -> true));
+        assertEquals(List.of(), volumes.scan(k -> true));
+        assertEquals(List.of(), volumeAttachments.scan(k -> true));
+    }
+
+    @Test
+    void realLaunchMountsLaunchVolumesOnTheFirstContainerOnceAndSettlesAttachingToAttached() throws Exception {
+        StoredVolume existing = real.createVolume(volumeDetails());
+        events.clear();
+
+        CountDownLatch enteredStart = new CountDownLatch(1);
+        CountDownLatch finishStart = new CountDownLatch(1);
+        when(manager.start(any(), any(), anyMap(), anyList())).thenAnswer(call -> {
+            enteredStart.countDown();
+            assertTrue(finishStart.await(5, TimeUnit.SECONDS));
+            return new ComputeInstanceManager.Started("172.18.0.9", 12200);
+        });
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            ComputeService async = asyncReal(executor);
+            Map<String, Object> createdEntry = launchCreateEntry(70);
+            createdEntry.put("displayName", "created");
+            createdEntry.put("device", "/dev/oracleoci/oraclevdb");
+            Map<String, Object> existingEntry = launchVolumeEntry(existing.getId());
+            existingEntry.put("displayName", "existing");
+            existingEntry.put("device", "/dev/oracleoci/oraclevdc");
+            existingEntry.put("isReadOnly", true);
+
+            Map<String, Object> details = launchDetails();
+            details.put("launchVolumeAttachments", List.of(createdEntry, existingEntry));
+
+            ComputeService.Changed launched = async.launch(details);
+            String instanceId = launched.instance().getId();
+            assertEquals("PROVISIONING", launched.instance().getLifecycleState());
+
+            List<StoredVolumeAttachment> immediate = async.listVolumeAttachments(COMPARTMENT, AD, instanceId, null);
+            assertEquals(2, immediate.size());
+            assertTrue(immediate.stream().allMatch(a -> "ATTACHING".equals(a.lifecycleState())));
+            assertTrue(immediate.stream().allMatch(a -> a.workRequestId() == null));
+
+            assertTrue(enteredStart.await(5, TimeUnit.SECONDS));
+            finishStart.countDown();
+
+            Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> "RUNNING".equals(async.get(instanceId).getLifecycleState()));
+
+            List<StoredVolumeAttachment> settled = async.listVolumeAttachments(COMPARTMENT, AD, instanceId, null);
+            assertTrue(settled.stream().allMatch(a -> "ATTACHED".equals(a.lifecycleState())));
+            StoredVolumeAttachment createdAtt = settled.stream()
+                    .filter(a -> "created".equals(a.displayName())).findFirst().orElseThrow();
+            assertTrue(createdAtt.volumeCreatedDuringLaunch());
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<ComputeInstanceManager.VolumeMount>> mounts = ArgumentCaptor.forClass(List.class);
+            verify(manager, times(1)).start(any(), any(), anyMap(), mounts.capture());
+            verify(manager, never()).commitBootVolume(any());
+            assertEquals(List.of(
+                    new ComputeInstanceManager.VolumeMount(createdAtt.volumeId(), "/mnt/oraclevdb", false),
+                    new ComputeInstanceManager.VolumeMount(existing.getId(), "/mnt/oraclevdc", true)),
+                    mounts.getValue());
+            assertEquals(2, async.get(instanceId).getMountedAttachmentIds().size());
+            assertFalse(emitted().contains("computeapi.attachvolume.end"));
+        } finally {
+            finishStart.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void aFailedRealLaunchDetachesLaunchVolumesAndLeavesThemFreeToAttachAndDelete() {
+        StoredVolume existing = real.createVolume(volumeDetails());
+        when(manager.start(any(), any(), anyMap(), anyList())).thenThrow(new IllegalStateException("start failed"));
+
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(launchCreateEntry(50), launchVolumeEntry(existing.getId())));
+
+        StoredInstance failed = real.launch(details).instance();
+        List<StoredVolumeAttachment> attachments = real.listVolumeAttachments(COMPARTMENT, AD, failed.getId(), null);
+        assertEquals("TERMINATED", real.get(failed.getId()).getLifecycleState());
+        assertEquals(2, attachments.size());
+        assertTrue(attachments.stream().allMatch(a -> "DETACHED".equals(a.lifecycleState())));
+
+        String createdVolumeId = attachments.stream()
+                .filter(StoredVolumeAttachment::volumeCreatedDuringLaunch).findFirst().orElseThrow().volumeId();
+        assertEquals("AVAILABLE", real.getVolume(createdVolumeId).getLifecycleState());
+        assertEquals("AVAILABLE", real.getVolume(existing.getId()).getLifecycleState());
+
+        reset(manager);
+        when(manager.start(any(), any(), anyMap(), anyList()))
+                .thenReturn(new ComputeInstanceManager.Started("172.18.0.9", 12200));
+        StoredInstance second = real.launch(launchDetails()).instance();
+        real.attachVolume(attach(second.getId(), existing.getId()));
+        real.deleteVolume(createdVolumeId, null);
+        assertEquals("TERMINATED", real.getVolume(createdVolumeId).getLifecycleState());
+    }
+
+    @Test
+    void restartWhileLaunchingSettlesLaunchAttachmentsAndFreesTheVolumes() {
+        StoredVolume existing = real.createVolume(volumeDetails());
+        ComputeService stalled = asyncReal(task -> { });
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(launchCreateEntry(50), launchVolumeEntry(existing.getId())));
+
+        ComputeService.Changed launched = stalled.launch(details);
+        String instanceId = launched.instance().getId();
+        List<StoredVolumeAttachment> before = stalled.listVolumeAttachments(COMPARTMENT, AD, instanceId, null);
+        assertTrue(before.stream().allMatch(a -> "ATTACHING".equals(a.lifecycleState())));
+
+        real.restartPersisted();
+
+        assertEquals("TERMINATED", real.get(instanceId).getLifecycleState());
+        assertEquals("FAILED", workRequests.get(ComputeService.WR_SERVICE, launched.workRequestId()).getStatus());
+        List<StoredVolumeAttachment> after = real.listVolumeAttachments(COMPARTMENT, AD, instanceId, null);
+        assertTrue(after.stream().allMatch(a -> "DETACHED".equals(a.lifecycleState())));
+
+        String createdVolumeId = after.stream()
+                .filter(StoredVolumeAttachment::volumeCreatedDuringLaunch).findFirst().orElseThrow().volumeId();
+        assertEquals("AVAILABLE", real.getVolume(createdVolumeId).getLifecycleState());
+        real.deleteVolume(createdVolumeId, null);
+        assertEquals("TERMINATED", real.getVolume(createdVolumeId).getLifecycleState());
+    }
+
+    @Test
+    void terminatePreservesLaunchCreatedVolumesByDefaultAndWithTrueAndDeletesWithFalse() {
+        StoredVolume existing = mock.createVolume(volumeDetails());
+        Map<String, Object> launchKeepDefault = launchDetails();
+        launchKeepDefault.put("launchVolumeAttachments", List.of(launchCreateEntry(50)));
+        StoredInstance instDefault = mock.launch(launchKeepDefault).instance();
+        String volDefault = mock.listVolumeAttachments(COMPARTMENT, AD, instDefault.getId(), null).get(0).volumeId();
+
+        mock.terminate(instDefault.getId(), null, false, null);
+        assertEquals("AVAILABLE", mock.getVolume(volDefault).getLifecycleState());
+
+        Map<String, Object> launchKeepTrue = launchDetails();
+        launchKeepTrue.put("launchVolumeAttachments", List.of(launchCreateEntry(50)));
+        StoredInstance instTrue = mock.launch(launchKeepTrue).instance();
+        String volTrue = mock.listVolumeAttachments(COMPARTMENT, AD, instTrue.getId(), null).get(0).volumeId();
+
+        mock.terminate(instTrue.getId(), null, false, true);
+        assertEquals("AVAILABLE", mock.getVolume(volTrue).getLifecycleState());
+
+        Map<String, Object> launchDelete = launchDetails();
+        Map<String, Object> createdKeptDetached = launchCreateEntry(50);
+        createdKeptDetached.put("displayName", "detached-first");
+        Map<String, Object> createdReattached = launchCreateEntry(50);
+        createdReattached.put("displayName", "reattached");
+        Map<String, Object> createdDeleted = launchCreateEntry(50);
+        createdDeleted.put("displayName", "to-delete");
+        launchDelete.put("launchVolumeAttachments", List.of(
+                createdDeleted, createdKeptDetached, createdReattached, launchVolumeEntry(existing.getId())));
+        StoredInstance instFalse = mock.launch(launchDelete).instance();
+        StoredVolume laterAttached = mock.createVolume(volumeDetails());
+        mock.attachVolume(attach(instFalse.getId(), laterAttached.getId()));
+
+        List<StoredVolumeAttachment> atts = mock.listVolumeAttachments(COMPARTMENT, AD, instFalse.getId(), null);
+        StoredVolumeAttachment toDeleteAtt = atts.stream()
+                .filter(a -> "to-delete".equals(a.displayName())).findFirst().orElseThrow();
+        StoredVolumeAttachment detachedFirstAtt = atts.stream()
+                .filter(a -> "detached-first".equals(a.displayName())).findFirst().orElseThrow();
+        StoredVolumeAttachment reattachedAtt = atts.stream()
+                .filter(a -> "reattached".equals(a.displayName())).findFirst().orElseThrow();
+
+        mock.detachVolume(detachedFirstAtt.id(), null);
+        mock.detachVolume(reattachedAtt.id(), null);
+        mock.attachVolume(attach(instFalse.getId(), reattachedAtt.volumeId()));
+        events.clear();
+
+        mock.terminate(instFalse.getId(), null, false, false);
+
+        assertEquals("TERMINATED", mock.getVolume(toDeleteAtt.volumeId()).getLifecycleState());
+        assertEquals("AVAILABLE", mock.getVolume(detachedFirstAtt.volumeId()).getLifecycleState());
+        assertEquals("AVAILABLE", mock.getVolume(reattachedAtt.volumeId()).getLifecycleState());
+        assertEquals("AVAILABLE", mock.getVolume(existing.getId()).getLifecycleState());
+        assertEquals("AVAILABLE", mock.getVolume(laterAttached.getId()).getLifecycleState());
+        assertEquals(List.of("computeapi.terminateinstance.begin", "blockvolumes.deletevolume.begin",
+                "blockvolumes.deletevolume.end", "computeapi.terminateinstance.end"), emitted());
+    }
+
+    @Test
+    void realTerminateDeletesCreatedDataVolumeOnlyAfterRemovingContainerAndSurvivesRestart() {
+        StoredVolume existing = real.createVolume(volumeDetails());
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(launchCreateEntry(50), launchVolumeEntry(existing.getId())));
+        StoredInstance instance = real.launch(details).instance();
+        String createdVol = real.listVolumeAttachments(COMPARTMENT, AD, instance.getId(), null).stream()
+                .filter(StoredVolumeAttachment::volumeCreatedDuringLaunch).findFirst().orElseThrow().volumeId();
+
+        real.terminate(instance.getId(), null, false, false);
+
+        assertEquals("TERMINATED", real.getVolume(createdVol).getLifecycleState());
+        assertEquals("AVAILABLE", real.getVolume(existing.getId()).getLifecycleState());
+        InOrder order = inOrder(manager);
+        order.verify(manager).remove(argThatId(instance.getId()));
+        order.verify(manager).removeVolume(createdVol);
+        verify(manager, never()).removeVolume(existing.getId());
+
+        ComputeService stalled = asyncReal(task -> { });
+        Map<String, Object> restartDetails = launchDetails();
+        restartDetails.put("launchVolumeAttachments", List.of(launchCreateEntry(50)));
+        StoredInstance second = real.launch(restartDetails).instance();
+        String secondVol = real.listVolumeAttachments(COMPARTMENT, AD, second.getId(), null).get(0).volumeId();
+
+        stalled.terminate(second.getId(), null, false, false);
+        assertEquals("TERMINATING", real.get(second.getId()).getLifecycleState());
+        assertEquals("AVAILABLE", real.getVolume(secondVol).getLifecycleState());
+
+        real.restartPersisted();
+        assertEquals("TERMINATED", real.get(second.getId()).getLifecycleState());
+        assertEquals("TERMINATED", real.getVolume(secondVol).getLifecycleState());
+        verify(manager).removeVolume(secondVol);
+    }
+
+    @Test
+    void terminateWithPreserveFalseKeepsShareableCreatedVolumeStillAttachedToAnotherInstance() {
+        Map<String, Object> shareableCreate = launchCreateEntry(50);
+        shareableCreate.put("isShareable", true);
+        Map<String, Object> details = launchDetails();
+        details.put("launchVolumeAttachments", List.of(shareableCreate));
+
+        StoredInstance first = mock.launch(details).instance();
+        String sharedVol = mock.listVolumeAttachments(COMPARTMENT, AD, first.getId(), null).get(0).volumeId();
+
+        StoredInstance second = mock.launch(launchDetails()).instance();
+        Map<String, Object> secondAttach = attach(second.getId(), sharedVol);
+        secondAttach.put("isShareable", true);
+        mock.attachVolume(secondAttach);
+
+        mock.terminate(first.getId(), null, false, false);
+
+        assertEquals("TERMINATED", mock.get(first.getId()).getLifecycleState());
+        assertEquals("AVAILABLE", mock.getVolume(sharedVol).getLifecycleState());
+    }
+
     /** A store whose puts fail while {@code failing} is set, keeping the previous value as a failed save does. */
     private static final class FailingSaves<V> extends InMemoryStorage<String, V> {
 
         boolean failing;
+        int failOnCall;
+        private int puts;
 
         @Override
         public synchronized void put(String key, V value) {
-            if (failing) {
+            puts++;
+            if (failing || (failOnCall > 0 && puts == failOnCall)) {
                 throw new StorageException("Simulated failed save of " + key);
             }
             super.put(key, value);

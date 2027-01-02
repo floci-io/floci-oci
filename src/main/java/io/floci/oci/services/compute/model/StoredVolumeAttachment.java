@@ -14,19 +14,19 @@ public record StoredVolumeAttachment(String id, String instanceId, String volume
                                      String availabilityDomain, String attachmentType, String device,
                                      String displayName, boolean readOnly, boolean shareable,
                                      boolean pvEncryptionInTransitEnabled, String mountPath, String lifecycleState,
-                                     String timeCreated, String workRequestId) {
+                                     String timeCreated, String workRequestId, boolean volumeCreatedDuringLaunch) {
 
     /** This attachment in {@code state}, with {@code pendingWorkRequestId} as the work request still open on it. */
     public StoredVolumeAttachment withState(String state, String pendingWorkRequestId) {
         return new StoredVolumeAttachment(id, instanceId, volumeId, compartmentId, availabilityDomain, attachmentType,
                 device, displayName, readOnly, shareable, pvEncryptionInTransitEnabled, mountPath, state, timeCreated,
-                pendingWorkRequestId);
+                pendingWorkRequestId, volumeCreatedDuringLaunch);
     }
 
     public StoredVolumeAttachment withCompartmentId(String newCompartmentId) {
         return new StoredVolumeAttachment(id, instanceId, volumeId, newCompartmentId, availabilityDomain,
                 attachmentType, device, displayName, readOnly, shareable, pvEncryptionInTransitEnabled, mountPath,
-                lifecycleState, timeCreated, workRequestId);
+                lifecycleState, timeCreated, workRequestId, volumeCreatedDuringLaunch);
     }
 
     @JsonIgnore
