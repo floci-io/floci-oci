@@ -309,7 +309,8 @@ class DataGuardServiceTest {
     @Test
     void anOcpuShapeKeepsItsCountUnlessTheRequestNamesOne() {
         StoredDbSystem same = standbyOf(
-                primary("shape", "VM.Standard.E4.Flex", "computeCount", null, "cpuCoreCount", 6), request());
+                primary("shape", "VM.Standard.E4.Flex", "computeCount", null, "cpuCoreCount", 6),
+                request("computeModel", null));
         assertEquals(6, same.getAttributes().get("cpuCoreCount"));
         StoredDbSystem named = standbyOf(
                 primary("shape", "VM.Standard.E4.Flex", "computeCount", null, "cpuCoreCount", 6),
@@ -356,7 +357,16 @@ class DataGuardServiceTest {
             Map<String, Object> request = request((String) refusal.get(0), refusal.get(1));
             assertEquals(refusal.get(2), invalid(() -> service.create(primary, request)).getMessage());
         }
-        // The compute model is checked before these.
+        // These are checked before the compute model.
+        for (Map.Entry<String, String> first : Map.of(
+                "databaseAdminPassword", "The database admin password cannot be null.",
+                "protectionMode", "The protection mode cannot be null.").entrySet()) {
+            assertEquals(first.getValue(), invalid(() -> service.create(primary,
+                    request(first.getKey(), null, "computeModel", null))).getMessage());
+        }
+        assertEquals("Failed to locate db-sys-shape with customer visible name: NOPE", invalid(() -> service.create(
+                primary, request("shape", "NOPE", "computeModel", null))).getMessage());
+        // And it before these.
         for (Map<String, Object> request : List.of(request("transportType", "SYNC", "computeModel", null),
                 request("databaseAdminPassword", "short", "computeModel", null),
                 request("hostname", null, "computeModel", null),

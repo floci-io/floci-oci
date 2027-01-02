@@ -130,7 +130,6 @@ public class DataGuardService {
     /** A launch can leave the model of an ECPU shape out, but a standby does not take it from its primary. */
     private static void requireComputeModel(StoredDbSystem primary, Map<String, Object> details) {
         String shape = shape(primary, details);
-        DbSystemCatalog.requireShape(shape);
         if (DbSystemCatalog.countsEcpus(shape) && DbSystemRequests.text(details, "computeModel") == null) {
             throw OciException.invalidParameter("Invalid computeModel null for shape " + shape);
         }

@@ -117,6 +117,8 @@ the association answers once it is `AVAILABLE`.
 - **The end.** The DB system of the standby is terminated first, which makes the association
   `TERMINATED` on both sides. Before that, terminating the system of the primary is `409 Conflict`. A
   new standby then replaces the ended association, whose OCID is no longer found on the primary.
+  That order is documented. OCI took the delete of both systems, the primary first, while the
+  association was still `PROVISIONING`.
 - **The admin password** is checked for its length only. OCI also compares it with that of the
   primary, which floci-oci does not store.
 - `applyLag`, `applyRate` and the `dataGuardGroup` of a database are not returned.
